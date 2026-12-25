@@ -44,6 +44,6 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 
 ## Prior art to borrow from
 
-- [Anarlog](https://github.com/fastrepl/anarlog) (MIT, Rust and GPUI): recording and transcription code. It records all system audio and knows two audio channels, so it does not cover one chosen app or separate Speakers.
+- [Anarlog](https://github.com/fastrepl/anarlog) (MIT, Rust and GPUI): recording and transcription code. Its `tools/meeting-capture` helper records the mic and one chosen app. It knows two audio channels, so it does not cover separate Speakers.
 - [Handy](https://github.com/cjpais/Handy) (MIT): offline dictation.
 - [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT): GGUF speech models with Rust bindings.
