@@ -10,8 +10,13 @@ members = [".", "vendor/gpui-whiteboard", "vendor/gpui-pdf"]
 
 [dependencies]
 gpui-kit = "=1.1.0"
-gpui = "=0.3.0"
+# Named only to switch on its frame timing; code uses it through gpui-kit.
+gpui = { version = "=0.3.0", features = ["profiler"] }
+gpui-whiteboard = { path = "vendor/gpui-whiteboard" }
+gpui-pdf = { path = "vendor/gpui-pdf", features = ["search"] }
 anyhow = "1"
+futures = "0.3"
+libc = "0.2"
 raw-window-handle = "0.6"
 tray-icon = "0.27"
 objc2 = "0.6"
@@ -19,6 +24,7 @@ objc2-foundation = "0.3"
 objc2-app-kit = "0.3"
 objc2-application-services = "0.3"
 objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
 
 # One profile only: the prototype shares a nearly full disk.
 [profile.release]
