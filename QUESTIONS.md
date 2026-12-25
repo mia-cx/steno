@@ -22,13 +22,7 @@ Recommended: the button.
 
 Needed for: [Artifact kinds, and how each is made, shown and edited](https://github.com/mia-cx/steno/issues/16)
 
-## 3. Which Mac are we building for?
-
-The macOS version, the chip and the memory, from  > About This Mac. The macOS version decides which permission Steno needs, and the memory decides which speech models fit.
-
-Needed for: every test on the Mac
-
-## 4. What should the bot say when Steno records a Discord call?
+## 3. What should the bot say when Steno records a Discord call?
 
 Textile's bot now posts "I'm relaying voice in this channel to an AI agent." That doesn't tell people that Steno keeps their words.
 
