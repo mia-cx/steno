@@ -15,7 +15,17 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - The build order is Talk, then Call, then Tab. Talk proves the mic, local model, clean-up and text insertion. Call builds on it.
 - Tab replaces StenoTab, the Swift autocomplete app. StenoTab stays as it is until Tab can take over.
 - macOS on Apple Silicon comes first. Windows and Linux follow, so platform code stays behind a clear boundary.
-- Phones come much later, for in-person conversations.
+- The full Mac app is a direct download. The Mac App Store requires Apple's sandbox, which blocks the accessibility access Tab needs.
+- The iPhone app ships in the App Store and shares Steno's Rust core.
+
+### iPhone
+
+- The first version is dictation for notes: the owner speaks, and a cleaned note lands in Obsidian.
+- An Obsidian community plugin connects the two. The Steno app does the recording, because a plugin stops recording when the phone locks or Obsidian leaves the screen.
+- In-person Calls, synced transcripts and a dictation keyboard with swipe typing come after that.
+- The iPhone app does not record phone or video calls, because iOS gives other apps silence during them.
+- What Steno learns syncs between devices with end-to-end encryption. What the iPhone keyboard learns stays with that keyboard, because App Store rules limit how a keyboard uses what people type.
+- The platform findings are in [issue 24](https://github.com/mia-cx/steno/issues/24).
 
 ### Models
 

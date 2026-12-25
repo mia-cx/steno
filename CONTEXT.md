@@ -1,6 +1,6 @@
 # Steno
 
-One desktop app for the words a person types, says and hears: autocomplete, dictation and call transcription on shared models.
+One app for the words a person types, says and hears: autocomplete, dictation and call transcription on shared models.
 
 ## Language
 
