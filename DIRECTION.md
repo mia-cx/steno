@@ -32,7 +32,7 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - A Call records the mic and one chosen app, such as MiCollab, Teams or Discord. A mic-only Call covers in-person conversations.
 - Speakers come from separate audio streams where the app offers them, and from voice separation elsewhere.
 - Discord servers use a bot hosted on Textile, which already sends each Speaker's audio separately. Discord audio passes through Textile and is not stored there.
-- Steno tells the people in a Discord channel, in its own words, that it records and how long it keeps things. Textile's terms will make every app responsible for that ([Textile issue 249](https://github.com/mia-cx/textile/issues/249)).
+- Steno tells the people in a Discord channel, in its own words, that it records and how long it keeps things. That message replaces Textile's default notice, and Textile's terms will require it to be truthful and verifiable ([Textile issue 249](https://github.com/mia-cx/textile/issues/249)).
 - The Call window is made of panes that dock, split and stack as tabs, like Ditherette's.
 - It shows the transcript with a switch between raw and cleaned, live Notes, and Artifacts.
 - The Raw Transcript never changes. The Cleaned Transcript keeps every turn. Notes and Artifacts settle contradictions.
