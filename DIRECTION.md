@@ -23,7 +23,8 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - Every Stage has its own setting, such as local transcription with cloud Artifacts.
 - Local speech and text models run from GGUF files, with many models to choose from. Apple Silicon is supported from the start.
 - Cloud models are reached with the owner's API key, or through a Harness such as Claude Code, Codex or T3 Code.
-- Steno drives a Harness the way T3 Code does: it sends context and prompts to the installed tool and never handles its login.
+- Steno drives a Harness the way T3 Code does: it sends context and prompts to the installed tool and never handles its Claude or ChatGPT login.
+- T3 Code is a full Harness. Steno starts a thread in the picked project, or a scratch thread without one, and picks its model and permission mode. The owner approves Steno once inside T3 Code.
 - Dutch and English come first, including both in one conversation. German, French, Mandarin and Japanese get tested later.
 
 ### Call
@@ -31,11 +32,12 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - A Call records the mic and one chosen app, such as MiCollab, Teams or Discord. A mic-only Call covers in-person conversations.
 - Speakers come from separate audio streams where the app offers them, and from voice separation elsewhere.
 - Discord servers use a bot hosted on Textile, which already sends each Speaker's audio separately. Discord audio passes through Textile and is not stored there.
+- Steno tells the people in a Discord channel, in its own words, that it records and how long it keeps things. Textile's terms make every app responsible for that.
 - The Call window is made of panes that dock, split and stack as tabs, like Ditherette's.
 - It shows the transcript with a switch between raw and cleaned, live Notes, and Artifacts.
 - The Raw Transcript never changes. The Cleaned Transcript keeps every turn. Notes and Artifacts settle contradictions.
 - The owner or the agent can start an Artifact during a Call. Each one gets a last pass against the full transcript afterwards.
-- An agent reads the transcript, the Notes and one project folder picked for the Call. It writes drafts only. Saving to a repo, filing issues or sending waits for a click.
+- An agent reads the transcript, the Notes and one project folder picked for the Call. It is asked for drafts only. Saving to a repo, filing issues or sending waits for a click.
 - Call audio is deleted after 30 days. Transcripts stay.
 
 ### Talk
