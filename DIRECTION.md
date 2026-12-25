@@ -1,0 +1,49 @@
+# Steno
+
+Steno is one app for autocomplete, dictation and call transcription. The three share models, accounts and clean-up, so Steno builds those once. The owner uses it first; a public release comes later.
+
+## Current state
+
+Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends in build plans for the Engine, Talk, Call and Tab.
+
+## Direction
+
+### App
+
+- Steno is one Rust app with a GPUI interface, built on GPUI Kit. It is not a web view.
+- One local Engine serves all three Modes.
+- The build order is Talk, then Call, then Tab. Talk proves the mic, local model, clean-up and text insertion. Call builds on it.
+- Tab replaces StenoTab, the Swift autocomplete app. StenoTab stays as it is until Tab can take over.
+- macOS on Apple Silicon comes first. Windows and Linux follow, so platform code stays behind a clear boundary.
+- Phones come much later, for in-person conversations.
+
+### Models
+
+- Everything is local unless the owner picks a cloud model.
+- Every Stage has its own setting, such as local transcription with cloud Artifacts.
+- Local speech and text models run from GGUF files, with many models to choose from. Apple Silicon is supported from the start.
+- Cloud models are reached with the owner's API key, or through a Harness such as Claude Code, Codex or T3 Code.
+- Steno drives a Harness the way T3 Code does: it sends context and prompts to the installed tool and never handles its login.
+- Dutch and English come first, including both in one conversation. German, French, Mandarin and Japanese get tested later.
+
+### Call
+
+- A Call records the mic and one chosen app, such as MiCollab, Teams or Discord. A mic-only Call covers in-person conversations.
+- Speakers come from separate audio streams where the app offers them, and from voice separation elsewhere.
+- Discord servers use a bot hosted on Textile, which already sends each Speaker's audio separately. Discord audio passes through Textile and is not stored there.
+- The Call window is made of panes that dock, split and stack as tabs, like Ditherette's.
+- It shows the transcript with a switch between raw and cleaned, live Notes, and Artifacts.
+- The Raw Transcript never changes. The Cleaned Transcript keeps every turn. Notes and Artifacts settle contradictions.
+- The owner or the agent can start an Artifact during a Call. Each one gets a last pass against the full transcript afterwards.
+- An agent reads the transcript, the Notes and one project folder picked for the Call. It writes drafts only. Saving to a repo, filing issues or sending waits for a click.
+- Call audio is deleted after 30 days. Transcripts stay.
+
+### Talk
+
+- One person speaks, and Steno inserts cleaned text in whichever app has the cursor.
+
+## Prior art to borrow from
+
+- [Anarlog](https://github.com/fastrepl/anarlog) (MIT, Rust and GPUI): recording and transcription code. It records all system audio and knows two audio channels, so it does not cover one chosen app or separate Speakers.
+- [Handy](https://github.com/cjpais/Handy) (MIT): offline dictation.
+- [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT): GGUF speech models with Rust bindings.
