@@ -1,7 +1,7 @@
 //! Check 2: a transcript that grows live, with a selection that lives in our own data.
 use crate::log;
 use gpui_kit::*;
-use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::{BTreeMap, HashMap}, ops::Range, rc::Rc, time::Duration};
 
 const EDGE: f32 = 24.;
 const WORDS: [&str; 24] = [
@@ -24,7 +24,9 @@ pub struct Transcript {
     pub growing: bool,
     /// The highlight each visible row was last drawn with, so a test can compare it with the data.
     pub drawn: Rc<RefCell<HashMap<usize, Range<usize>>>>,
-    layouts: Rc<RefCell<HashMap<usize, TextLayout>>>,
+    /// Text of the rows painted in the last frame. GPUI also measures rows it does not paint, and
+    /// asking one of those for a position panics, so a row enters here only once it is painted.
+    painted: Rc<RefCell<BTreeMap<usize, TextLayout>>>,
     dragging: bool,
     mouse: Point<Pixels>,
     focus: FocusHandle,
@@ -40,7 +42,7 @@ impl Transcript {
             head: None,
             growing: true,
             drawn: Rc::default(),
-            layouts: Rc::default(),
+            painted: Rc::default(),
             dragging: false,
             mouse: Point::default(),
             focus: cx.focus_handle(),
@@ -111,27 +113,21 @@ impl Transcript {
             .join("\n")
     }
 
-    /// The window position of a byte in a visible turn.
+    /// The window position of a byte in a painted turn.
     pub fn position_of(&self, place: Place) -> Option<Point<Pixels>> {
-        self.list.bounds_for_item(place.turn)?;
-        let layouts = self.layouts.borrow();
-        let layout = layouts.get(&place.turn)?;
+        let painted = self.painted.borrow();
+        let layout = painted.get(&place.turn)?;
         Some(layout.position_for_index(place.byte)? + point(px(0.5), layout.line_height() / 2.))
     }
 
+    /// The place under the pointer, judged by the last painted frame: what the person sees.
     fn place_at(&self, mut position: Point<Pixels>) -> Option<Place> {
         let view = self.list.viewport_bounds();
         position.y = position.y.clamp(view.top(), view.bottom() - px(1.));
-        let layouts = self.layouts.borrow();
-        for turn in self.list.logical_scroll_top().item_ix..self.turns.len() {
-            let row = self.list.bounds_for_item(turn)?;
-            if position.y < row.bottom() {
-                let (Ok(byte) | Err(byte)) = layouts.get(&turn)?.index_for_position(position);
-                return Some(Place { turn, byte: byte.min(self.turns[turn].len()) });
-            }
-        }
-        let turn = self.turns.len().checked_sub(1)?;
-        Some(Place { turn, byte: self.turns[turn].len() })
+        let painted = self.painted.borrow();
+        let (turn, layout) = painted.iter().find(|(_, layout)| position.y < layout.bounds().bottom()).or_else(|| painted.iter().next_back())?;
+        let (Ok(byte) | Err(byte)) = layout.index_for_position(position);
+        Some(Place { turn: *turn, byte: byte.min(self.turns[*turn].len()) })
     }
 
     fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -184,9 +180,9 @@ impl Transcript {
 
 impl Render for Transcript {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.layouts.borrow_mut().clear();
+        self.painted.borrow_mut().clear();
         self.drawn.borrow_mut().clear();
-        let (layouts, drawn, view) = (self.layouts.clone(), self.drawn.clone(), cx.entity());
+        let (painted, drawn, view) = (self.painted.clone(), self.drawn.clone(), cx.entity());
         let rows = list(self.list.clone(), move |turn, _, cx| {
             let this = view.read(cx);
             let selected = this.selected_in(turn);
@@ -195,12 +191,14 @@ impl Render for Transcript {
             }
             let highlight = HighlightStyle { background_color: Some(rgb(0xb3d1ff).into()), ..Default::default() };
             let text = StyledText::new(this.turns[turn].clone()).with_highlights(selected.map(|range| (range, highlight)));
-            layouts.borrow_mut().insert(turn, text.layout().clone());
+            let (painted, layout) = (painted.clone(), text.layout().clone());
             div()
                 .px_4()
                 .py_2()
                 .child(div().text_xs().text_color(rgb(0x888888)).child(format!("Speaker {} · turn {turn}", turn % 3 + 1)))
                 .child(text)
+                // Comes after the text, so it runs once the text knows its position.
+                .child(canvas(move |_, _, _| painted.borrow_mut().insert(turn, layout), |_, _, _, _| {}))
                 .into_any_element()
         })
         .size_full();

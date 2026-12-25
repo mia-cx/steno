@@ -248,6 +248,8 @@ pub fn boards(cx: &mut App) {
         window.update(cx, |_, window, _| log(&format!("window={}", native(window).windowNumber())))?;
         let error = view.read_with(cx, |this, cx| this.pdf.read(cx).load_error().cloned());
         check(&format!("PDF loads (error: {error:?})"), error.is_none());
+        let shapes = gpui_whiteboard::Scene::from_json(crate::boards::BOARD).elements.len();
+        check(&format!("whiteboard reads the JSON board ({shapes} of 4 elements)"), shapes == 4);
         log(&format!("MEMORY with whiteboard and PDF: {} MB", memory_mb()));
         log("READY page 1");
         wait(cx, 4000).await;

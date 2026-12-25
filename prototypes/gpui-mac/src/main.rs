@@ -19,7 +19,7 @@ pub const LOG: &str = "/tmp/steno-prototype.log";
 
 /// Appends to a log file, because an app opened from Finder has no terminal.
 pub fn log(line: &str) {
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(LOG) {
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::var("STENO_LOG").unwrap_or(LOG.into())) {
         let _ = writeln!(file, "{line}");
     }
 }
@@ -113,6 +113,7 @@ fn menu_bar(cx: &mut App) -> (TrayIcon, Menu) {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|panic| log(&format!("FAIL panic: {panic}"))));
     let arguments: Vec<String> = std::env::args().collect();
     let test = arguments.iter().position(|a| a == "--selftest").and_then(|i| arguments.get(i + 1)).cloned();
     application()

@@ -5,11 +5,11 @@ use gpui_whiteboard::{Scene, WhiteboardStyle, WhiteboardView};
 use std::{fmt::Write, path::PathBuf, rc::Rc};
 
 /// A board as an agent would write it: plain JSON.
-const BOARD: &str = r#"{"camera":{"x":40,"y":110,"zoom":1},"elements":[
-{"id":1,"kind":{"RoundRect":{"x":0,"y":0,"w":170,"h":90,"width":2}},"fill":4293848831,"label":"Mic","label_color":255},
-{"id":2,"kind":{"Ellipse":{"x":270,"y":0,"w":170,"h":90,"width":2}},"fill":3438280447,"label":"Raw Transcript","label_color":255},
-{"id":3,"kind":{"Sticky":{"x":130,"y":170,"w":170,"h":150,"width":2}},"label":"Notitie: één beslissing"},
-{"id":4,"kind":{"Arrow":{"x1":172,"y1":45,"x2":268,"y2":45,"width":2}}}]}"#;
+pub const BOARD: &str = r#"{"camera":{"x":-40,"y":-90,"zoom":1},"elements":[
+{"id":1,"kind":{"round_rect":{"x":0,"y":0,"w":170,"h":90,"width":2}},"fill":4293848831,"label":"Mic","label_color":255},
+{"id":2,"kind":{"ellipse":{"x":270,"y":0,"w":170,"h":90,"width":2}},"fill":3438280447,"label":"Raw Transcript","label_color":255},
+{"id":3,"kind":{"sticky":{"x":130,"y":170,"w":170,"h":150,"width":2}},"label":"Notitie: één beslissing"},
+{"id":4,"kind":{"arrow":{"x1":172,"y1":45,"x2":268,"y2":45,"width":2}}}]}"#;
 
 pub struct Boards {
     pub board: Entity<WhiteboardView>,
