@@ -20,8 +20,10 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 
 ### iPhone
 
-- The first version is dictation for notes: the owner speaks, and a cleaned note lands in Obsidian.
-- An Obsidian community plugin connects the two. The Steno app does the recording, because a plugin stops recording when the phone locks or Obsidian leaves the screen.
+- The first version is dictation for notes: the owner speaks, and a cleaned note lands in Obsidian or Apple Notes.
+- The Action button is the main way to start a note, from any app and without opening Steno. This still needs a test on a real iPhone.
+- An Obsidian community plugin puts the text at the cursor. Apple Notes has no known plugin system, so Shortcuts adds the text to the end of a chosen note.
+- The Steno app does the recording, because an Obsidian plugin stops recording when the phone locks or Obsidian leaves the screen.
 - In-person Calls, synced transcripts and a dictation keyboard with swipe typing come after that.
 - The iPhone app does not record phone or video calls, because iOS gives other apps silence during them.
 - What Steno learns syncs between devices with end-to-end encryption. What the iPhone keyboard learns stays with that keyboard, because App Store rules limit how a keyboard uses what people type.
