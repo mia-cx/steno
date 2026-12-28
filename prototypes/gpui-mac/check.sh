@@ -10,6 +10,8 @@ echo "Leave the mouse and keyboard alone for about a minute."
 : > $L; open -g -n "Steno Prototype.app" --args --selftest overlay; until_line '^overlay window'
 open -n "Steno Field Test.app" --args "$(sed -nE 's/^overlay window=([0-9]+).*/\1/p' $L)"; until_line '^DONE field'
 pkill -x steno-prototype; cp $L $OUT
+# Finds the cursor in 18 small texts, in a window at the back.
+"Steno Field Test.app/Contents/MacOS/field-test" positions >> $OUT
 : > $L; open -n "Steno Prototype.app" --args --selftest transcript; until_line '^DONE'; cat $L >> $OUT
 pkill -x steno-prototype; sleep 1; : > $L
 open "Steno Prototype.app"

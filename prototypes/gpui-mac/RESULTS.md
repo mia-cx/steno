@@ -4,28 +4,30 @@ Measured on 2026-12-25 on an Apple M4 with 16 GB, macOS 27.3, `gpui` 0.3.0 and `
 
 | Check | Result |
 | --- | --- |
-| 1. Overlay | **Needs Mia.** The window works as far as it could be tested. Focus, clicks and finding the cursor in other apps are unproven. |
-| 2. Transcript selection | **Passes.** Smoothness on a visible screen is still to be measured. |
+| 1. Overlay | **Needs Mia.** It works over the test app's own field. TextEdit, a browser and full-screen apps are unproven. |
+| 2. Transcript selection | **Passes.** How smooth it feels is left for Mia. |
 | 3. Whiteboard and PDF | **Passes**, with no code changes. |
 | 4. Menu bar | **Passes.** A real click on the icon is left for Mia. |
 
 Nothing found so far reopens the choice of GPUI. Check 1 still could.
 
-**The screen was locked during every run.** macOS then reports all windows as hidden, GPUI stops drawing, and no app can take focus. The tests asked GPUI for frames the way AppKit does, so layout, text and drawing ran for real. The display's own timing did not. `check.sh` repeats checks 1 and 2 on an unlocked screen.
+**The screen was locked during the runs of 2026-12-25.** macOS then reports all windows as hidden, GPUI stops drawing, and no app can take focus. The tests asked GPUI for frames the way AppKit does, so layout, text and drawing ran for real. The display's own timing did not. `check.sh` repeats checks 1 and 2 on an unlocked screen, and Mia ran it on 2026-12-28. Those numbers are marked "unlocked" below.
 
 ## 1. Overlay
 
 Measured, against a separate test app with its own text field, over 240 typed pieces of text with line breaks and one window move:
 
 - The overlay reached the right position every time. Lag was 9.4 ms (median), 13.7 ms (95th percentile) and 28.3 ms (worst). This runs from sending the cursor position to macOS reporting the window there. It leaves out finding the cursor and the screen's refresh.
+- Unlocked, the lag was 15.8 ms (median), 18.2 ms (95th percentile) and 22.5 ms (worst).
+- Unlocked, typing kept its focus in all 240 steps. The grey text never blocked a click.
 - The background is transparent: 17,083 of 18,480 pixels are fully clear ([capture](captures/overlay.png)).
 - macOS reports that the window ignores the mouse.
 
 Built, not proven:
 
-- **Finding the cursor.** The app has no permission yet. The test app also could not find its own cursor, because it could not become active behind the lock screen.
-- **Typing never stops, and clicks pass through.** The locked run cannot show this. Its focus and click counts mean nothing.
-- TextEdit, Helium and full-screen apps.
+- TextEdit, Helium and full-screen apps. The app has no permission yet.
+
+**Trap:** Mia saw the grey text one line too high. When asked where an empty range is, macOS's own text fields (`NSTextView`, which TextEdit uses) answer exactly one line too high. For a real character they answer correctly. Steno now asks for both and corrects the line. The first line, line ends, line starts and empty lines are right in both of Apple's text engines, 18 of 18 cases. An empty field has no character to compare with, so the grey text stays hidden there. Talk and Tab both need this correction.
 
 Read in source: GPUI's pop-up window does not activate its app, but it says it can take the keyboard. The prototype opens it without focus and lets the mouse pass through. No separate AppKit panel was needed so far.
 

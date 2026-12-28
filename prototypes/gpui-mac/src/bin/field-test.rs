@@ -50,7 +50,72 @@ fn percentile(values: &mut [f64], part: f64) -> f64 {
     values.get(((values.len() as f64 - 1.) * part) as usize).copied().unwrap_or(f64::NAN)
 }
 
+/// Compares the cursor `ax` finds with the line it is really on. The window stays at the back and never takes focus.
+fn positions(mtm: MainThreadMarker) -> bool {
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app.finishLaunching();
+    let frame = NSRect::new(NSPoint::new(200., 260.), NSSize::new(620., 300.));
+    let main_height = NSScreen::screens(mtm).firstObject().map_or(0., |s| s.frame().size.height);
+    let own_pid = std::process::id() as i32;
+    let mut all_right = true;
+    // Text, cursor, and the line it is on. No line means there is nothing to measure from, so no answer is right.
+    let cases = [
+        ("woord woord", 11, Some(0.)),
+        ("a\nb\nwoord", 9, Some(2.)),
+        ("a\nwoord woord\nc", 7, Some(1.)),
+        ("woord\nwoord", 5, Some(0.)),
+        ("woord\nwoord", 6, Some(1.)),
+        ("woord\n", 6, Some(1.)),
+        ("woord\n\nwoord", 6, Some(1.)),
+        ("woord", 0, Some(0.)),
+        ("", 0, None),
+    ];
+    for new_engine in [false, true] {
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), frame, NSWindowStyleMask::Titled, NSBackingStoreType::Buffered, false)
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        let text = NSTextView::textViewUsingTextLayoutManager(new_engine, mtm);
+        text.setFrame(NSRect::new(NSPoint::new(0., 0.), frame.size));
+        text.setFont(Some(&NSFont::systemFontOfSize(18.)));
+        window.setContentView(Some(&text));
+        window.orderBack(None);
+        pump(&app, Duration::from_millis(300));
+        for (content, at, line) in cases {
+            text.setString(&NSString::from_str(content));
+            text.setSelectedRange(NSRange::new(at, 0));
+            pump(&app, Duration::from_millis(60));
+            let first = unsafe { text.firstRectForCharacterRange_actualRange(NSRange::new(0, 0), std::ptr::null_mut()) };
+            let top = main_height - first.origin.y - first.size.height;
+            let (send, answers) = mpsc::channel();
+            let (x, y) = (first.origin.x as f32 + 2., top as f32 + 8.);
+            std::thread::spawn(move || send.send(ax::caret_at_point(own_pid, x, y)));
+            let found = loop {
+                match answers.try_recv() {
+                    Ok(found) => break found,
+                    Err(_) => pump(&app, Duration::from_millis(1)),
+                }
+            };
+            let off = found.as_ref().ok().map(|caret| (caret.rect.origin.y - top) / first.size.height);
+            let right = match (off, line) {
+                (Some(off), Some(line)) => (off - line).abs() < 0.1,
+                (None, None) => true,
+                _ => false,
+            };
+            all_right &= right;
+            println!("{} engine {} {content:?} at {at}: line {line:?}, found {off:?} {}", if right { "PASS" } else { "FAIL" }, new_engine as u8 + 1, found.map_or_else(|e| e, |c| c.route.into()));
+        }
+        window.close();
+    }
+    all_right
+}
+
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("positions") {
+        let right = positions(MainThreadMarker::new().expect("main thread"));
+        std::process::exit(!right as i32);
+    }
     let overlay: u32 = std::env::args().nth(1).and_then(|n| n.parse().ok()).expect("overlay window number");
     let mtm = MainThreadMarker::new().expect("main thread");
     let app = NSApplication::sharedApplication(mtm);
