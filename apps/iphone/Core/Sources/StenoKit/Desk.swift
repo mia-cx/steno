@@ -196,19 +196,14 @@ public final class Desk {
         await phone?.show(phase.map { Status(isMemo: session.isMemo, startedAt: session.startedAt, phase: $0) })
     }
 
-    /// The text of the last Memo, for Shortcuts. iOS may hold back clean-up for as long as the app isn't open, so after a
-    /// while this gives the text with only the owner's own words corrected.
-    public func textOfLastMemo(within patience: Duration = .seconds(8)) async -> String? {
+    /// The text of the last Memo, for Shortcuts, which iOS stops after half a minute. Without the speech models in time there
+    /// is none. Clean-up gets less time, because iOS can hold it back for as long as the app isn't open. Then this gives the
+    /// text with only the owner's own words corrected.
+    public func textOfLastMemo(hearing: Duration = .seconds(20), cleaning: Duration = .seconds(6)) async -> String? {
         guard let session, session.isMemo, !session.isRecording else { return nil }
-        while !session.isHeard { await session.change(since: session.version) }
-        let tooLate = Task {
-            try await Task.sleep(for: patience)
-            session.changed()
-        }
-        defer { tooLate.cancel() }
-        let clock = ContinuousClock()
-        let end = clock.now + patience
-        while !session.isFinished, clock.now < end { await session.change(since: session.version) }
+        await session.wait(atMost: hearing) { $0.isHeard }
+        guard session.isHeard else { return nil }
+        await session.wait(atMost: cleaning) { $0.isFinished }
         return session.lines.first?.cleaned
     }
 

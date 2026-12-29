@@ -182,11 +182,23 @@ func otherLinksDoNothing(link: String) throws {
     world.cleaner.isHeldBack = true
     let desk = try await world.start()
     try await record(desk, world, to: .elsewhere)
-    #expect(await desk.textOfLastMemo(within: .milliseconds(200)) == "buy bread")
+    #expect(await desk.textOfLastMemo(cleaning: .milliseconds(200)) == "buy bread")
     #expect(desk.session?.isFinished == false)
     world.cleaner.isHeldBack = false
     await eventually("the Memo is clean") { desk.memos.first?.isFinished == true }
     #expect(await desk.textOfLastMemo() == "Buy bread.")
+}
+
+/// Proves that Shortcuts gets an answer when the speech models aren't there, and that the Memo itself is kept.
+@Test @MainActor func shortcutsDoesNotWaitForTheDownload() async throws {
+    let world = World(MadeUpSpeech(bread, isDownloaded: false))
+    let desk = try await world.start()
+    #expect(desk.models == .missing)
+    try await record(desk, world, to: .elsewhere)
+    #expect(await desk.textOfLastMemo(hearing: .milliseconds(200)) == nil)
+    await desk.downloadModels()
+    await eventually("the Memo is finished") { desk.memos.first?.isFinished == true }
+    #expect(desk.memos.first?.cleaned == "Buy bread.")
 }
 
 /// Proves that a start without permission leaves nothing behind.

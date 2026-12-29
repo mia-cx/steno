@@ -47,4 +47,14 @@ public final class Session: Identifiable {
         guard version == changes else { return }
         await withCheckedContinuation { waiting.append($0) }
     }
+
+    func wait(atMost patience: Duration, until isTrue: (Session) -> Bool) async {
+        let end = ContinuousClock.now + patience
+        let alarm = Task {
+            try await Task.sleep(until: end)
+            changed()
+        }
+        while !isTrue(self), ContinuousClock.now < end { await change(since: version) }
+        alarm.cancel()
+    }
 }
