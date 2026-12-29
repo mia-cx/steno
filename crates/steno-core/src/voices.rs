@@ -127,7 +127,7 @@ impl Voices {
         let mut talked = vec![0; self.person_count as usize];
         let mut heard = [0; MOST_VOICES];
         let mut together = vec![[0; MOST_VOICES]; self.person_count as usize];
-        let both_heard = self.frames.iter().skip(rerun.forgotten.saturating_sub(self.forgotten));
+        let both_heard = self.frames.iter().skip(rerun.forgotten - self.forgotten);
         for (old, new) in both_heard.zip(&rerun.frames) {
             let talking =
                 |frame: &Frame| (0..MOST_VOICES).filter(|voice| frame.levels[*voice] > VOICE).collect::<Vec<_>>();
@@ -162,8 +162,12 @@ impl Voices {
         std::array::from_fn(|voice| people[voice].unwrap_or(self.person_count + voice as Person))
     }
 
-    /// Forgets what came before this moment, except what a restart can still need.
+    /// Forgets what came before this moment, except what a restart can still need. A new run that is still catching up
+    /// needs everything from where it began.
     pub fn forget_before(&mut self, moment: u64) {
+        if self.rerun.is_some() {
+            return;
+        }
         let oldest = ((moment / FRAME) as usize).min(self.known.saturating_sub((REMEMBERED / FRAME) as usize));
         let count = oldest.saturating_sub(self.forgotten).min(self.frames.len());
         self.frames.drain(..count);

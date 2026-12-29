@@ -222,6 +222,24 @@ fn after_a_restart_the_voices_model_finds_the_same_speakers() {
 }
 
 #[test]
+fn speakers_are_found_when_the_words_catch_up_during_a_replay() {
+    // Two people take turns of ten seconds, and the new run of the model swaps their numbers.
+    let talking = |first: u32| -> Vec<Activity> {
+        (0..13).map(|i| voice((first + i) % 2, f64::from(i) * 10.0, f64::from(i + 1) * 10.0)).collect()
+    };
+    let (mut turns, mut transcript) = (Turns::new(MIC), Transcript::default());
+    transcript.apply(turns.hear_voices(&talking(0)[..12], at(120.0)));
+    transcript.apply(turns.hear_words(&[token("▁Ann", 5.0, 5.4), token("▁Bob", 15.0, 15.4)], at(50.0)));
+    turns.restart_voices(at(50.0));
+    transcript.apply(turns.hear_voices(&talking(1)[5..7], at(70.0)));
+    transcript.apply(turns.hear_words(&[], at(120.0)));
+    transcript.apply(turns.hear_voices(&talking(1)[7..], at(130.0)));
+    transcript.apply(turns.hear_words(&[token("▁Ann", 125.0, 125.4)], at(130.0)));
+    let expected = [turn(0, 0, 5.0, 5.4, "Ann"), turn(1, 1, 15.0, 15.4, "Bob"), turn(2, 0, 125.0, 125.4, "Ann")];
+    assert_eq!(transcript.turns, expected);
+}
+
+#[test]
 fn a_stored_call_goes_on_with_its_own_turns_and_speakers() {
     // Speaker 9 comes from a Call with many people. Turn 41 is stored first, as after sorting.
     let stored = [turn(41, 0, 20.0, 28.0, "Ann"), turn(39, 9, 5.0, 9.0, "Bob"), turn(40, 9, 12.0, 19.0, "Bob")];
