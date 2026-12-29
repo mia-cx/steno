@@ -182,6 +182,10 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
     return data
 }
 
+// Catalyst draws through AppKit. As a prohibited app this one never gets a window, a place in the Dock, or the focus.
+let app = (NSClassFromString("NSApplication") as? NSObject.Type)?.value(forKey: "sharedApplication") as? NSObject
+app?.setValue(2, forKey: "activationPolicy")
+
 let folder = URL(fileURLWithPath: CommandLine.arguments[1])
 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 try await captureAll(to: folder)

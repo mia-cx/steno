@@ -20,7 +20,7 @@ public final class Session: Identifiable {
     @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var changes = 0
 
-    init(_ recording: Recording, startedAt: Date, isRecording: Bool) {
+    package init(_ recording: Recording, startedAt: Date, isRecording: Bool) {
         (self.recording, self.startedAt, self.isRecording) = (recording, startedAt, isRecording)
         isMemo = recording.memoId() != nil
     }

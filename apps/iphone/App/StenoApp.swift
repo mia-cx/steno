@@ -74,7 +74,6 @@ final class Launch {
                 cleaner: AppleModel(), phone: phone)
             state = .open(desk)
             Task {
-                // What an earlier run of the app still shows, after iOS ended it.
                 await phone.clear()
                 await desk.begin()
             }
