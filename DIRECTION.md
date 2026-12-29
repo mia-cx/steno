@@ -49,6 +49,7 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - Every Stage has its own setting, such as local transcription with cloud Artifacts.
 - The Models page is one table of supported Hugging Face models. It greys out or hides what doesn't work for a Mode or doesn't fit the Mac, and shows which models can learn the owner's style on it.
 - On the Mac, local speech and text models run from GGUF files, with many models to choose from. Apple Silicon is supported from the start.
+- On Apple devices, clean-up uses Apple's own on-device model by default. It needs no download and knows the dictionary. Steno undoes everything it changes beyond misheard words, punctuation, capitals and hesitations, because it sometimes rewrites or translates. Results are in the [iPhone test app](https://github.com/mia-cx/steno/blob/prototype/iphone-calls/prototypes/iphone-calls/README.md#names-and-clean-up).
 - Cloud models are reached with the owner's API key, or through a Harness such as Claude Code, Codex or T3 Code.
 - Steno drives a Harness the way T3 Code does: it sends context and prompts to the installed tool and never handles its Claude or ChatGPT login.
 - T3 Code is a full Harness. Steno starts a thread in the picked project, or a scratch thread without one, and picks its model and permission mode. The owner approves Steno once inside T3 Code.
