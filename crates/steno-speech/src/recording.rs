@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use steno_core::transcript::Token;
-use transcribe_cpp::{Backend, Feature, RunOptions, Session};
+use transcribe_cpp::{Backend, Feature, Model, RunOptions, Session};
 
 use crate::{Result, load, words::samples};
 
@@ -12,7 +12,11 @@ pub struct RecordingModel {
 
 impl RecordingModel {
     pub fn load(model: &Path) -> Result<Self> {
-        Ok(Self { session: load(model, Backend::Auto)?.session()? })
+        Self::new(load(model, Backend::Auto)?)
+    }
+
+    pub(crate) fn new(model: Model) -> Result<Self> {
+        Ok(Self { session: model.session()? })
     }
 
     /// Whether [`transcribe`](Self::transcribe) uses its `terms`.

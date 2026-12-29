@@ -1,10 +1,14 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap},
     io::{self, Write},
     ops::Range,
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -16,18 +20,21 @@ use steno_core::{
 
 use crate::{
     Company, Heard, Settings, Words,
-    message::{self, FromHelper, Stream, ToHelper, VERSION},
+    message::{self, FromHelper, ToHelper, VERSION},
+    sound::Sound,
 };
 
-/// How far the client sends ahead of what the helper has heard. This keeps the helper's queues short.
-const AHEAD: u64 = 5 * SAMPLE_RATE as u64;
-/// The most audio in one message.
-const PIECE: u64 = SAMPLE_RATE as u64 / 2;
-/// The most audio that the client keeps for each stream, 10 minutes or 38 MB. The caller has the rest on disk.
-const KEPT: usize = 600 * SAMPLE_RATE as usize;
+const SECOND: u64 = SAMPLE_RATE as u64;
+/// The most sound in one message, and how far the client sends ahead of what the helper has heard. This keeps the queues
+/// between them short.
+const PIECE: u64 = SECOND / 2;
+const AHEAD: u64 = 5 * SECOND;
+/// The same for a whole recording, which the helper only collects.
+const RECORDING_PIECE: u64 = 10 * SECOND;
+const RECORDING_AHEAD: u64 = 60 * SECOND;
 /// How much audio from before the last fresh start a new Speakers model hears, to recognise everybody again.
-const RECOGNISE: u64 = 60 * SAMPLE_RATE as u64;
-/// How often a whole recording may take the helper down before it counts as the cause.
+const RECOGNISE: u64 = 60 * SECOND;
+/// How often a whole recording or a model may take the helper down before it counts as the cause.
 const TRIES: u32 = 3;
 /// The same for a stream that only has to finish. One that still records goes on trying forever.
 const TRIES_TO_FINISH: u32 = 6;
@@ -49,6 +56,11 @@ impl Helper {
     }
 }
 
+/// One live stream or one whole recording, from the call that starts it to its last event. It stays the same when the
+/// helper crashes, and no later job of the same [`Client`] gets it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct JobId(u64);
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Loading(PathBuf),
@@ -57,14 +69,23 @@ pub enum Event {
         model: PathBuf,
         reason: String,
     },
-    Heard(Heard),
-    Finished(SourceId),
+    Heard {
+        job: JobId,
+        heard: Heard,
+    },
+    /// This stream has given its last words.
+    Finished {
+        job: JobId,
+        source: SourceId,
+    },
     Transcribed {
+        job: JobId,
         source: SourceId,
         tokens: Vec<Token>,
     },
     /// This stream or recording has ended without its remaining words.
     Failed {
+        job: JobId,
         source: SourceId,
         reason: String,
     },
@@ -78,51 +99,56 @@ pub enum Event {
 /// Dropping it stops the helper.
 pub struct Client {
     inbox: Sender<Inbox>,
+    jobs: AtomicU64,
+    sounds: Sounds,
 }
+
+/// The sound of every stream. The caller adds to it directly, so that nothing piles up while the client is busy.
+type Sounds = Arc<Mutex<HashMap<JobId, Sound>>>;
 
 enum Inbox {
     Load(PathBuf),
     Unload(PathBuf),
-    Start {
+    Listen {
+        job: JobId,
         source: SourceId,
         settings: Settings,
         from: u64,
         earliest: u64,
     },
-    Audio(SourceId, Vec<f32>),
-    StartAfresh(SourceId),
-    Finish(SourceId),
-    Cancel(SourceId),
-    Transcribe {
-        source: SourceId,
-        model: PathBuf,
-        language: Option<String>,
-        terms: Vec<String>,
-        samples: Vec<f32>,
-    },
+    /// There is more sound for some stream, or it is complete.
+    MoreSound,
+    StartAfresh(JobId, u64),
+    Cancel(JobId),
+    Transcribe(JobId, Recording),
     /// What the helper with this number said.
     Helper(u64, FromHelper),
     HelperGone {
         number: u64,
         wrong_version: bool,
     },
+    /// Everything that was in the inbox when a deadline passed has been read.
+    CheckDeadlines,
     Quit,
 }
 
 impl Client {
-    /// `older` reads audio of a Source back from disk, when the client hasn't kept it: when the helper is far behind, and
-    /// the last minute before the app itself stopped. Where nothing was recorded it gives silence. Both functions run on the client's own thread, so they shouldn't take long.
+    /// `older` reads audio of a stream back from disk, when the client hasn't kept it: when the helper is far behind, and
+    /// the last minute before the app itself stopped. Where nothing was recorded it gives silence. Both functions run on
+    /// the client's own thread, so they shouldn't take long.
     pub fn start(
         helper: Helper,
-        older: impl FnMut(SourceId, Range<u64>) -> io::Result<Vec<f32>> + Send + 'static,
+        older: impl FnMut(JobId, SourceId, Range<u64>) -> io::Result<Vec<f32>> + Send + 'static,
         events: impl FnMut(Event) + Send + 'static,
     ) -> Self {
         let (inbox, messages) = channel();
+        let sounds = Sounds::default();
         let supervisor = Supervisor {
             helper,
             older,
             events,
             inbox: inbox.clone(),
+            sounds: sounds.clone(),
             connection: None,
             started: 0,
             runs: 0,
@@ -133,7 +159,7 @@ impl Client {
             recordings: BTreeMap::new(),
         };
         thread::spawn(move || supervisor.run(&messages));
-        Self { inbox }
+        Self { inbox, jobs: AtomicU64::new(0), sounds }
     }
 
     /// Gets a model ready before it is needed, and keeps it ready.
@@ -145,37 +171,44 @@ impl Client {
         self.send(Inbox::Unload(model));
     }
 
-    /// Starts to listen to a Source, and ends what it heard before. The words begin at `from`, and so does the audio that
-    /// follows.
+    /// Listens to a Source. The words begin at `from`, and so does the audio that follows. When an earlier stream of the
+    /// same Source isn't finished or cancelled yet, this one waits for it.
     ///
     /// `earliest` is the first moment that the caller has audio of. To go on after the app itself stopped, `from` is the
     /// moment of the stored [`Checkpoint`](steno_core::transcript::Checkpoint). The client then reads up to a minute
     /// before that too, to recognise the Speakers.
-    pub fn listen(&self, source: SourceId, settings: Settings, from: u64, earliest: u64) {
-        self.send(Inbox::Start { source, settings, from, earliest });
+    pub fn listen(&self, source: SourceId, settings: Settings, from: u64, earliest: u64) -> JobId {
+        let job = self.new_job();
+        locked(&self.sounds).insert(job, Sound::starting_at(from));
+        self.send(Inbox::Listen { job, source, settings, from, earliest });
+        job
     }
 
-    /// The next audio of a Source, without gaps. After a gap, [`finish`](Self::finish) and listen again.
-    pub fn hear(&self, source: SourceId, samples: Vec<f32>) {
-        self.send(Inbox::Audio(source, samples));
+    /// The next audio of a stream, without gaps. After a gap, [`finish`](Self::finish) it and start another.
+    pub fn hear(&self, job: JobId, samples: &[f32]) {
+        self.change(job, |sound| sound.add(samples));
     }
 
     /// Makes the words so far final, and lets the model forget them. Do this in a silence.
-    pub fn start_afresh(&self, source: SourceId) {
-        self.send(Inbox::StartAfresh(source));
+    pub fn start_afresh(&self, job: JobId) {
+        let now = locked(&self.sounds).get(&job).map(Sound::end);
+        if let Some(now) = now {
+            self.send(Inbox::StartAfresh(job, now));
+        }
     }
 
-    /// The Source ends here. [`Event::Finished`] comes after its last words.
-    pub fn finish(&self, source: SourceId) {
-        self.send(Inbox::Finish(source));
+    /// The audio of this stream ends here. [`Event::Finished`] comes after its last words.
+    pub fn finish(&self, job: JobId) {
+        self.change(job, Sound::complete);
     }
 
-    /// Stops at once, without the remaining words.
-    pub fn cancel(&self, source: SourceId) {
-        self.send(Inbox::Cancel(source));
+    /// Stops a stream or a recording at once, without its remaining words. An event that is on its way can still arrive.
+    pub fn cancel(&self, job: JobId) {
+        self.send(Inbox::Cancel(job));
     }
 
-    /// Turns a whole recording into words, with times from its start. Live streams go on meanwhile.
+    /// Turns a whole recording into words, with times from its start. Recordings go one at a time, in this order, and live
+    /// streams go on meanwhile.
     pub fn transcribe(
         &self,
         source: SourceId,
@@ -183,8 +216,35 @@ impl Client {
         language: Option<String>,
         terms: Vec<String>,
         samples: Vec<f32>,
-    ) {
-        self.send(Inbox::Transcribe { source, model, language, terms, samples });
+    ) -> JobId {
+        let job = self.new_job();
+        let recording = Recording {
+            source,
+            model,
+            language,
+            terms,
+            samples,
+            run: None,
+            sent: 0,
+            received: 0,
+            told_finish: false,
+            last_sign: Instant::now(),
+            crashes: 0,
+        };
+        self.send(Inbox::Transcribe(job, recording));
+        job
+    }
+
+    fn new_job(&self) -> JobId {
+        JobId(self.jobs.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Changes the sound of a stream, unless that has ended.
+    fn change(&self, job: JobId, change: impl FnOnce(&mut Sound)) {
+        if let Some(sound) = locked(&self.sounds).get_mut(&job) {
+            change(sound);
+            self.send(Inbox::MoreSound);
+        }
     }
 
     fn send(&self, message: Inbox) {
@@ -199,55 +259,73 @@ impl Drop for Client {
     }
 }
 
+fn locked(sounds: &Sounds) -> MutexGuard<'_, HashMap<JobId, Sound>> {
+    // Nothing panics halfway a change to the sounds.
+    sounds.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 struct Supervisor<O, E> {
     helper: Helper,
     older: O,
     events: E,
     inbox: Sender<Inbox>,
+    sounds: Sounds,
     connection: Option<Connection>,
     /// How many helpers were started. The last one has this number.
     started: u64,
+    /// Every attempt at a job has its own number, so that answers to an earlier attempt don't count.
     runs: u64,
-    /// Crashes since the helper last did something useful.
+    /// How often a helper went before it did anything.
     crashes: u32,
     connect_at: Instant,
-    /// Models to keep ready, and since when this helper loads them if they aren't yet.
-    models: BTreeMap<PathBuf, Option<Instant>>,
-    streams: BTreeMap<SourceId, Live>,
-    recordings: BTreeMap<u64, Recording>,
+    /// Models to keep ready.
+    models: BTreeMap<PathBuf, Loading>,
+    streams: BTreeMap<JobId, Live>,
+    recordings: BTreeMap<JobId, Recording>,
 }
 
-struct Recording {
-    source: SourceId,
-    message: ToHelper,
-    length: Duration,
+#[derive(Default)]
+struct Loading {
+    /// Since when this helper loads it, if it isn't ready yet.
+    since: Option<Instant>,
     crashes: u32,
-    /// When this helper got it.
-    sent: Option<Instant>,
 }
 
-impl<O: FnMut(SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Event)> Supervisor<O, E> {
+impl<O: FnMut(JobId, SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Event)> Supervisor<O, E> {
     fn run(mut self, messages: &Receiver<Inbox>) {
+        let mut is_checking = false;
         loop {
             self.send_work();
-            let deadline = if self.connection.is_some() { self.deadline() } else { Some(self.connect_at) };
-            let message = match deadline {
-                Some(deadline) => messages.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            let next = if self.connection.is_some() { self.deadlines().min() } else { Some(self.connect_at) };
+            let message = match next.filter(|_| !is_checking) {
+                Some(moment) => messages.recv_timeout(moment.saturating_duration_since(Instant::now())),
                 None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
+            // An answer of the helper can still be in the inbox, and other streams can keep the inbox full. So this looks at
+            // the deadlines once more after everything that is in there now.
+            if !is_checking && next.is_some_and(|moment| moment <= Instant::now()) {
+                is_checking = self.inbox.send(Inbox::CheckDeadlines).is_ok();
+            }
             match message {
                 Ok(Inbox::Quit) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(Inbox::HelperGone { number, wrong_version }) if self.listens_to(number) => {
                     if wrong_version {
                         return (self.events)(Event::WrongHelper);
                     }
-                    self.helper_lost();
+                    self.helper_lost(|_| true);
                 }
                 Ok(Inbox::Helper(number, message)) if self.listens_to(number) => self.hear_helper(message),
-                Ok(Inbox::Helper(..) | Inbox::HelperGone { .. }) => {}
+                Ok(Inbox::Helper(..) | Inbox::HelperGone { .. }) | Err(RecvTimeoutError::Timeout) => {}
+                Ok(Inbox::CheckDeadlines) => {
+                    is_checking = false;
+                    let now = Instant::now();
+                    if self.connection.is_none() && self.connect_at <= now {
+                        self.connect();
+                    } else if self.connection.is_some() && self.deadlines().any(|deadline| deadline <= now) {
+                        self.helper_lost(|deadline| deadline <= now);
+                    }
+                }
                 Ok(message) => self.hear_app(message),
-                Err(RecvTimeoutError::Timeout) if self.connection.is_some() => self.helper_lost(),
-                Err(RecvTimeoutError::Timeout) => self.connect(),
             }
         }
     }
@@ -256,83 +334,111 @@ impl<O: FnMut(SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Event)> Su
         self.connection.is_some() && number == self.started
     }
 
-    /// When the helper counts as hung, if it has anything to do. Every job has its own moment, so that a long recording
-    /// doesn't hide that a live stream hangs.
-    fn deadline(&self) -> Option<Instant> {
-        let Helper { patience, loading_patience, .. } = self.helper;
-        let models = self.models.values().flatten().map(|since| *since + loading_patience);
-        let streams = self.streams.values().filter(|live| live.waits()).map(|live| {
-            let loads = live.heard == live.began;
-            live.last_sign + if loads { loading_patience } else { patience }
-        });
-        let recordings = self.recordings.values();
-        let recordings = recordings.filter_map(|job| Some(job.sent? + loading_patience + job.length));
-        models.chain(streams).chain(recordings).min()
+    /// When the helper counts as hung, for everything that it has to do.
+    fn deadlines(&self) -> impl Iterator<Item = Instant> {
+        let models = self.models.values().filter_map(|model| model.deadline(&self.helper));
+        let streams = self.streams.values().filter_map(|live| live.deadline(&self.helper));
+        let recordings = self.recordings.values().filter_map(|recording| recording.deadline(&self.helper));
+        models.chain(streams).chain(recordings)
     }
 
     fn connect(&mut self) {
         self.started += 1;
         match Connection::open(&self.helper, self.started, &self.inbox) {
             Ok(connection) => {
-                for (model, since) in &mut self.models {
-                    *since = Some(Instant::now());
-                    connection.send(ToHelper::Load(model.clone()));
+                for (path, model) in &mut self.models {
+                    model.since = Some(Instant::now());
+                    connection.send(ToHelper::Load(path.clone()));
                 }
                 self.connection = Some(connection);
             }
-            Err(_) => self.helper_lost(),
+            Err(_) => self.helper_lost(|_| false),
         }
     }
 
-    /// Prepares everything that isn't finished for the next helper.
-    fn helper_lost(&mut self) {
+    /// Prepares everything that isn't finished for the next helper. The jobs whose deadline `is_guilty` may be the cause,
+    /// and don't get a next try forever.
+    fn helper_lost(&mut self, is_guilty: impl Fn(Instant) -> bool) {
         self.connection = None;
-        let pause = if self.crashes == 0 { 0 } else { 1 << (self.crashes - 1).min(5) };
-        self.connect_at = Instant::now() + Duration::from_secs(pause);
         self.crashes += 1;
+        let guilty = |deadline: Option<Instant>| u32::from(deadline.is_some_and(&is_guilty));
+        for model in self.models.values_mut() {
+            model.crashes += guilty(model.deadline(&self.helper));
+        }
         for live in self.streams.values_mut() {
-            self.runs += 1;
-            live.start_over(self.runs);
+            live.crashes += guilty(live.deadline(&self.helper));
+            live.start_over();
         }
-        for recording in self.recordings.values_mut().filter(|recording| recording.sent.is_some()) {
-            recording.sent = None;
-            recording.crashes += 1;
+        for recording in self.recordings.values_mut() {
+            recording.crashes += guilty(recording.deadline(&self.helper));
+            recording.start_over();
         }
-        let crashed = self.recordings.extract_if(.., |_, recording| recording.crashes == TRIES);
-        let mut failed: Vec<_> = crashed.map(|(_, recording)| recording.source).collect();
-        if self.crashes >= TRIES_TO_FINISH {
-            failed.extend(self.streams.extract_if(.., |_, live| live.finishing).map(|(source, _)| source));
+        let crashes = self.models.values().map(|model| model.crashes);
+        let crashes = crashes.chain(self.streams.values().map(|live| live.crashes));
+        let crashes = crashes.chain(self.recordings.values().map(|recording| recording.crashes));
+        let crashes = crashes.max().unwrap_or(0).max(self.crashes);
+        let pause = if crashes < 2 { 0 } else { 1 << (crashes - 2).min(5) };
+        self.connect_at = Instant::now() + Duration::from_secs(pause);
+
+        let reason = "the speech helper crashed on it again and again";
+        for (model, _) in self.models.extract_if(.., |_, model| model.crashes >= TRIES) {
+            (self.events)(Event::LoadFailed { model, reason: reason.into() });
         }
-        for source in failed {
-            let reason = "the speech helper crashed on it again and again".into();
-            (self.events)(Event::Failed { source, reason });
+        let sounds = locked(&self.sounds);
+        let is_complete = |job: &JobId| sounds.get(job).is_some_and(Sound::is_complete);
+        let streams = self.streams.iter().filter(|(job, live)| live.crashes >= TRIES_TO_FINISH && is_complete(job));
+        let recordings = self.recordings.iter().filter(|(_, recording)| recording.crashes >= TRIES);
+        let failed: Vec<JobId> = streams.map(|(job, _)| *job).chain(recordings.map(|(job, _)| *job)).collect();
+        drop(sounds);
+        failed.into_iter().for_each(|job| self.fail(job, reason.into()));
+    }
+
+    /// Forgets a job, and gives the Source that it belonged to.
+    fn end(&mut self, job: JobId) -> Option<SourceId> {
+        locked(&self.sounds).remove(&job);
+        let live = self.streams.remove(&job).map(|live| live.source);
+        live.or_else(|| self.recordings.remove(&job).map(|recording| recording.source))
+    }
+
+    fn fail(&mut self, job: JobId, reason: String) {
+        if let Some(source) = self.end(job) {
+            (self.events)(Event::Failed { job, source, reason });
         }
+    }
+
+    /// The job that this attempt belongs to, if it is the latest attempt at it.
+    fn job(&self, run: u64) -> Option<JobId> {
+        let live = self.streams.iter().find(|(_, live)| live.run == Some(run)).map(|(job, _)| *job);
+        live.or_else(|| self.recordings.iter().find(|(_, job)| job.run == Some(run)).map(|(job, _)| *job))
     }
 
     fn send_work(&mut self) {
         let Some(connection) = &self.connection else { return };
-        for recording in self.recordings.values_mut().filter(|recording| recording.sent.is_none()) {
-            recording.sent = Some(Instant::now());
-            connection.send(recording.message.clone());
+        if let Some(recording) = self.recordings.values_mut().next() {
+            while let Some(message) = recording.next(&mut self.runs) {
+                connection.send(message);
+            }
         }
+        let mut busy = Vec::new();
         let mut lost = Vec::new();
-        for (source, live) in &mut self.streams {
+        for (job, live) in &mut self.streams {
+            if busy.contains(&live.source) {
+                continue;
+            }
+            busy.push(live.source);
             loop {
-                match live.next(*source, &mut self.older) {
+                match live.next(*job, &mut self.runs, &self.sounds, &mut self.older) {
                     Ok(Some(message)) => connection.send(message),
                     Ok(None) => break,
                     Err(error) => {
-                        connection.send(ToHelper::Cancel(live.stream(*source)));
-                        lost.push((*source, error));
+                        connection.send(ToHelper::Cancel(live.run.unwrap_or_default()));
+                        lost.push((*job, format!("earlier audio can't be read: {error}")));
                         break;
                     }
                 }
             }
         }
-        for (source, error) in lost {
-            self.streams.remove(&source);
-            (self.events)(Event::Failed { source, reason: format!("earlier audio can't be read: {error}") });
-        }
+        lost.into_iter().for_each(|(job, reason)| self.fail(job, reason));
     }
 
     fn hear_app(&mut self, message: Inbox) {
@@ -341,7 +447,7 @@ impl<O: FnMut(SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Event)> Su
                 if let Some(connection) = &self.connection {
                     connection.send(ToHelper::Load(model.clone()));
                 }
-                self.models.insert(model, Some(Instant::now()));
+                self.models.insert(model, Loading { since: Some(Instant::now()), crashes: 0 });
             }
             Inbox::Unload(model) => {
                 if let Some(connection) = &self.connection {
@@ -349,100 +455,142 @@ impl<O: FnMut(SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Event)> Su
                 }
                 self.models.remove(&model);
             }
-            Inbox::Start { source, settings, from, earliest } => {
-                self.runs += 1;
-                self.streams.insert(source, Live::new(self.runs, settings, from, earliest));
+            Inbox::Listen { job, source, settings, from, earliest } => {
+                self.streams.insert(job, Live::new(source, settings, from, earliest));
             }
-            Inbox::Audio(source, samples) => {
-                if let Some(live) = self.streams.get_mut(&source) {
-                    live.hear(samples);
+            Inbox::StartAfresh(job, moment) => {
+                if let Some(live) = self.streams.get_mut(&job) {
+                    live.start_afresh(moment);
                 }
             }
-            Inbox::StartAfresh(source) => {
-                if let Some(live) = self.streams.get_mut(&source) {
-                    live.start_afresh();
+            Inbox::Cancel(job) => {
+                let run = self.streams.get(&job).map(|live| live.run);
+                let run = run.or_else(|| self.recordings.get(&job).map(|recording| recording.run)).flatten();
+                if let (Some(run), Some(connection)) = (run, &self.connection) {
+                    connection.send(ToHelper::Cancel(run));
                 }
+                self.end(job);
             }
-            Inbox::Finish(source) => {
-                if let Some(live) = self.streams.get_mut(&source) {
-                    live.finishing = true;
-                }
+            Inbox::Transcribe(job, recording) => {
+                self.recordings.insert(job, recording);
             }
-            Inbox::Cancel(source) => {
-                if let (Some(live), Some(connection)) = (self.streams.remove(&source), &self.connection) {
-                    connection.send(ToHelper::Cancel(live.stream(source)));
-                }
-            }
-            Inbox::Transcribe { source, model, language, terms, samples } => {
-                self.runs += 1;
-                let length = Duration::from_secs(samples.len() as u64 / u64::from(SAMPLE_RATE));
-                let stream = Stream { source, run: self.runs };
-                let message = ToHelper::Transcribe { stream, model, language, terms, samples };
-                self.recordings.insert(self.runs, Recording { source, message, length, crashes: 0, sent: None });
-            }
-            Inbox::Helper(..) | Inbox::HelperGone { .. } | Inbox::Quit => {}
+            Inbox::MoreSound | Inbox::Helper(..) | Inbox::HelperGone { .. } | Inbox::CheckDeadlines | Inbox::Quit => {}
         }
     }
 
     fn hear_helper(&mut self, message: FromHelper) {
         let event = match message {
             FromHelper::Loading(model) => Event::Loading(model),
-            FromHelper::Loaded(model) => {
-                let Some(since) = self.models.get_mut(&model) else { return };
-                *since = None;
-                Event::Loaded(model)
+            FromHelper::Loaded(path) => {
+                let Some(model) = self.models.get_mut(&path) else { return };
+                *model = Loading::default();
+                self.crashes = 0;
+                Event::Loaded(path)
             }
             FromHelper::LoadFailed { model, reason } => {
                 self.models.remove(&model);
                 Event::LoadFailed { model, reason }
             }
             FromHelper::Heard { run, heard } => {
-                let Some(live) = self.streams.get_mut(&heard.source).filter(|live| live.run == run) else { return };
-                let before = live.told_until;
+                let Some(job) = self.job(run) else { return };
+                let Some(live) = self.streams.get_mut(&job) else { return };
                 let heard = live.take(heard);
-                if live.told_until > before {
-                    self.crashes = 0;
+                if let Some(sound) = locked(&self.sounds).get_mut(&job) {
+                    sound.forget_before(live.speakers_from());
                 }
-                Event::Heard(heard)
+                self.crashes = 0;
+                Event::Heard { job, heard }
             }
-            FromHelper::Finished(Stream { source, run }) => {
-                if self.streams.get(&source).is_none_or(|live| live.run != run) {
-                    return;
+            FromHelper::Received { run, until } => {
+                let recording = self.job(run).and_then(|job| self.recordings.get_mut(&job));
+                if let Some(recording) = recording {
+                    (recording.received, recording.last_sign) = (until, Instant::now());
                 }
-                self.streams.remove(&source);
-                Event::Finished(source)
+                return;
             }
-            FromHelper::Transcribed { stream, tokens } => {
-                if self.recordings.remove(&stream.run).is_none() {
-                    return;
-                }
-                Event::Transcribed { source: stream.source, tokens }
+            FromHelper::Finished(run) => {
+                let Some(job) = self.job(run) else { return };
+                let Some(source) = self.end(job) else { return };
+                Event::Finished { job, source }
             }
-            FromHelper::Failed { stream: Stream { source, run }, reason } => {
-                let live = self.streams.get(&source).is_some_and(|live| live.run == run);
-                if live {
-                    self.streams.remove(&source);
-                } else if self.recordings.remove(&run).is_none() {
-                    return;
-                }
-                Event::Failed { source, reason }
+            FromHelper::Transcribed { run, tokens } => {
+                let Some(job) = self.job(run) else { return };
+                let Some(source) = self.end(job) else { return };
+                self.crashes = 0;
+                Event::Transcribed { job, source, tokens }
+            }
+            FromHelper::Failed { run, reason } => {
+                return self.job(run).into_iter().for_each(|job| self.fail(job, reason.clone()));
             }
         };
         (self.events)(event);
     }
 }
 
+impl Loading {
+    fn deadline(&self, helper: &Helper) -> Option<Instant> {
+        Some(self.since? + helper.loading_patience)
+    }
+}
+
+struct Recording {
+    source: SourceId,
+    model: PathBuf,
+    language: Option<String>,
+    terms: Vec<String>,
+    samples: Vec<f32>,
+    /// The attempt at this helper, how much of the sound it was sent, and how much it has.
+    run: Option<u64>,
+    sent: u64,
+    received: u64,
+    told_finish: bool,
+    last_sign: Instant,
+    crashes: u32,
+}
+
+impl Recording {
+    fn start_over(&mut self) {
+        (self.run, self.sent, self.received, self.told_finish) = (None, 0, 0, false);
+    }
+
+    /// The model takes a while for a long recording, and says nothing until it is done.
+    fn deadline(&self, helper: &Helper) -> Option<Instant> {
+        self.run?;
+        let length = Duration::from_secs(self.samples.len() as u64 / SECOND);
+        Some(self.last_sign + helper.loading_patience + if self.told_finish { length } else { Duration::ZERO })
+    }
+
+    /// What the helper should get next, if it can take more.
+    fn next(&mut self, runs: &mut u64) -> Option<ToHelper> {
+        let length = self.samples.len() as u64;
+        let Some(run) = self.run else {
+            *runs += 1;
+            (self.run, self.last_sign) = (Some(*runs), Instant::now());
+            let (model, language, terms) = (self.model.clone(), self.language.clone(), self.terms.clone());
+            return Some(ToHelper::Transcribe { run: *runs, model, language, terms, length });
+        };
+        let until = length.min(self.sent + RECORDING_PIECE);
+        if until > self.sent && until <= self.received + RECORDING_AHEAD {
+            let first = std::mem::replace(&mut self.sent, until);
+            let samples = self.samples[first as usize..until as usize].to_vec();
+            return Some(ToHelper::Audio { run, first, samples });
+        }
+        if self.sent == length && !self.told_finish {
+            (self.told_finish, self.last_sign) = (true, Instant::now());
+            return Some(ToHelper::Finish(run));
+        }
+        None
+    }
+}
+
 /// One Source that is being listened to.
 struct Live {
-    run: u64,
+    source: SourceId,
     settings: Settings,
-    started: bool,
     /// There is no audio from before this moment.
     earliest: u64,
-    /// The newest audio, up to `end`.
-    kept: VecDeque<f32>,
-    end: u64,
-    /// Where this helper's audio began, how far it was sent, and how far the helper has heard it.
+    /// The attempt at this helper, where its audio began, how far it was sent, and how far the helper has heard it.
+    run: Option<u64>,
     began: u64,
     sent: u64,
     heard: u64,
@@ -452,21 +600,20 @@ struct Live {
     /// Where the words should start afresh, and up to which of those moments this helper was told so.
     afresh: Vec<u64>,
     told_afresh: Option<u64>,
-    finishing: bool,
     told_finish: bool,
     /// The latest `heard_until` that the app was told.
     told_until: u64,
+    /// Since it last got further.
+    crashes: u32,
 }
 
 impl Live {
-    fn new(run: u64, settings: Settings, from: u64, earliest: u64) -> Self {
+    fn new(source: SourceId, settings: Settings, from: u64, earliest: u64) -> Self {
         let mut live = Self {
-            run,
+            source,
             settings,
-            started: false,
             earliest,
-            kept: VecDeque::new(),
-            end: from,
+            run: None,
             began: from,
             sent: from,
             heard: from,
@@ -474,16 +621,17 @@ impl Live {
             resume_from: from,
             afresh: Vec::new(),
             told_afresh: None,
-            finishing: false,
             told_finish: false,
             told_until: from,
+            crashes: 0,
         };
-        live.start_over(run);
+        live.start_over();
         live
     }
 
-    fn stream(&self, source: SourceId) -> Stream {
-        Stream { source, run: self.run }
+    fn deadline(&self, helper: &Helper) -> Option<Instant> {
+        let patience = if self.heard == self.began { helper.loading_patience } else { helper.patience };
+        self.waits().then(|| self.last_sign + patience)
     }
 
     /// Whether the helper still has something to do for it.
@@ -491,24 +639,15 @@ impl Live {
         self.sent > self.heard || self.told_finish
     }
 
-    fn hear(&mut self, samples: Vec<f32>) {
-        if !self.finishing {
-            self.end += samples.len() as u64;
-            self.kept.extend(samples);
-            self.kept.drain(..self.kept.len().saturating_sub(KEPT));
-        }
-    }
-
-    fn start_afresh(&mut self) {
-        if self.end > self.resume_from && self.afresh.last() != Some(&self.end) {
-            self.afresh.push(self.end);
+    fn start_afresh(&mut self, moment: u64) {
+        if moment > self.resume_from && self.afresh.last() != Some(&moment) {
+            self.afresh.push(moment);
         }
     }
 
     /// Gets ready for a new helper.
-    fn start_over(&mut self, run: u64) {
-        self.run = run;
-        (self.started, self.told_afresh, self.told_finish) = (false, None, false);
+    fn start_over(&mut self) {
+        (self.run, self.told_afresh, self.told_finish) = (None, None, false);
         self.began = self.speakers_from();
         (self.sent, self.heard) = (self.began, self.began);
     }
@@ -524,58 +663,57 @@ impl Live {
     /// What the helper should get next, if it can take more.
     fn next(
         &mut self,
-        source: SourceId,
-        older: &mut impl FnMut(SourceId, Range<u64>) -> io::Result<Vec<f32>>,
+        job: JobId,
+        runs: &mut u64,
+        sounds: &Sounds,
+        older: &mut impl FnMut(JobId, SourceId, Range<u64>) -> io::Result<Vec<f32>>,
     ) -> io::Result<Option<ToHelper>> {
-        let stream = self.stream(source);
         if !self.waits() {
             self.last_sign = Instant::now();
         }
-        if !self.started {
-            self.started = true;
+        let Some(run) = self.run else {
+            *runs += 1;
+            self.run = Some(*runs);
             let (settings, from, words_from) = (self.settings.clone(), self.began, self.resume_from);
-            return Ok(Some(ToHelper::Start { stream, settings, from, words_from }));
-        }
+            return Ok(Some(ToHelper::Start { run: *runs, source: self.source, settings, from, words_from }));
+        };
         let afresh = self.afresh.iter().copied().find(|moment| self.told_afresh.is_none_or(|told| *moment > told));
         if afresh == Some(self.sent) {
             self.told_afresh = afresh;
-            return Ok(Some(ToHelper::StartAfresh(stream)));
+            return Ok(Some(ToHelper::StartAfresh(run)));
         }
-        let until = afresh.unwrap_or(self.end).min(self.heard + AHEAD).min(self.sent + PIECE);
-        if until > self.sent {
-            let first = self.sent;
-            let samples = self.audio(source, first..until, older)?;
+        let first = self.sent;
+        let (until, is_complete, kept) = {
+            let sounds = locked(sounds);
+            let Some(sound) = sounds.get(&job) else { return Ok(None) };
+            let until = afresh.unwrap_or(sound.end()).min(self.heard + AHEAD).min(first + PIECE);
+            (until, sound.is_complete() && first == sound.end(), sound.get(first..until.max(first)))
+        };
+        if until > first {
+            let samples = match kept {
+                Some(samples) => samples,
+                None => older(job, self.source, first..until)?,
+            };
+            if samples.len() as u64 != until - first {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
             self.sent = until;
-            return Ok(Some(ToHelper::Audio { stream, first, samples }));
+            return Ok(Some(ToHelper::Audio { run, first, samples }));
         }
-        if self.finishing && self.sent == self.end && !self.told_finish {
+        if is_complete && !self.told_finish {
             self.told_finish = true;
-            return Ok(Some(ToHelper::Finish(stream)));
+            return Ok(Some(ToHelper::Finish(run)));
         }
         Ok(None)
-    }
-
-    fn audio(
-        &self,
-        source: SourceId,
-        wanted: Range<u64>,
-        older: &mut impl FnMut(SourceId, Range<u64>) -> io::Result<Vec<f32>>,
-    ) -> io::Result<Vec<f32>> {
-        let kept_from = self.end - self.kept.len() as u64;
-        if wanted.start < kept_from {
-            let samples = older(source, wanted.clone())?;
-            let whole = samples.len() as u64 == wanted.end - wanted.start;
-            return if whole { Ok(samples) } else { Err(io::ErrorKind::UnexpectedEof.into()) };
-        }
-        let place = |moment: u64| (moment - kept_from) as usize;
-        Ok(self.kept.range(place(wanted.start)..place(wanted.end)).copied().collect())
     }
 
     /// Takes in what the helper found.
     fn take(&mut self, mut heard: Heard) -> Heard {
         self.heard = heard.heard_until;
         self.last_sign = Instant::now();
-        self.told_until = self.told_until.max(heard.heard_until);
+        if heard.heard_until > self.told_until {
+            (self.told_until, self.crashes) = (heard.heard_until, 0);
+        }
         heard.heard_until = self.told_until;
         for words in &heard.words {
             if let Words::StartedAfresh(at) = words {
@@ -583,8 +721,6 @@ impl Live {
             }
         }
         self.afresh.retain(|moment| *moment > self.resume_from);
-        let kept_from = self.end - self.kept.len() as u64;
-        self.kept.drain(..(self.speakers_from().saturating_sub(kept_from) as usize).min(self.kept.len()));
         heard
     }
 }

@@ -11,11 +11,12 @@ mod helper;
 mod listener;
 pub mod message;
 mod recording;
+mod sound;
 mod speakers;
 mod voice;
 mod words;
 
-pub use client::{Client, Event, Helper};
+pub use client::{Client, Event, Helper, JobId};
 pub use download::{ModelFile, download};
 pub use helper::serve;
 pub use listener::{Company, Heard, Listener, Settings};

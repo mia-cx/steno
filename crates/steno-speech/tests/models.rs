@@ -45,16 +45,40 @@ fn several_people_are_heard_to_the_end() {
     assert!(text.contains("garden") && text.contains("yesterday"));
 }
 
+/// Longer than what goes over at once, with the model that is ready already.
+#[test]
+fn a_whole_recording_becomes_words() {
+    let Some(models) = models(&[ModelFile::WORDS]) else { return };
+    let mut sound = speak("Samantha", "Good morning, we are going to talk about the new project.");
+    sound.extend(vec![0.0; 10 * 16_000]);
+    sound.extend(speak("Samantha", "That means we have to move the deadline."));
+    let (sender, events) = channel();
+    let helper = Helper::new(env!("CARGO_BIN_EXE_steno-speech-helper").into());
+    let client = Client::start(helper, |_, _, _| unreachable!(), move |event| drop(sender.send(event)));
+    let words = models.join(ModelFile::WORDS.name);
+    client.load(words.clone());
+    let recording = client.transcribe(SOURCE, words, Some("en".into()), Vec::new(), sound);
+    let tokens = events.iter().find_map(|event| match event {
+        Event::Transcribed { job, tokens, .. } => Some((job, tokens)),
+        Event::Failed { reason, .. } => panic!("{reason}"),
+        _ => None,
+    });
+    let (job, tokens) = tokens.unwrap();
+    assert_eq!(job, recording);
+    let text: String = tokens.into_iter().map(|token| token.text).collect();
+    assert!(text.contains(" morning") && text.contains(" deadline"));
+}
+
 /// What is heard in this sound, with the helper killed once everything up to `kill_at` was heard.
 fn listen(models: &Path, company: Company, sound: &[f32], kill_at: Option<usize>) -> String {
     let (sender, events) = channel();
     let helper = Helper::new(env!("CARGO_BIN_EXE_steno-speech-helper").into());
-    let client = Client::start(helper, |_, _| unreachable!(), move |event| drop(sender.send(event)));
+    let client = Client::start(helper, |_, _, _| unreachable!(), move |event| drop(sender.send(event)));
     let words = models.join(ModelFile::WORDS.name);
     let settings = Settings { words, delay: Delay::Long, language: None, terms: Vec::new(), company };
-    client.listen(SOURCE, settings, 0, 0);
+    let job = client.listen(SOURCE, settings, 0, 0);
     let (before, after) = sound.split_at(kill_at.unwrap_or(0));
-    client.hear(SOURCE, before.to_vec());
+    client.hear(job, before);
     let mut turns = Turns::one_person(SOURCE);
     let mut transcript = Transcript::default();
     if kill_at.is_some() {
@@ -64,8 +88,8 @@ fn listen(models: &Path, company: Company, sound: &[f32], kill_at: Option<usize>
         let killed = Command::new("pkill").args(["-9", "-P", &me, "steno-speech"]).status().unwrap();
         assert!(killed.success(), "there was no helper to kill");
     }
-    client.hear(SOURCE, after.to_vec());
-    client.finish(SOURCE);
+    client.hear(job, after);
+    client.finish(job);
     while hear(&events, &mut turns, &mut transcript).is_some() {}
     transcript.apply(turns.finish());
     transcript.turns.into_iter().map(|turn| turn.text + "\n").collect()
@@ -74,11 +98,11 @@ fn listen(models: &Path, company: Company, sound: &[f32], kill_at: Option<usize>
 /// How far the helper has listened, or nothing when it is finished.
 fn hear(events: &Receiver<Event>, turns: &mut Turns, transcript: &mut Transcript) -> Option<u64> {
     match events.recv_timeout(Duration::from_secs(90)).expect("the client went silent") {
-        Event::Heard(heard) => {
+        Event::Heard { heard, .. } => {
             heard.tell(turns).into_iter().for_each(|update| transcript.apply(update));
             Some(heard.heard_until)
         }
-        Event::Finished(_) => None,
+        Event::Finished { .. } => None,
         other => panic!("unexpected: {other:?}"),
     }
 }

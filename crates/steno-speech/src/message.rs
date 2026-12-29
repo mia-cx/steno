@@ -14,53 +14,66 @@ use steno_core::transcript::{SourceId, Token};
 use crate::{Heard, Settings};
 
 /// Goes up with every change to the messages.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
-/// One attempt at a Source. After a crash or a cancel the same Source gets a new `run`, and answers to an older one
-/// don't count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Stream {
-    pub source: SourceId,
-    pub run: u64,
-}
-
+/// Every attempt at a stream or a recording has its own number, the `run`. After a crash the same job gets a new one, and
+/// answers to an older one don't count.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ToHelper {
     Load(PathBuf),
     Unload(PathBuf),
     /// The audio starts at `from` and the words at `words_from`, see [`Listener::start`](crate::Listener::start).
     Start {
-        stream: Stream,
+        run: u64,
+        source: SourceId,
         settings: Settings,
         from: u64,
         words_from: u64,
     },
-    Audio {
-        stream: Stream,
-        first: u64,
-        samples: Vec<f32>,
-    },
-    StartAfresh(Stream),
-    Finish(Stream),
-    Cancel(Stream),
+    /// A whole recording of this many samples. They follow as `Audio`, and `Finish` starts the work.
     Transcribe {
-        stream: Stream,
+        run: u64,
         model: PathBuf,
         language: Option<String>,
         terms: Vec<String>,
+        length: u64,
+    },
+    Audio {
+        run: u64,
+        first: u64,
         samples: Vec<f32>,
     },
+    StartAfresh(u64),
+    Finish(u64),
+    Cancel(u64),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum FromHelper {
     Loading(PathBuf),
     Loaded(PathBuf),
-    LoadFailed { model: PathBuf, reason: String },
-    Heard { run: u64, heard: Heard },
-    Finished(Stream),
-    Transcribed { stream: Stream, tokens: Vec<Token> },
-    Failed { stream: Stream, reason: String },
+    LoadFailed {
+        model: PathBuf,
+        reason: String,
+    },
+    Heard {
+        run: u64,
+        heard: Heard,
+    },
+    Finished(u64),
+    /// How much of a whole recording has arrived.
+    Received {
+        run: u64,
+        until: u64,
+    },
+    Transcribed {
+        run: u64,
+        tokens: Vec<Token>,
+    },
+    Failed {
+        run: u64,
+        reason: String,
+    },
 }
 
 pub fn write(out: &mut impl Write, message: &impl Serialize) -> io::Result<()> {

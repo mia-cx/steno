@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     io::{self, Read, Write},
-    path::Path,
+    path::PathBuf,
     process,
     sync::{
         Arc, Mutex,
@@ -10,15 +10,15 @@ use std::{
     thread,
 };
 
-use steno_core::transcript::{SourceId, Token};
-use transcribe_cpp::Backend;
+use transcribe_cpp::{Backend, Model};
 
 use crate::{
     Heard, Listener, RecordingModel, Result, load,
-    message::{self, FromHelper, Stream, ToHelper, VERSION},
+    message::{self, FromHelper, ToHelper, VERSION},
 };
 
 type Out<W> = Arc<Mutex<W>>;
+type Models = Arc<Mutex<HashMap<PathBuf, Model>>>;
 
 /// Runs the models for a [`Client`](crate::Client) until the app closes `input`. This is all that the helper program
 /// does.
@@ -33,18 +33,18 @@ pub fn serve(mut input: impl Read, mut output: impl Write + Send + 'static) -> i
         return Err(io::Error::other("the app and its speech helper have different versions"));
     }
     let out = Arc::new(Mutex::new(output));
-    let mut streams: HashMap<SourceId, Sender<Work>> = HashMap::new();
+    let mut runs: HashMap<u64, Sender<Work>> = HashMap::new();
     // Holding a model keeps its file in memory and its graphics code compiled, so that a stream starts at once.
-    let models = Arc::new(Mutex::new(HashMap::new()));
+    let models: Models = Arc::default();
     loop {
         let message = match message::read(&mut input) {
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             message => message?,
         };
         let out = out.clone();
-        let pass = |stream: Stream, work| {
-            // Its thread is gone when the stream couldn't start, and the client knows that by now.
-            streams.get(&stream.source).map(|thread| thread.send(work));
+        let pass = |run, work| {
+            // Its thread is gone when it couldn't start, and the client knows that by now.
+            runs.get(&run).map(|thread| thread.send(work));
         };
         match message {
             ToHelper::Load(model) => {
@@ -62,29 +62,40 @@ pub fn serve(mut input: impl Read, mut output: impl Write + Send + 'static) -> i
                 });
             }
             ToHelper::Unload(model) => drop(models.lock().unwrap().remove(&model)),
-            ToHelper::Start { stream, settings, from, words_from } => {
+            ToHelper::Start { run, source, settings, from, words_from } => {
                 let (work, waiting) = channel();
-                streams.insert(stream.source, work);
+                runs.insert(run, work);
                 thread::spawn(move || {
-                    match Listener::start(stream.source, &settings, from, words_from) {
-                        Ok(listener) => listen(stream, listener, waiting, &out),
-                        Err(error) => send(&out, &FromHelper::Failed { stream, reason: error.to_string() }),
+                    match Listener::start(source, &settings, from, words_from) {
+                        Ok(listener) => listen(run, listener, waiting, &out),
+                        Err(error) => send(&out, &FromHelper::Failed { run, reason: error.to_string() }),
                     };
                 });
             }
-            ToHelper::Audio { stream, samples, .. } => pass(stream, Work::Hear(samples)),
-            ToHelper::StartAfresh(stream) => pass(stream, Work::StartAfresh),
-            ToHelper::Finish(stream) => pass(stream, Work::Finish),
-            ToHelper::Cancel(stream) => drop(streams.remove(&stream.source)),
-            ToHelper::Transcribe { stream, model, language, terms, samples } => {
+            ToHelper::Transcribe { run, model, language, terms, length } => {
+                let (work, waiting) = channel();
+                runs.insert(run, work);
+                let models = models.clone();
                 thread::spawn(move || {
-                    let answer = match transcribe(&model, language.as_deref(), &terms, &samples) {
-                        Ok(tokens) => FromHelper::Transcribed { stream, tokens },
-                        Err(error) => FromHelper::Failed { stream, reason: error.to_string() },
+                    let Some(samples) = collect(run, length, &waiting, &out) else { return };
+                    let ready = models.lock().unwrap().get(&model).cloned();
+                    let recording = ready.map_or_else(|| RecordingModel::load(&model), RecordingModel::new);
+                    let tokens =
+                        recording.and_then(|mut model| model.transcribe(&samples, language.as_deref(), &terms));
+                    let answer = match tokens {
+                        Ok(tokens) => FromHelper::Transcribed { run, tokens },
+                        Err(error) => FromHelper::Failed { run, reason: error.to_string() },
                     };
                     send(&out, &answer);
                 });
             }
+            ToHelper::Audio { run, samples, .. } => pass(run, Work::Hear(samples)),
+            ToHelper::StartAfresh(run) => pass(run, Work::StartAfresh),
+            ToHelper::Finish(run) => {
+                pass(run, Work::Finish);
+                runs.remove(&run);
+            }
+            ToHelper::Cancel(run) => drop(runs.remove(&run)),
         }
     }
 }
@@ -96,9 +107,9 @@ enum Work {
     Finish,
 }
 
-fn listen<W: Write>(stream: Stream, mut listener: Listener, waiting: Receiver<Work>, out: &Out<W>) {
+fn listen<W: Write>(run: u64, mut listener: Listener, waiting: Receiver<Work>, out: &Out<W>) {
     let tell = |heard: Result<Heard>| match heard {
-        Ok(heard) => send(out, &FromHelper::Heard { run: stream.run, heard }),
+        Ok(heard) => send(out, &FromHelper::Heard { run, heard }),
         Err(error) => stop(&error.to_string()),
     };
     for work in waiting {
@@ -107,14 +118,21 @@ fn listen<W: Write>(stream: Stream, mut listener: Listener, waiting: Receiver<Wo
             Work::StartAfresh => tell(listener.start_afresh()),
             Work::Finish => {
                 tell(listener.finish());
-                return send(out, &FromHelper::Finished(stream));
+                return send(out, &FromHelper::Finished(run));
             }
         }
     }
 }
 
-fn transcribe(model: &Path, language: Option<&str>, terms: &[String], samples: &[f32]) -> Result<Vec<Token>> {
-    RecordingModel::load(model)?.transcribe(samples, language, terms)
+/// The whole recording, unless it is cancelled before that.
+fn collect<W: Write>(run: u64, length: u64, waiting: &Receiver<Work>, out: &Out<W>) -> Option<Vec<f32>> {
+    let mut all = Vec::with_capacity(length as usize);
+    for work in waiting {
+        let Work::Hear(samples) = work else { return Some(all) };
+        all.extend(samples);
+        send(out, &FromHelper::Received { run, until: all.len() as u64 });
+    }
+    None
 }
 
 fn send<W: Write>(out: &Out<W>, message: &FromHelper) {
