@@ -89,6 +89,25 @@ async fn a_login_is_replaced_once_and_saved() {
 }
 
 #[tokio::test]
+async fn a_new_login_is_saved_also_when_nobody_waits_for_it() {
+    let textile = MadeUp::start().await;
+    let (saved, mut is_saved) = tokio::sync::mpsc::unbounded_channel();
+    let save = move |login: &Login| saved.send(serde_json::to_value(login).unwrap()).unwrap();
+    let steno = Textile::new(textile.login_until(0), BOT_TOKEN.into(), None, save).unwrap();
+    textile.state().is_token_slow = true;
+    tokio::select! {
+        _ = steno.servers() => panic!("it has no login yet"),
+        // Textile has replaced the old one by now, and this drops the request.
+        () = textile.wait_until(|state| state.refreshes == 1) => {}
+    }
+    textile.state().is_token_slow = false;
+    // The next request waits for the same login.
+    steno.servers().await.unwrap();
+    assert_eq!(is_saved.recv().await.unwrap()["refresh_token"], "refresh-1");
+    assert_eq!(textile.state().refreshes, 1);
+}
+
+#[tokio::test]
 async fn a_login_that_textile_forgot_needs_a_new_sign_in() {
     let textile = MadeUp::start().await;
     let steno = textile.steno();

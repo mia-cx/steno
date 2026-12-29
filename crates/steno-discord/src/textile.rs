@@ -56,13 +56,13 @@ pub struct Person {
     pub is_bot: bool,
 }
 
-type Save = Box<dyn Fn(&Login) + Send + Sync>;
+type Save = Arc<dyn Fn(&Login) + Send + Sync>;
 
 /// The owner's bot at Textile.
 pub struct Textile {
     client: Client,
     server: Url,
-    login: Mutex<Login>,
+    login: Arc<Mutex<Login>>,
     bot_token: String,
     access: Option<Access>,
     save: Save,
@@ -82,10 +82,10 @@ impl Textile {
         Ok(Arc::new(Self {
             client,
             server,
-            login: login.into(),
+            login: Arc::new(login.into()),
             bot_token,
             access,
-            save: Box::new(save),
+            save: Arc::new(save),
             owner: OnceCell::new(),
         }))
     }
@@ -322,19 +322,26 @@ impl Textile {
     /// A token that works, and not the one that was `refused`. Others wait meanwhile, because a login can be replaced only
     /// once.
     async fn token(&self, refused: Option<&str>) -> Result<String, Error> {
-        let mut login = self.login.lock().await;
+        let mut login = self.login.clone().lock_owned().await;
         let is_refused = refused == Some(&login.access_token);
-        if is_refused || login.ends_soon() {
-            match login.refresh(&self.client, self.access.as_ref()).await {
+        if !is_refused && !login.ends_soon() {
+            return Ok(login.access_token.clone());
+        }
+        let (client, access, save) = (self.client.clone(), self.access.clone(), self.save.clone());
+        // In a task of its own, so that it is saved also when whoever asked doesn't wait for it any more. The old login
+        // doesn't work from the moment that Textile makes the new one.
+        let renewal = tokio::spawn(async move {
+            match login.refresh(&client, access.as_ref()).await {
                 Ok(new) => {
                     *login = new;
-                    (self.save)(&login);
+                    save(&login);
                 }
                 // The old one still works for a while.
                 Err(_) if !is_refused => {}
                 Err(error) => return Err(error),
             }
-        }
-        Ok(login.access_token.clone())
+            Ok(login.access_token.clone())
+        });
+        renewal.await.unwrap_or(Err(Error::Unreachable))
     }
 }

@@ -54,6 +54,8 @@ pub struct State {
     pub refused: usize,
     /// Doesn't say yet where the bot is.
     pub is_slow: bool,
+    /// Has replaced a login, and doesn't say so yet.
+    pub is_token_slow: bool,
     /// Why Textile may not listen, as when it can't post its own notice.
     pub refusal: Option<&'static str>,
     /// Knows nothing about when sound was made, like Textile today.
@@ -327,7 +329,11 @@ impl MadeUp {
                 self.wait_until(|state| !state.is_slow).await;
             }
             let is_socket = headers.contains_key("upgrade");
-            match self.answer(&url, &headers, &body) {
+            let answer = self.answer(&url, &headers, &body);
+            if url.path() == "/token" {
+                self.wait_until(|state| !state.is_token_slow).await;
+            }
+            match answer {
                 Ok(_) if is_socket => return self.open(stream, &url, &headers["sec-websocket-key"]).await,
                 Ok(answer) => respond(&mut stream, 200, &answer).await,
                 Err(status) => respond(&mut stream, status, &json!({ "error": "made_up" })).await,
