@@ -53,6 +53,11 @@ fn fill(store: &mut Store) {
 
 /// Everything that can be read from a store, as text.
 fn everything(store: &Store) -> String {
+    everything_but(store, &[])
+}
+
+/// The same without the sound of these recordings.
+fn everything_but(store: &Store, left_out: &[Audio]) -> String {
     let mut all = format!("{:?}", (store.dictations(99), store.learned::<String>(), store.word_lists(), store.keep()));
     all += &format!("{:?}", store.setting::<String>(&format!("{SECRET} setting")));
     all += &format!("{:?}", store.search(SECRET, 9_999));
@@ -64,7 +69,7 @@ fn everything(store: &Store) -> String {
         all += &format!("{:?}{:?}", store.cleaned(id), store.speakers(id));
         all += &format!("{:?}{:?}", store.notes(id), store.artifacts(id));
     }
-    for audio in audio {
+    for audio in audio.into_iter().filter(|audio| !left_out.contains(audio)) {
         let mut listener = store.listen(audio).unwrap().unwrap();
         all += &format!("{}{:?}", listener.end(), listener.pieces_from(0).collect::<Vec<_>>());
     }
@@ -191,25 +196,52 @@ fn an_export_holds_one_moment_while_things_are_deleted() {
 }
 
 #[test]
-fn an_export_fails_when_a_recording_is_missing_or_damaged() {
+fn an_export_leaves_out_what_is_damaged_or_missing_and_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+    let old = folder.path().join("old");
+    let mut store = Store::open(&old, &Keys(folder.path().join("old keys"))).unwrap();
+    fill(&mut store);
+    // A dictation whose recording gets damaged, and a Call whose recording goes missing.
+    let record = |store: &Store, audio| {
+        let before = recordings(&old);
+        store.record(audio).unwrap().append(&tone(SECOND * 3, 0.5)).unwrap();
+        recordings(&old).into_iter().find(|(path, _)| !before.contains_key(path)).unwrap()
+    };
+    let damaged = Audio::Dictation(store.start_dictation("Mail", day(3)).unwrap());
+    let call = store.start_call("Plan", day(3)).unwrap();
+    let missing = Audio::Call(call, store.add_source(call, "Mic").unwrap());
+    let ((damaged_path, mut content), (missing_path, _)) = (record(&store, damaged), record(&store, missing));
+    content[500] ^= 1;
+    fs::write(damaged_path, content).unwrap();
+    fs::remove_file(missing_path).unwrap();
+
+    let export = folder.path().join("export");
+    let left_out = store.export(&export, "a password").unwrap();
+    assert_eq!(left_out.len(), 2);
+    assert!(left_out.contains(&damaged) && left_out.contains(&missing));
+
+    let (new, keys) = (folder.path().join("new"), Keys(folder.path().join("keys")));
+    Store::import(&export, "a password", &new, &keys).unwrap();
+    let new = Store::open(&new, &keys).unwrap();
+    assert_eq!(everything_but(&new, &left_out), everything_but(&store, &left_out));
+    for audio in left_out {
+        assert!(matches!(new.listen(audio), Err(Error::Missing)));
+    }
+    // The new store has nothing more to lose.
+    assert_eq!(new.export(&export, "a password").unwrap(), []);
+}
+
+#[test]
+fn half_a_piece_after_the_saved_ones_is_no_damage() {
     let folder = tempfile::tempdir().unwrap();
     let store = Store::open(&folder.path().join("old"), &Keys(folder.path().join("old keys"))).unwrap();
     let id = store.start_dictation("Mail", day(0)).unwrap();
     store.record(Audio::Dictation(id)).unwrap().append(&tone(SECOND * 3, 0.5)).unwrap();
     let export = folder.path().join("export");
     let (path, content) = recordings(&folder.path().join("old")).pop_first().unwrap();
-
-    let mut damaged = content.clone();
-    damaged[500] ^= 1;
-    fs::write(&path, damaged).unwrap();
-    assert!(matches!(store.export(&export, "a password"), Err(Error::Damaged)));
-    fs::remove_file(&path).unwrap();
-    assert!(matches!(store.export(&export, "a password"), Err(Error::Missing)));
-    assert!(!export.exists());
-
-    // Half a piece after the saved ones is nothing wrong: that is a recording that goes on.
+    // This is what a recording that goes on looks like.
     fs::write(&path, [&content[..], &content[..5_000]].concat()).unwrap();
-    store.export(&export, "a password").unwrap();
+    assert_eq!(store.export(&export, "a password").unwrap(), []);
     let (new, keys) = (folder.path().join("new"), Keys(folder.path().join("keys")));
     Store::import(&export, "a password", &new, &keys).unwrap();
     let new = Store::open(&new, &keys).unwrap();
