@@ -9,7 +9,7 @@ import UIKit
 @MainActor @Observable
 final class Recorder {
     enum Phase: Equatable {
-        case needsModels, downloading(Double), preparing(since: Date), ready, recording, finishing, failed(String)
+        case needsModels, downloading(Double), preparing(since: Date), ready, starting, recording, finishing, failed(String)
     }
 
     /// What the phone did at one moment of a recording.
@@ -38,6 +38,7 @@ final class Recorder {
         var device: String
         var system: String
         var language: String
+        var justMe: Bool
         var load: LoadReport
         var result: Result
         var samples: [Sample]
@@ -46,6 +47,7 @@ final class Recorder {
     static let languages = ["auto", "en", "nl", "de", "fr", "es", "it", "pt", "pl"]
     private static let rate = 16_000.0
     private static let secondsBetweenSamples = 5.0
+    private static let pause = 0.75
 
     private(set) var phase = Phase.needsModels
     private(set) var transcript = Transcript()
@@ -53,6 +55,11 @@ final class Recorder {
     private(set) var startedAt = Date()
     private(set) var lag = 0.0
     private(set) var language = UserDefaults.standard.string(forKey: "language") ?? "auto"
+
+    /// Whether one person talks, close to the phone.
+    var isJustMe = UserDefaults.standard.bool(forKey: "justMe") {
+        didSet { UserDefaults.standard.set(isJustMe, forKey: "justMe") }
+    }
 
     private let engine = CallEngine()
     private let audio = AVAudioEngine()
@@ -107,6 +114,9 @@ final class Recorder {
     }
 
     func start() async {
+        // A second tap can come in before the first one has started the microphone.
+        guard phase == .ready else { return }
+        phase = .starting
         guard await AVAudioApplication.requestRecordPermission() else {
             phase = .failed("Allow the microphone in Settings > Apps > Steno Test.")
             return
@@ -120,6 +130,7 @@ final class Recorder {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try AVAudioSession.sharedInstance().setCategory(.record, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
+            await engine.restart(afterSilence: isJustMe ? Self.pause : nil)
             let (pieces, continuation) = AsyncStream.makeStream(of: [Float].self)
             input = continuation
             try Microphone.start(audio, writingTo: folder.appending(path: "audio.caf"), rate: Self.rate) { continuation.yield($0) }
@@ -195,7 +206,7 @@ final class Recorder {
         outcome.batteryUsed = max(0, startBattery - UIDevice.current.batteryLevel)
         result = outcome
         let report = Report(
-            device: Self.model, system: UIDevice.current.systemVersion, language: language, load: loadReport, result: outcome, samples: samples)
+            device: Self.model, system: UIDevice.current.systemVersion, language: language, justMe: isJustMe, load: loadReport, result: outcome, samples: samples)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {

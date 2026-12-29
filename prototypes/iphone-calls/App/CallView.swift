@@ -2,7 +2,7 @@ import CallCore
 import SwiftUI
 
 struct CallView: View {
-    let recorder: Recorder
+    @Bindable var recorder: Recorder
 
     var body: some View {
         NavigationStack {
@@ -39,8 +39,11 @@ struct CallView: View {
         case .ready:
             VStack(spacing: 12) {
                 if let result = recorder.result { ResultView(result: result) }
+                Toggle("Just me", isOn: $recorder.isJustMe)
                 wideButton("Start recording") { await recorder.start() }
             }
+        case .starting:
+            ProgressView()
         case .recording:
             VStack(spacing: 12) {
                 HStack {

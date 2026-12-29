@@ -21,7 +21,19 @@ Four public [AMI](https://groups.inf.ed.ac.uk/ami/corpus/) meetings, ten minutes
 - Most of these errors are words it missed, often when people talk at once.
 - It runs about 43 times faster than real time.
 - In a made-up conversation it told three computer voices apart, but took two similar ones (Samantha and Karen) for one person.
-- The iPhone itself is not measured yet.
+
+### Changing language
+
+The words model drops the first words when the language changes, and sticks the rest to the sentence before: "My name is Mia. Wij hebben geconstateerd" became "My name is Miastateerd". A fresh start after a pause of 0.75 seconds fixes that for one person near the phone. In the meetings it raised the words wrong from 23.7% to 27.2%, because quiet people count as a pause. So it is a switch in the app, "Just me", and off by default. The setting for the language made no difference to either.
+
+## Results on the iPhone 15 Pro Max (iOS 27.0.1)
+
+One recording of 2 minutes and 12 seconds with the app open:
+
+- It never fell more than 0.3 seconds behind the microphone, and took 1 second of work for every 12 seconds of audio.
+- It used 770 MB of memory. The phone stayed cool.
+- The text matched the Mac's word for word.
+- The locked phone, a group, and a long recording are not measured yet.
 
 ## Run it
 
