@@ -1511,8 +1511,7 @@
         "audio": 0
        }
       }
-     ],
-     "mark": "Default"
+     ]
     },
     "talk_cleanup": {
      "ok": false,
@@ -6606,7 +6605,8 @@
         "audio": 0
        }
       }
-     ]
+     ],
+     "mark": "Default"
     },
     "talk_cleanup": {
      "ok": false,
@@ -8553,8 +8553,7 @@
         "audio": 0
        }
       }
-     ],
-     "mark": "Runner-up"
+     ]
     },
     "talk_cleanup": {
      "ok": false,
@@ -12404,7 +12403,8 @@
         "audio": 0
        }
       }
-     ]
+     ],
+     "mark": "Limited machines"
     },
     "talk_cleanup": {
      "ok": false,

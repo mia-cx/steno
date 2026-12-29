@@ -7,7 +7,7 @@ Checked 29 December 2026. Only Whistle was run here. All 191 models are in [inde
 | Mode | Default | Runner-up |
 |---|---|---|
 | Tab | Qwen3 1.7B Base, Q4 | Qwen3.5 2B Base, Q4 |
-| Talk | Cohere Transcribe 2.0 Nano, Q8 | Parakeet Ultra, Q8 |
+| Talk | Nemotron Labs Unified 0.6B, Q8 | Whisper small, on really limited machines |
 | Talk clean-up | Qwen3 1.7B Base with its own adapter | Qwen3.5 2B chat with a prompt |
 | Call, live | Nemotron Labs Unified 0.6B, Q8, with Nemotron 3 Diarization | None fits. Voxtral Realtime needs about 3.1 GB at Q4 (calculated) |
 | Call, second pass | Cohere Transcribe 2.0 2B, Q8 with nothing else loaded, else Q4 | Cohere Nano, Q8 |
@@ -17,7 +17,9 @@ Checked 29 December 2026. Only Whistle was run here. All 191 models are in [inde
 
 **Qwen3.5 2B Base is second for one reason that may go away.** The Mac trainer has no fast training path for this design, so it steps through the text one token at a time ([issue 1956](https://github.com/ml-explore/mlx-lm/issues/1956)). A fix is [open but not merged](https://github.com/ml-explore/mlx-lm/pull/2021). Look again when it lands.
 
-**Talk: Cohere Nano.** It handled 11 seconds of speech in [0.22 seconds on an 8 GB M1](https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/docs/models/cohere-transcribe-2.0-nano.md) (claimed). Its clean style already removes fillers, repeats and false starts. Its weak spot is mixed language: [14.91% errors against 7.05%](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) for the 2B (claimed). Cohere also says that automatic language detection gets worse on short clips, more so for Nano. Test Parakeet Ultra next to it on mixed sentences.
+**Talk: Nemotron Labs Unified.** One model covers Talk and live Calls: 25 languages, live text, a word list on finished recordings and 4.74% of English words wrong. Whisper small steps in on really limited machines, with 98 languages in 171 MB and 6.51% wrong. A default has to be good enough for most people, so no single other language decides it.
+
+**Cohere Nano is the most accurate small option in English**, at 4.05%, but it has no live text and no word list. It handled 11 seconds of speech in [0.22 seconds on an 8 GB M1](https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/docs/models/cohere-transcribe-2.0-nano.md) (claimed). Its clean style already removes fillers, repeats and false starts. Its weak spot is mixed language: [14.91% errors against 7.05%](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) for the 2B (claimed). Cohere also says that automatic language detection gets worse on short clips, more so for Nano. Test Parakeet Ultra next to it on mixed sentences.
 
 **Talk and live Calls could share one model.** Nemotron Labs Unified also handles finished recordings. Its Dutch error rate is higher than Nano's, 7.75% against 5.38%. It takes a [list of the owner's own words](https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/docs/prompting.md) on finished recordings, and Cohere's models don't. Live text ignores that list. Test it against Nano for Talk.
 

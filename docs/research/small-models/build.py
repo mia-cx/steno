@@ -98,7 +98,7 @@ RULES = {
 
 DEFAULTS = {  # job: {model id: mark}
     "tab": {"Qwen/Qwen3-1.7B-Base": "Default", "Qwen/Qwen3.5-2B-Base": "Runner-up"},
-    "talk_speech": {"cohere-transcribe-2.0-nano": "Default", "parakeet-ultra": "Runner-up"},
+    "talk_speech": {"nemotron-labs-unified-asr-0.6b": "Default", "whisper-small": "Limited machines"},
     "talk_cleanup": {"Qwen/Qwen3-1.7B-Base": "Default", "Qwen/Qwen3.5-2B": "Runner-up"},
     "call_live": {"nemotron-labs-unified-asr-0.6b": "Default"},
     "call_second_pass": {"cohere-transcribe-2.0": "Default", "cohere-transcribe-2.0-nano": "Runner-up"},

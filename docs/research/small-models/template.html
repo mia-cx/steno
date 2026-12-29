@@ -126,7 +126,7 @@ const writeUrl = () => {  // waits for a pause, because browsers limit how often
 
 /* ---- one model against the choices ---- */
 const scope = () => Object.keys(rules.jobs).filter(id => state.job ? id === state.job : state.mode === "all" || rules.jobs[id].mode === state.mode);
-const MARKS = ["Default", "Runner-up"];
+const MARKS = ["Default", "Runner-up", "Limited machines"];
 
 function judge(model, jobs, mac) {
   const why = [], able = jobs.filter(id => model.jobs[id].ok);
