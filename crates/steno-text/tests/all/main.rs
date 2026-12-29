@@ -7,4 +7,5 @@ mod live;
 mod llama;
 mod models;
 mod privacy;
+mod t3;
 mod tools;
