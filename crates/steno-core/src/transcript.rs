@@ -75,9 +75,17 @@ pub struct Update {
     pub changes: Vec<TurnChange>,
     /// Replaces the earlier pending text.
     pub pending: String,
-    /// Where to hear the recording again from after a crash, for [`Turns::resume`](crate::turns::Turns::resume). Save it
-    /// in one step with the changes.
-    pub resume_from: u64,
+    /// Where to go on after a crash. Save it in one step with the changes.
+    pub resume_from: Checkpoint,
+}
+
+/// Where to hear a recording again from after a crash, for [`Turns::resume`](crate::turns::Turns::resume).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    /// Here the words model started afresh.
+    pub moment: u64,
+    /// How many of the words since then are in a turn already. Times can't tell, because words overlap.
+    pub words: u64,
 }
 
 /// The Raw Transcript of one Source.

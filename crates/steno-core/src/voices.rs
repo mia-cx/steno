@@ -35,6 +35,8 @@ pub struct Voices {
     /// Who each voice of the current run is.
     people: [Person; MOST_VOICES],
     person_count: u32,
+    /// Whether the frames come from stored turns. That is good enough to recognise people, and not to give them words.
+    is_guessed: bool,
     /// A new run of the model, until it has heard as much as the run before.
     rerun: Option<Box<Voices>>,
 }
@@ -53,6 +55,7 @@ impl Voices {
             known: frame,
             people: std::array::from_fn(|voice| voice as Person),
             person_count: MOST_VOICES as u32,
+            is_guessed: false,
             rerun: None,
         }
     }
@@ -93,6 +96,7 @@ impl Voices {
         let silence = Frame { people: voices.people, levels: [0.0; MOST_VOICES] };
         voices.frames.resize(known - voices.forgotten, silence);
         voices.known = known;
+        voices.is_guessed = true;
         voices.person_count = person_count.max(MOST_VOICES as u32);
         for (person, start, end) in talked {
             for frame in voices.frames_between(start, end) {
@@ -110,10 +114,11 @@ impl Voices {
 
     /// Takes over what a new run heard after this one, with its voices matched to the people known here.
     fn go_on_with(&mut self, rerun: Voices) {
-        self.frames.truncate(self.known - self.forgotten);
         self.people = self.recognise(&rerun);
         self.person_count += MOST_VOICES as u32;
-        let next = self.known.max(rerun.forgotten);
+        let next = if self.is_guessed { rerun.forgotten } else { self.known.max(rerun.forgotten) };
+        self.is_guessed = false;
+        self.frames.truncate(next - self.forgotten);
         self.frames.resize(next - self.forgotten, Frame { people: self.people, levels: [0.0; MOST_VOICES] });
         let new = rerun.frames.into_iter().skip(next - rerun.forgotten);
         self.frames.extend(new.map(|frame| Frame { people: self.people, ..frame }));

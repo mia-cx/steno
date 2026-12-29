@@ -1,8 +1,10 @@
 mod common;
 
+use std::collections::BTreeMap;
+
 use common::{Keys, SECOND, day, turn};
 use steno_core::{
-    transcript::{Activity, SourceId, SpeakerId, Token, Turn, TurnId, Update},
+    transcript::{Activity, Checkpoint, SourceId, SpeakerId, Token, Turn, TurnId, Update},
     turns::Turns,
     word_lists::WordLists,
 };
@@ -15,35 +17,80 @@ fn open(folder: &tempfile::TempDir) -> Store {
 /// What the two speech models do in this order, with moments in tenths of a second.
 enum Heard {
     /// Words or parts of them, and until when.
-    Words(&'static [(&'static str, u64, u64)], u64),
+    Words(Vec<(&'static str, u64, u64)>, u64),
     /// The words model starts afresh.
     Restart(u64),
     /// Who talks when, and until when. The first number is the model's own for this person.
-    Voices(&'static [(u32, u64, u64)], u64),
+    Voices(Vec<(u32, u64, u64)>, u64),
 }
 
 use Heard::{Restart, Voices, Words};
 
 /// Two people. The voices come behind the words, some words come in parts, a full stop comes late, and "a" overlaps "b".
-const CALL: [Heard; 17] = [
-    Words(&[(" We", 10, 12), (" st", 15, 17)], 18),
-    Voices(&[(0, 8, 20)], 20),
-    Words(&[("art", 17, 20), (" now", 22, 25), (" no", 27, 29)], 30),
-    Restart(30),
-    Words(&[(" no", 30, 32), (" no", 33, 35)], 36),
-    Voices(&[(0, 20, 24), (1, 25, 36)], 36),
-    Words(&[(".", 39, 40)], 41),
-    Voices(&[], 50),
-    Restart(60),
-    Words(&[(" Bob", 70, 74)], 75),
-    Words(&[(" a", 80, 84), (" b", 82, 86), (" talks", 88, 92)], 95),
-    Voices(&[(1, 68, 83)], 83),
-    Voices(&[(1, 83, 95)], 95),
-    Restart(96),
-    Words(&[(" Ann", 100, 104)], 105),
-    Words(&[(" again", 106, 110)], 130),
-    Voices(&[(0, 98, 112)], 130),
-];
+fn example() -> Vec<Heard> {
+    vec![
+        Words(vec![(" We", 10, 12), (" st", 15, 17)], 18),
+        Voices(vec![(0, 8, 20)], 20),
+        Words(vec![("art", 17, 20), (" now", 22, 25), (" no", 27, 29)], 30),
+        Restart(30),
+        Words(vec![(" no", 30, 32), (" no", 33, 35)], 36),
+        Voices(vec![(0, 20, 24), (1, 25, 36)], 36),
+        Words(vec![(".", 39, 40)], 41),
+        Voices(vec![], 50),
+        Restart(60),
+        Words(vec![(" Bob", 70, 74)], 75),
+        Words(vec![(" a", 80, 84), (" b", 82, 85), (" talks", 88, 92)], 95),
+        Voices(vec![(1, 68, 83)], 83),
+        Voices(vec![(1, 83, 95)], 95),
+        Restart(96),
+        Words(vec![(" Ann", 100, 104)], 105),
+        Words(vec![(" again", 106, 110)], 130),
+        Voices(vec![(0, 98, 112)], 130),
+    ]
+}
+
+/// Words that overlap as they like, two people, voices that come behind, and fresh starts now and then.
+fn random(seed: u64) -> Vec<Heard> {
+    let mut state = seed;
+    // The generator that Knuth gives for MMIX. The upper bits are the random ones.
+    let mut below = |most: u64| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % most
+    };
+    let (mut call, mut talks, mut person) = (Vec::new(), Vec::new(), 0);
+    let (mut at, mut voices_until) = (10, 0);
+    for round in 0..12 {
+        let mut words = Vec::new();
+        for number in 0..=below(4) {
+            at += [0, 1, 2, 4, 9, 20][below(6) as usize];
+            if below(4) == 0 {
+                person = 1 - person;
+            }
+            let start = at;
+            words.push((format!(" w{round}{number}").leak() as &str, at, at + 2 + below(7)));
+            if below(3) == 0 {
+                at += 1;
+                words.push(("x", at, at + 2 + below(7)));
+            }
+            // Voices come a little before the moment that the words model gives.
+            talks.push((person, start - 1, words.last().unwrap().2 - 1));
+        }
+        call.push(Words(words, at));
+        if below(3) == 0 {
+            at += 1 + below(5);
+            call.push(Restart(at));
+        }
+        if below(3) > 0 {
+            let until = voices_until.max(at.saturating_sub(below(15)));
+            let new = talks.iter().map(|&(who, start, end)| (who, voices_until.max(start), until.min(end)));
+            call.push(Voices(new.filter(|(_, start, end)| start < end).collect(), until));
+            voices_until = until;
+        }
+    }
+    let rest = talks.iter().map(|&(who, start, end)| (who, voices_until.max(start), end));
+    call.push(Voices(rest.filter(|(_, start, end)| start < end).collect(), at + 10));
+    call
+}
 
 const TENTH: u64 = SECOND as u64 / 10;
 
@@ -65,7 +112,8 @@ fn hear(turns: &mut Turns, heard: &Heard, voices_from: u64, voice: impl Fn(u32) 
                 voice: voice(*number),
                 start: (start * TENTH).max(voices_from),
                 end: end * TENTH,
-                level: 1.0,
+                // Never quite equal, because a tie goes to the lowest number, and a crash changes those.
+                level: 1.0 - *number as f32 / 10.0,
             };
             turns.hear_voices(&talks.map(activity).collect::<Vec<_>>(), until * TENTH)
         }
@@ -81,16 +129,17 @@ enum People {
     SeveralWithoutEarlierVoices,
 }
 
-/// Runs the Call above, with a crash after so many steps, and gives every word with its Speaker. After a crash a turn goes
-/// on as a new one, so the words are what has to be the same.
-fn words_with_crash(after: Option<usize>, people: People) -> Vec<(u32, String)> {
+/// Runs a Call, with a crash after so many steps, and gives every word with its Speaker. After a crash a turn goes
+/// on as a new one, so the words are what has to be the same. Also gives how many Speakers were stored at the crash.
+fn words_with_crash(steps: &[Heard], after: Option<usize>, people: People) -> (Vec<(u32, String)>, u32) {
     let folder = tempfile::tempdir().unwrap();
     let mut store = open(&folder);
     let call = store.start_call("Plan", day(0)).unwrap();
     let mic = store.add_source(call, "Mic").unwrap();
     let new = || if people == People::One { Turns::one_person(mic) } else { Turns::new(mic) };
     let mut turns = new();
-    for heard in &CALL[..after.unwrap_or(CALL.len())] {
+    let mut known = 0;
+    for heard in &steps[..after.unwrap_or(steps.len())] {
         let update = hear(&mut turns, heard, 0, |voice| voice, 0);
         store.save_heard(call, mic, &update).unwrap();
     }
@@ -101,21 +150,23 @@ fn words_with_crash(after: Option<usize>, people: People) -> Vec<(u32, String)> 
         store = open(&folder);
         assert!(matches!(store.start_call("Another", day(1)), Err(Error::CallIsRunning)));
         let source = store.resume_calls().unwrap().remove(0).sources.remove(0);
-        let from = source.resume_from;
+        let from = source.resume_from.moment;
         let is_start = |heard: &Heard| matches!(heard, Restart(at) if at * TENTH == from);
-        assert!(from == 0 || CALL.iter().any(is_start), "the words model never started at {from}");
+        assert!(from == 0 || steps.iter().any(is_start), "the words model never started at {from}");
 
         // Both models hear the audio from there once more, and the voices get other numbers.
-        turns = new().resume(&store.transcript(call, mic).unwrap().turns, from);
+        let stored = store.transcript(call, mic).unwrap().turns;
+        known = stored.iter().map(|turn| turn.speaker.number + 1).max().unwrap_or(0);
+        turns = new().resume(&stored, source.resume_from);
         let voices_from = if people == People::SeveralWithoutEarlierVoices { from } else { 0 };
         turns.restart_voices(voices_from);
-        for heard in &CALL {
-            let (is_voices, moment) = match heard {
-                Restart(at) => (false, *at),
-                Words(_, until) => (false, *until),
-                Voices(_, until) => (true, *until),
+        for heard in steps {
+            let is_new = match heard {
+                Restart(at) => at * TENTH > from,
+                Words(..) => true,
+                Voices(_, until) => until * TENTH > voices_from,
             };
-            if moment * TENTH > if is_voices { voices_from } else { from } {
+            if is_new {
                 let update = hear(&mut turns, heard, voices_from, |voice| 1 - voice, from);
                 store.save_heard(call, mic, &update).unwrap();
             }
@@ -127,7 +178,11 @@ fn words_with_crash(after: Option<usize>, people: People) -> Vec<(u32, String)> 
     let words = |turn: Turn| -> Vec<(u32, String)> {
         turn.text.split(' ').map(|word| (turn.speaker.number, word.to_owned())).collect()
     };
-    transcript.turns.into_iter().flat_map(words).collect()
+    (transcript.turns.into_iter().flat_map(words).collect(), known)
+}
+
+fn only_words(words: &[(u32, String)]) -> Vec<&str> {
+    words.iter().map(|(_, word)| word.as_str()).collect()
 }
 
 #[test]
@@ -135,13 +190,37 @@ fn a_crash_at_any_moment_loses_and_doubles_no_word() {
     let expected = [(0, "We start now"), (1, "no no no."), (1, "Bob a b talks"), (0, "Ann again")];
     let expected = expected.iter().flat_map(|(speaker, text)| text.split(' ').map(|word| (*speaker, word.to_owned())));
     let expected: Vec<(u32, String)> = expected.collect();
-    let only_words = |words: &[(u32, String)]| -> Vec<String> { words.iter().map(|(_, word)| word.clone()).collect() };
-    assert_eq!(words_with_crash(None, People::Several), expected);
-    for after in 0..=CALL.len() {
-        assert_eq!(words_with_crash(Some(after), People::Several), expected, "after {after} steps");
+    let call = example();
+    assert_eq!(words_with_crash(&call, None, People::Several).0, expected);
+    for after in 0..=call.len() {
+        assert_eq!(words_with_crash(&call, Some(after), People::Several).0, expected, "after {after} steps");
         for people in [People::One, People::SeveralWithoutEarlierVoices] {
-            let words = words_with_crash(Some(after), people);
+            let (words, _) = words_with_crash(&call, Some(after), people);
             assert_eq!(only_words(&words), only_words(&expected), "after {after} steps, {people:?}");
+        }
+    }
+}
+
+#[test]
+fn a_crash_loses_and_doubles_no_word_when_words_overlap() {
+    for seed in 0..12 {
+        let call = random(seed);
+        for people in [People::One, People::Several, People::SeveralWithoutEarlierVoices] {
+            let (expected, _) = words_with_crash(&call, None, people);
+            for after in 0..=call.len() {
+                let (words, known) = words_with_crash(&call, Some(after), people);
+                let step = format!("seed {seed}, after {after} steps, {people:?}");
+                assert_eq!(only_words(&words), only_words(&expected), "{step}");
+                // Somebody who can't be recognised becomes a new Speaker. Nobody becomes somebody else.
+                let mut new = BTreeMap::new();
+                for ((speaker, word), (expected, _)) in words.iter().zip(&expected) {
+                    let is_right = speaker == expected && *speaker < known;
+                    assert!(
+                        is_right || *speaker >= known && new.entry(speaker).or_insert(expected) == &expected,
+                        "{step}: {word} is from {speaker} and not from {expected}"
+                    );
+                }
+            }
         }
     }
 }
@@ -175,11 +254,12 @@ fn what_was_heard_is_saved_whole_or_not_at_all() {
     let mut store = open(&folder);
     let call = store.start_call("Plan", day(0)).unwrap();
     let mic = store.add_source(call, "Mic").unwrap();
-    let update = |second, text| Update { resume_from: second, ..turn(mic, 0, 0, second, text) };
+    let update =
+        |second, text| Update { resume_from: Checkpoint { moment: second, words: 1 }, ..turn(mic, 0, 0, second, text) };
     store.save_heard(call, mic, &update(1, "hello")).unwrap();
     // The Raw Transcript is never rewritten, so a second turn with the same number is refused.
     assert!(store.save_heard(call, mic, &update(2, "other")).is_err());
-    assert_eq!(store.call(call).unwrap().sources[0].resume_from, 1);
+    assert_eq!(store.call(call).unwrap().sources[0].resume_from, Checkpoint { moment: 1, words: 1 });
     assert_eq!(store.transcript(call, mic).unwrap().turns[0].text, "hello");
 }
 

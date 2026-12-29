@@ -36,6 +36,7 @@ CREATE TABLE sources (
     number INTEGER NOT NULL,
     name TEXT NOT NULL,
     resume_from INTEGER NOT NULL DEFAULT 0,
+    resume_words INTEGER NOT NULL DEFAULT 0, -- How many words since then are in a turn already.
     PRIMARY KEY (call, number)
 ) STRICT, WITHOUT ROWID;
 

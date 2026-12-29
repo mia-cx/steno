@@ -7,7 +7,7 @@ mod common;
 use std::{env, fs, path::Path, process::Command};
 
 use common::{Keys, SECOND, day, names, tone, turn};
-use steno_core::transcript::Update;
+use steno_core::transcript::{Checkpoint, Update};
 use steno_store::{Audio, Error, Store};
 
 const DISK: &str = "STENO_TEST_DISK";
@@ -87,8 +87,10 @@ fn on_a_tiny_disk() {
     space(100_000);
     let mut saved = 0;
     let error = loop {
-        let update =
-            Update { resume_from: u64::from(saved) + 1, ..turn(mic, saved, 0, saved.into(), &"word ".repeat(400)) };
+        let update = Update {
+            resume_from: Checkpoint { moment: u64::from(saved) + 1, words: 0 },
+            ..turn(mic, saved, 0, saved.into(), &"word ".repeat(400))
+        };
         match store.save_heard(call, mic, &update) {
             Ok(()) => saved += 1,
             Err(error) => break error,
@@ -97,7 +99,7 @@ fn on_a_tiny_disk() {
     assert!(matches!(error, Error::DiskFull), "{error:?}");
     let check = |store: &Store| {
         assert_eq!(store.transcript(call, mic).unwrap().turns.len(), saved as usize);
-        assert_eq!(store.call(call).unwrap().sources[0].resume_from, u64::from(saved));
+        assert_eq!(store.call(call).unwrap().sources[0].resume_from.moment, u64::from(saved));
     };
     assert!(saved > 0);
     check(&store);

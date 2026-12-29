@@ -17,7 +17,7 @@
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
-    sync::Arc,
+    sync::{Arc, PoisonError},
 };
 
 use chacha20poly1305::{
@@ -28,7 +28,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use steno_core::{SAMPLE_RATE, transcript::SourceId};
 
 use crate::{
-    CallId, DictationId, Error, Result, Store, connect, folder, found,
+    CallId, DictationId, Error, Result, Store, connect,
+    folder::{self, RecordingLock},
+    found,
     key::{Id, random},
     missing,
 };
@@ -78,7 +80,8 @@ impl Saved {
 }
 
 impl Store {
-    /// Starts the recording, or goes on at the end of the one that is there. What a crash left after the last saved piece is
+    /// Starts the recording, or goes on at the end of the one that is there. It has one recorder at a time, and a second one
+    /// gets [`Error::InUse`]. What a crash left after the last saved piece is
     /// dropped. But when something saved is missing, this gives [`Error::Missing`] or [`Error::Damaged`] and changes
     /// nothing.
     pub fn record(&self, audio: Audio) -> Result<Recorder> {
@@ -95,6 +98,7 @@ impl Store {
                 Saved { audio, id, count: 0, end: 0 }
             }
         };
+        let place = Place::take(lock, saved.id)?;
         let path = self.recording_path(&saved.id);
         let is_new = saved.count == 0;
         let file =
@@ -107,7 +111,7 @@ impl Store {
         pieces.file.set_len(saved.size())?;
         step.commit()?;
         let db = connect(&folder::database(&self.folder), &self.key)?;
-        Ok(Recorder { pieces, db, saved, waiting: Vec::with_capacity(LONGEST), _lock: lock })
+        Ok(Recorder { pieces, db, saved, waiting: Vec::with_capacity(LONGEST), _place: place })
     }
 
     /// Reads a recording, also while it still grows. `None` when there never was one, or when it was cleared.
@@ -165,6 +169,25 @@ fn columns(audio: Audio) -> (Option<i64>, Option<i64>, Option<u32>) {
     }
 }
 
+/// The right to write one recording, until this is dropped.
+struct Place {
+    lock: Arc<RecordingLock>,
+    id: Id,
+}
+
+impl Place {
+    fn take(lock: Arc<RecordingLock>, id: Id) -> Result<Self> {
+        let is_free = lock.taken.lock().unwrap_or_else(PoisonError::into_inner).insert(id);
+        if is_free { Ok(Self { lock, id }) } else { Err(Error::InUse) }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.lock.taken.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.id);
+    }
+}
+
 /// Writes one recording. It doesn't need the [`Store`] any more, so it can live on its own thread.
 pub struct Recorder {
     pieces: Pieces,
@@ -172,7 +195,7 @@ pub struct Recorder {
     saved: Saved,
     /// Sound that doesn't fill a piece yet.
     waiting: Vec<f32>,
-    _lock: Arc<File>,
+    _place: Place,
 }
 
 impl Recorder {

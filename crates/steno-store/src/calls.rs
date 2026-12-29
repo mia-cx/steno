@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, time::SystemTime};
 use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
-use steno_core::transcript::{SourceId, SpeakerId, Transcript, Turn, TurnChange, TurnId, Update};
+use steno_core::transcript::{Checkpoint, SourceId, SpeakerId, Transcript, Turn, TurnChange, TurnId, Update};
 
 use crate::{Error, Result, Store, found, from_millis, key::random, to_millis};
 
@@ -35,7 +35,7 @@ pub struct Source {
     pub id: SourceId,
     pub name: String,
     /// For [`Turns::resume`](steno_core::turns::Turns::resume), and where to hear the recording again from.
-    pub resume_from: u64,
+    pub resume_from: Checkpoint,
 }
 
 /// What the owner said about the Speakers of a Call. It stays beside the turns, which keep their own Speakers for ever.
@@ -126,11 +126,13 @@ impl Store {
         let mut calls = self.db.prepare(&format!(
             "SELECT id, title, started_at, stopped_at, is_complete FROM calls WHERE {condition} ORDER BY started_at DESC, id DESC"
         ))?;
-        let mut sources = self.db.prepare("SELECT number, name, resume_from FROM sources WHERE call = ?1")?;
+        let mut sources =
+            self.db.prepare("SELECT number, name, resume_from, resume_words FROM sources WHERE call = ?1")?;
         let calls = calls.query_map([], |row| {
             let id = CallId(row.get(0)?);
             let sources = sources.query_map([id.0], |row| {
-                Ok(Source { id: SourceId(row.get(0)?), name: row.get(1)?, resume_from: row.get(2)? })
+                let resume_from = Checkpoint { moment: row.get(2)?, words: row.get(3)? };
+                Ok(Source { id: SourceId(row.get(0)?), name: row.get(1)?, resume_from })
             })?;
             Ok(Call {
                 id,
@@ -152,8 +154,9 @@ impl Store {
     pub fn save_heard(&mut self, call: CallId, source: SourceId, update: &Update) -> Result<()> {
         self.lock_recording()?;
         let step = self.db.transaction()?;
-        let sql = "UPDATE sources SET resume_from = ?3 WHERE call = ?1 AND number = ?2";
-        found(step.prepare_cached(sql)?.execute(params![call.0, source.0, update.resume_from])?)?;
+        let Checkpoint { moment, words } = update.resume_from;
+        let sql = "UPDATE sources SET resume_from = ?3, resume_words = ?4 WHERE call = ?1 AND number = ?2";
+        found(step.prepare_cached(sql)?.execute(params![call.0, source.0, moment, words])?)?;
         for change in &update.changes {
             match change {
                 TurnChange::Started(Turn { id, speaker, start, end, text }) => {

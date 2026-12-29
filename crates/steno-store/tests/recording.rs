@@ -31,6 +31,7 @@ fn a_recording_comes_back_with_its_gaps_and_from_any_moment() {
     recorder.skip_to(10 * SECOND as u64).unwrap();
     recorder.append(&sound[..100]).unwrap();
     recorder.finish().unwrap();
+    drop(recorder);
     // It goes on where it was, and a gap at the very end counts too.
     let mut recorder = store.record(audio).unwrap();
     recorder.append(&sound[100..200]).unwrap();

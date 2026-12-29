@@ -6,25 +6,36 @@
 //! | `store/recordings/` | one file for each recording |
 //! | `steno.lock` | held while a store is made, imported or exported, and while things are deleted |
 //! | `recording.lock` | held by the one process that records and continues Calls |
-//! | `steno-temporary-…/` | a store or a copy that isn't finished yet |
+//! | `steno-temporary/` | stores and copies that aren't finished yet, and a mark that says that Steno made this folder |
 
 use std::{
+    collections::HashSet,
     fs::{self, File, TryLockError},
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-use crate::{Error, Result, Store};
+use crate::{Error, Result, Store, key::Id};
 
 const STORE: &str = "store";
 pub(crate) const DATABASE: &str = "steno.db";
 pub(crate) const RECORDINGS: &str = "recordings";
-/// Everything that isn't finished starts with this and ends with something random.
-const TEMPORARY: &str = "steno-temporary-";
+/// Everything that isn't finished is in a folder with this name, or has a name that starts with it.
+const TEMPORARY: &str = "steno-temporary";
+/// A file in the folder above. Without it, that folder is somebody else's.
+const MARK: &str = "made-by-steno";
+const MARK_TEXT: &str = "Steno made this folder, and removes everything else in it.\n";
+
+/// Held by the one process that records and continues Calls.
+pub(crate) struct RecordingLock {
+    _file: File,
+    /// The recordings that have a recorder.
+    pub taken: Mutex<HashSet<Id>>,
+}
 
 pub(crate) fn store(folder: &Path) -> PathBuf {
     folder.join(STORE)
@@ -62,14 +73,37 @@ fn is_locked(file: &File) -> io::Result<bool> {
 /// A new folder for something unfinished. Needs the [`lock`], so everything that is there already was abandoned.
 pub(crate) fn temporary(folder: &Path) -> Result<TempDir> {
     remove_temporary(folder)?;
-    Ok(tempfile::Builder::new().prefix(TEMPORARY).tempdir_in(folder)?)
+    for name in private_names() {
+        let private = folder.join(name);
+        match fs::create_dir(&private) {
+            Ok(()) => fs::write(private.join(MARK), MARK_TEXT)?,
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+            Err(_) if !is_private(&private) => continue,
+            Err(_) => {}
+        }
+        return Ok(tempfile::tempdir_in(private)?);
+    }
+    unreachable!("there is always a next number")
+}
+
+/// The next one is for when somebody else has a folder with that name.
+fn private_names() -> impl Iterator<Item = String> {
+    (1..).map(|number| if number == 1 { TEMPORARY.into() } else { format!("{TEMPORARY}-{number}") })
+}
+
+fn is_private(folder: &Path) -> bool {
+    fs::read(folder.join(MARK)).is_ok_and(|text| text == MARK_TEXT.as_bytes())
 }
 
 fn remove_temporary(folder: &Path) -> io::Result<()> {
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(TEMPORARY) && entry.file_type()?.is_dir() {
-            fs::remove_dir_all(entry.path())?;
+    let there = private_names().map(|name| folder.join(name)).take_while(|private| private.exists());
+    for private in there.filter(|private| is_private(private)) {
+        for entry in fs::read_dir(private)? {
+            let entry = entry?;
+            // Steno only puts folders in there, beside the mark.
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            }
         }
     }
     Ok(())
@@ -93,7 +127,7 @@ pub(crate) fn sync_folder(folder: &Path) -> io::Result<()> {
 
 impl Store {
     /// Makes this the one process that records and continues Calls, until the store and its recorders are gone.
-    pub(crate) fn lock_recording(&self) -> Result<Arc<File>> {
+    pub(crate) fn lock_recording(&self) -> Result<Arc<RecordingLock>> {
         if let Some(lock) = self.recording_lock.get() {
             return Ok(lock.clone());
         }
@@ -101,7 +135,7 @@ impl Store {
         if !is_locked(&file)? {
             return Err(Error::InUse);
         }
-        Ok(self.recording_lock.get_or_init(|| Arc::new(file)).clone())
+        Ok(self.recording_lock.get_or_init(|| Arc::new(RecordingLock { _file: file, taken: Mutex::default() })).clone())
     }
 
     /// Writes a file somewhere else than in the folder of the store. It only gets its name once it is complete. Gives

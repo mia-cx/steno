@@ -40,9 +40,11 @@ pub fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-/// The files that hold something, so without those that only say who is busy.
+/// The files that hold something, so without those that only say who is busy or who made a folder.
 pub fn names(folder: &Path) -> Vec<PathBuf> {
-    files(folder).into_keys().filter(|path| path.extension().is_none_or(|end| end != "lock")).collect()
+    let holds_something =
+        |path: &PathBuf| !path.ends_with("made-by-steno") && path.extension().is_none_or(|end| end != "lock");
+    files(folder).into_keys().filter(holds_something).collect()
 }
 
 pub fn copy(from: &Path, to: &Path) {

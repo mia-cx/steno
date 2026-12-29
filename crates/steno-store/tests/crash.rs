@@ -13,7 +13,7 @@ use std::{
 };
 
 use common::{Keys, SECOND, day, names};
-use steno_core::transcript::{SourceId, SpeakerId, Turn, TurnChange, TurnId, Update};
+use steno_core::transcript::{Checkpoint, SourceId, SpeakerId, Turn, TurnChange, TurnId, Update};
 use steno_store::{Audio, Call, Error, Store};
 
 const FOLDER: &str = "STENO_TEST_FOLDER";
@@ -46,7 +46,7 @@ fn records_until_it_is_killed() {
     let sources = store.call(call).unwrap().sources;
     let source = sources.first().map(|source| source.id).unwrap_or_else(|| store.add_source(call, "Mic").unwrap());
     let mut recorder = store.record(Audio::Call(call, source)).unwrap();
-    let mut heard = store.call(call).unwrap().sources[0].resume_from / SECOND as u64;
+    let mut heard = store.call(call).unwrap().sources[0].resume_from.moment / SECOND as u64;
     let mut turns = store.transcript(call, source).unwrap().turns.len() as u32;
     let mut words = 0;
     loop {
@@ -67,7 +67,8 @@ fn records_until_it_is_killed() {
             changes.push(TurnChange::Finished(id));
             (words, turns) = (0, turns + 1);
         }
-        store.save_heard(call, source, &Update { changes, pending: String::new(), resume_from: end }).unwrap();
+        let resume_from = Checkpoint { moment: end, words: 0 };
+        store.save_heard(call, source, &Update { changes, pending: String::new(), resume_from }).unwrap();
         heard += 1;
         println!("saved {heard}");
     }
@@ -101,7 +102,7 @@ fn run_and_kill(process: &str, folder: &Path, first: &str, after: Duration) -> u
 /// Checks all words, and the sound from the second `from`. Gives how many seconds have words.
 fn check(store: &Store, call: &Call, saved: u64, from: u64) -> u64 {
     let source: SourceId = call.sources[0].id;
-    let heard = call.sources[0].resume_from / SECOND as u64;
+    let heard = call.sources[0].resume_from.moment / SECOND as u64;
     assert!((saved..=saved + 1).contains(&heard), "it said {saved} and there are {heard}");
 
     let words: Vec<String> = (0..heard).map(|second| format!("w{second}")).collect();

@@ -46,6 +46,7 @@ use steno_core::word_lists::WordLists;
 
 pub use calls::{Artifact, Call, CallId, CallState, Note, Source, Speakers};
 pub use dictations::{Dictation, DictationId, LearnedId};
+use folder::RecordingLock;
 pub use keep::Keep;
 pub use key::KeyStore;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -78,7 +79,7 @@ pub enum Error {
     Missing,
     #[error("this folder already has a store")]
     AlreadyExists,
-    #[error("another copy of Steno is recording with this store")]
+    #[error("something else is recording with this store, or to this recording")]
     InUse,
     #[error("what was deleted is still in the log, because something reads the database: clear again later")]
     StillInLog,
@@ -136,7 +137,7 @@ pub struct Store {
     folder: PathBuf,
     key: Key,
     db: Connection,
-    recording_lock: OnceCell<Arc<File>>,
+    recording_lock: OnceCell<Arc<RecordingLock>>,
 }
 
 impl Store {
@@ -199,8 +200,11 @@ fn create(folder: &Path, keys: &dyn KeyStore) -> Result<()> {
     let temporary = folder::temporary(folder)?;
     fs::create_dir_all(folder::recordings(temporary.path()))?;
     let key = Key::new();
-    migrate(&mut connect(&folder::database(temporary.path()), &key)?)?;
-    key.write(keys)?;
+    // This also turns on SQLite's log. Copies that did that at once later would get in each other's way.
+    let store = Store::open_with(temporary.path(), key)?;
+    store.empty_log()?;
+    store.key.write(keys)?;
+    drop(store);
     folder::publish(temporary.path(), folder)
 }
 

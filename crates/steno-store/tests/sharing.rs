@@ -43,6 +43,23 @@ fn only_one_copy_records_and_the_other_can_read() {
 }
 
 #[test]
+fn a_recording_has_one_recorder_at_a_time() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(&folder.path().join("store"), &Keys(folder.path().join("keys"))).unwrap();
+    let [audio, other] = [0, 1].map(|on| Audio::Dictation(store.start_dictation("Mail", day(on)).unwrap()));
+    let mut recorder = store.record(audio).unwrap();
+    // Also before anything is saved, when the second one would begin with an empty file.
+    assert!(matches!(store.record(audio), Err(Error::InUse)));
+    recorder.append(&tone(SECOND * 2, 0.5)).unwrap();
+    assert!(matches!(store.record(audio), Err(Error::InUse)));
+    store.record(other).unwrap().append(&tone(SECOND, 0.5)).unwrap();
+    recorder.append(&tone(SECOND, 0.5)).unwrap();
+    assert_eq!(store.listen(audio).unwrap().unwrap().pieces_from(0).map(Result::unwrap).count(), 3);
+    drop(recorder);
+    assert_eq!(store.record(audio).unwrap().saved_until(), 3 * SECOND as u64);
+}
+
+#[test]
 fn a_saved_recording_is_never_cut_off_or_made_anew() {
     let folder = tempfile::tempdir().unwrap();
     let store = Store::open(&folder.path().join("store"), &Keys(folder.path().join("keys"))).unwrap();
@@ -67,9 +84,20 @@ fn files_that_steno_did_not_make_stay() {
     let store = folder.path().join("store");
     fs::create_dir(&store).unwrap();
     let export = folder.path().join("copy.steno");
-    let theirs = [store.join("new.db"), store.join("export.db"), folder.path().join("copy.steno.part")];
+    let holidays = ["steno-temporary", "steno-temporary-holiday"].map(|name| store.join(name));
+    holidays.iter().for_each(|path| fs::create_dir(path).unwrap());
+    let theirs = [
+        store.join("new.db"),
+        store.join("export.db"),
+        folder.path().join("copy.steno.part"),
+        holidays[0].join("photo"),
+        holidays[1].join("photo"),
+    ];
     theirs.iter().for_each(|path| fs::write(path, "mine").unwrap());
-    Store::open(&store, &Keys(folder.path().join("keys"))).unwrap().export(&export, "a password").unwrap();
+    // The second time, it cleans up first.
+    for _ in 0..2 {
+        Store::open(&store, &Keys(folder.path().join("keys"))).unwrap().export(&export, "a password").unwrap();
+    }
     for path in theirs {
         assert_eq!(fs::read(&path).ok().as_deref(), Some(&b"mine"[..]), "{}", path.display());
     }
