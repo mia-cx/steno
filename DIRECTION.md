@@ -64,6 +64,7 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 ### Privacy
 
 - The owner chooses what Steno hides before text goes to a cloud model, with a switch per kind of text. Passwords, keys, bank details, payment cards and ID numbers are hidden by default. Names, dates, addresses, phone numbers and e-mail addresses can be hidden too.
+- A cloud model sees a stand-in such as "[person 1]", the same one for the same detail. Steno puts the real details back on the device when the answer returns.
 - The patterns, country formats, name lists and switches come from [topdesk-mcp](https://github.com/mia-cx/topdesk-mcp), ported to Rust.
 
 ### Learning
