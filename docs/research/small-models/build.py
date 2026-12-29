@@ -307,6 +307,11 @@ NOT_YET = [  # speech models that transcribe.cpp can't run yet
     dict(id="tinyasr", name="TinyASR", url=HF + "TelegramMessenger/TinyASR", licence="gpl-3.0", live=True, words=False, nl=(11.3, "FLEURS"),
          q4_bytes=36.5 * 2**20, reason="Not in transcribe.cpp", why=f"https://github.com/{TC}/issues/345",
          note="One small file per language group"),
+    dict(id="whistle", name="Whistle", url=HF + "Cactus-Compute/whistle", licence="apache-2.0", live=True, words=True, params=0.055151433,
+         q4_bytes=16919407, note="Ships at 2 bits", nl=(29.92, "FLEURS, 364 clips, our own run"), en=(13.61, "FLEURS, 647 clips, our own run"),
+         nl_live=(32.61, "FLEURS, 364 clips, 1 s chunks, our own run"),
+         own_run="https://github.com/mia-cx/steno/blob/research/small-models/docs/research/small-models/whistle/README.md",
+         reason="Not in transcribe.cpp, has its own engine", why="https://github.com/cactus-compute/cactus"),
 ]
 
 # ---------------------------------------------------------------- fetching
@@ -577,7 +582,7 @@ def unsupported_model(spec):
         return gguf_size(files, pattern) + extra, f"{HF}{repo}/tree/{files['sha']}"
     (q4, s4), (q8, s8) = size("q4"), size("q8")
     page = f"{HF}{info['id']}/tree/{info['sha']}"
-    error = lambda key: value(spec[key][0], "claimed", spec["url"], spec[key][1], "%") if key in spec else None
+    error = lambda key: value(spec[key][0], "measured" if "own_run" in spec else "claimed", spec.get("own_run", spec["url"]), spec[key][1], "%") if key in spec else None
     return {
         "id": spec["id"], "name": spec["name"], "kind": "speech", "url": page, "revision": info["sha"],
         "parameters": value(spec["params"], "measured", page, unit="B") if "params" in spec else None, "licence": licence_name(spec["licence"]),
@@ -585,7 +590,7 @@ def unsupported_model(spec):
         "q4": value(q4 / GB, "measured", s4, spec.get("note")) if q4 else None, "q8": value(q8 / GB, "measured", s8) if q8 else None,
         "bytes": {"q4": q4, "q8": q8}, "transcribes": True, "live": spec["live"], "separates_voices": spec.get("voices", False),
         "word_list": {"finished": spec["words"], "live": spec["words"] and spec["live"]}, "extra_gb_per_minute": 0,
-        "dutch_errors": error("nl"), "english_errors": None, "dutch_live": None, "english_live": None, "mixed_errors": None, "speaker_errors": None,
+        "dutch_errors": error("nl"), "english_errors": error("en"), "dutch_live": error("nl_live"), "english_live": None, "mixed_errors": None, "speaker_errors": None,
         "works_today": {"ok": False, "reason": spec["reason"], "source": spec["why"]}, "learning": {"possible": False, "reason": "Speech model"},
     }
 
@@ -687,7 +692,7 @@ def check_typed_numbers():
     wanted = [(source, f"{number:.2f}") for langs in LIVE_ERRORS.values() for number, _, _, source, _ in langs.values()]
     wanted += [(m[1], f"{m[0]:.2f}" if m[0] != 5.4 else ".054") for m in MIXED.values()]
     wanted += [(source, f"{number} GB") for number, source, _ in MEASURED_TRAINING.values()]
-    wanted += [(spec["url"], str(spec["nl"][0])) for spec in NOT_YET if "nl" in spec]
+    wanted += [(spec["url"], str(spec["nl"][0])) for spec in NOT_YET if "nl" in spec and "own_run" not in spec]
     raw = {"https://github.com/sciences44/mlx-lora-finetune": "https://raw.githubusercontent.com/sciences44/mlx-lora-finetune/main/README.md",
            SWIFT: "https://raw.githubusercontent.com/VincentGourbin/gemma-4-swift-mlx/main/README.md",
            GDN: "https://api.github.com/repos/ml-explore/mlx-lm/issues/1956"}

@@ -12961,6 +12961,150 @@
    }
   },
   {
+   "id": "whistle",
+   "name": "Whistle",
+   "kind": "speech",
+   "url": "https://huggingface.co/Cactus-Compute/whistle/tree/88cb00eeb8928ddbcd410b491584f938ba030b07",
+   "revision": "88cb00eeb8928ddbcd410b491584f938ba030b07",
+   "parameters": {
+    "value": 0.06,
+    "unit": "B",
+    "label": "measured",
+    "source": "https://huggingface.co/Cactus-Compute/whistle/tree/88cb00eeb8928ddbcd410b491584f938ba030b07"
+   },
+   "licence": "Apache 2.0",
+   "languages": {
+    "list": [
+     "de",
+     "en",
+     "es",
+     "fr",
+     "it",
+     "nl",
+     "pl"
+    ],
+    "source": "https://huggingface.co/Cactus-Compute/whistle/tree/88cb00eeb8928ddbcd410b491584f938ba030b07",
+    "tested": []
+   },
+   "q4": {
+    "value": 0.02,
+    "unit": "GB",
+    "label": "measured",
+    "source": "https://huggingface.co/Cactus-Compute/whistle",
+    "note": "Ships at 2 bits"
+   },
+   "q8": null,
+   "bytes": {
+    "q4": 16919407,
+    "q8": null
+   },
+   "transcribes": true,
+   "live": true,
+   "separates_voices": false,
+   "word_list": {
+    "finished": true,
+    "live": true
+   },
+   "extra_gb_per_minute": 0,
+   "dutch_errors": {
+    "value": 29.92,
+    "unit": "%",
+    "label": "measured",
+    "source": "https://github.com/mia-cx/steno/blob/research/small-models/docs/research/small-models/whistle/README.md",
+    "note": "FLEURS, 364 clips, our own run"
+   },
+   "english_errors": {
+    "value": 13.61,
+    "unit": "%",
+    "label": "measured",
+    "source": "https://github.com/mia-cx/steno/blob/research/small-models/docs/research/small-models/whistle/README.md",
+    "note": "FLEURS, 647 clips, our own run"
+   },
+   "dutch_live": {
+    "value": 32.61,
+    "unit": "%",
+    "label": "measured",
+    "source": "https://github.com/mia-cx/steno/blob/research/small-models/docs/research/small-models/whistle/README.md",
+    "note": "FLEURS, 364 clips, 1 s chunks, our own run"
+   },
+   "english_live": null,
+   "mixed_errors": null,
+   "speaker_errors": null,
+   "works_today": {
+    "ok": false,
+    "reason": "Not in transcribe.cpp, has its own engine",
+    "source": "https://github.com/cactus-compute/cactus"
+   },
+   "learning": {
+    "possible": false,
+    "reason": "Speech model"
+   },
+   "jobs": {
+    "tab": {
+     "ok": false,
+     "reason": "Turns speech into text, can't write"
+    },
+    "talk_speech": {
+     "ok": true,
+     "memory": [
+      {
+       "file": "Q4",
+       "gb": 0.25,
+       "parts": {
+        "file": 0.017,
+        "scratch": 0.235,
+        "copies": 1,
+        "audio": 0
+       }
+      }
+     ]
+    },
+    "talk_cleanup": {
+     "ok": false,
+     "reason": "Turns speech into text, can't write"
+    },
+    "call_live": {
+     "ok": true,
+     "memory": [
+      {
+       "file": "Q4",
+       "gb": 0.5,
+       "parts": {
+        "file": 0.017,
+        "scratch": 0.235,
+        "copies": 2,
+        "audio": 0
+       },
+       "note": "Two copies"
+      }
+     ]
+    },
+    "call_second_pass": {
+     "ok": true,
+     "memory": [
+      {
+       "file": "Q4",
+       "gb": 0.25,
+       "parts": {
+        "file": 0.017,
+        "scratch": 0.235,
+        "copies": 1,
+        "audio": 0
+       }
+      }
+     ]
+    },
+    "call_voices": {
+     "ok": false,
+     "reason": "Can't tell voices apart"
+    },
+    "call_notes": {
+     "ok": false,
+     "reason": "Turns speech into text, can't write"
+    }
+   }
+  },
+  {
    "id": "swiss-ai/Apertus-8B-Instruct-2509",
    "name": "Apertus 8B 2509",
    "kind": "text",

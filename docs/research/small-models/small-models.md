@@ -1,6 +1,6 @@
 # Small models for an 8 GB MacBook Air
 
-Checked 29 December 2026. No model was run. All 190 models are in [index.html](index.html), where you pick a Mode and a Mac. The data and rules are in [models.json](models.json). `python3 build.py` refreshes both, with the page itself in [template.html](template.html).
+Checked 29 December 2026. Only Whistle was run here. All 191 models are in [index.html](index.html), where you pick a Mode and a Mac. The data and rules are in [models.json](models.json). `python3 build.py` refreshes both, with the page itself in [template.html](template.html).
 
 ## Answer
 
@@ -102,6 +102,7 @@ What stands out for speech:
 - Use Q8 when word times matter.
 - Of the models transcribe.cpp runs, none under 400 million parameters gets Dutch right. Whisper small, the best of them, misses 18.48%.
 - [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) misses 11.3% of Dutch words with a file of about 38 MB and has live text (claimed). transcribe.cpp can't run it yet, and its GPL-3.0 licence sets terms for an app that ships it.
+- [Whistle](https://huggingface.co/Cactus-Compute/whistle) is only 16.9 MB, with live text and a word list. It misses 29.92% of Dutch words and 13.61% of English ones in [our own run](whistle/README.md) (measured). It needs its own engine.
 - GigaAM v4 already works in transcribe.cpp, but covers only Russian and English.
 
 ## Larger Macs
