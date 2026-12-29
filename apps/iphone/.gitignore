@@ -4,3 +4,4 @@ Core/Sources/StenoPhone/steno_phone.swift
 .build/
 .swiftpm/
 xcuserdata/
+*.profraw
