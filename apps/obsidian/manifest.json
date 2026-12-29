@@ -1,0 +1,10 @@
+{
+  "id": "steno",
+  "name": "Steno",
+  "version": "0.1.0",
+  "minAppVersion": "1.13.0",
+  "description": "Puts what you dictate in Steno into your notes.",
+  "author": "Mia Riezebos",
+  "authorUrl": "https://github.com/mia-cx",
+  "isDesktopOnly": false
+}
