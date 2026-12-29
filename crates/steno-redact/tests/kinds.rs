@@ -73,6 +73,7 @@ const FOUND: &[(Kind, &str, &str)] = &[
     (Kind::Id, "Patiëntnummer: 556677, dossiernr. 12.345 en cliëntnummer c-00123", "Patiëntnummer: […], dossiernr. […] en cliëntnummer […]"),
     (Kind::Id, "Patiëntnr. Cl-00123", "Patiëntnr. […]"),
     (Kind::Id, "Arts, BIG 19012345601, AGB-code 01012345", "Arts, BIG […], AGB-code […]"),
+    (Kind::Bank, "DE89 3704 0044 0532 0130 00 FR14 2004 1010 0505 0001 3M02 606 NL91 ABNA 0417 1643 00", "[…] […] […]"),
     // Written in ways that look the same.
     (Kind::Id, "123\u{a0}456\u{a0} 782, 1234\u{ad}56782, 1234\u{2011}56\u{2011}782, 123\u{202f}456\u{2009}782", "[…], […], […], […]"),
     (Kind::Email, "Contact—jan-piet@example.com, jan\u{2011}piet@example.com", "Contact—[…], […]"),
@@ -99,6 +100,8 @@ const FOUND_IN_COUNTRY: &[(Kind, &str, &str, &str)] = &[
     (Kind::Address, "DE", "AM WALD 5 10115 BERLIN", "[…] BERLIN"),
     (Kind::Phone, "NL", "06-12345678 020-1234567 0612345678 en 0201234567", "[…] […] […] en […]"),
     (Kind::Phone, "NL", "0612345678 01-02-2026 10:30", "[…] 01-02-2026 10:30"),
+    (Kind::Address, "NZ", "12 Kowhai Drive, Wellington 6011", "[…], Wellington […]"),
+    (Kind::Address, "NZ", "3 Shared Drive mappings, 5 Google Drive accounts in 2026", "3 Shared Drive mappings, 5 Google Drive accounts in 2026"),
 ];
 
 #[test]

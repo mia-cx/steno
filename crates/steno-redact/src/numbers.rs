@@ -120,16 +120,20 @@ fn ibans(text: &str) -> Vec<Span> {
         let plain = values(text);
         mod_97([&plain[4..], &plain[..4]].concat()) == 1
     };
-    // Words after an IBAN can look like a part of it, so this tries ever shorter ones.
-    let exact = find_all(&IBAN, text).filter_map(|found| {
-        let end = (found.start + 15..=found.end).rev().find(|&end| {
+    let (mut found, mut from) = (Vec::new(), 0);
+    while let Some(captures) = IBAN.captures_at(text, from) {
+        let Span { start, end } = last_group(&captures);
+        // Words after an IBAN can look like a part of it, and so can the next IBAN. So this tries ever shorter ones.
+        let end = (start + 15..=end).rev().find(|&end| {
             text.as_bytes()[end - 1] != b' '
                 && !text[end..].starts_with(|next: char| next.is_ascii_uppercase() || next.is_ascii_digit())
-                && is_iban(&text[found.start..end])
+                && is_iban(&text[start..end])
         });
-        Some(found.start..end?)
-    });
-    exact.chain(find_all(&MISTYPED, text)).collect()
+        found.extend(end.map(|end| start..end));
+        from = end.unwrap_or(start + 1);
+    }
+    found.extend(find_all(&MISTYPED, text));
+    found
 }
 
 const CARD_WORDS: &str = "kaart|(?:bank|credit|debit)[ -]?(?:kaart|card)|card|pas(?:nummer|nr|no)|kreditkarten|karten|numéro de (?:la )?carte|carte (?:bancaire|bleue|de crédit)|número de (?:la )?tarjeta|tarjeta|carta di credito|cartão|numer karty|номер карты|卡号|カード番号|카드번호";

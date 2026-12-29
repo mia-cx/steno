@@ -10,7 +10,7 @@ use crate::{
     dates::languages,
     languages::Language,
     numbers::Finder,
-    text::{END, START, Span, end_of, find_all, matches, regex},
+    text::{END, START, Span, end_of, find_all, last_group, matches, regex},
 };
 
 /// English has the number first. The loose ones are ordinary words too, so those need a postcode somewhere behind them.
@@ -133,11 +133,23 @@ pub fn addresses(countries: &[Country]) -> Finder {
         let behind_town = regex(&format!(r" (?i:{ENGLISH})\.?, \p{{Lu}}[^\d\n]{{1,40}} ({plain}){END}"));
         finders.push(Box::new(move |text| find_all(&behind_town, text).collect()));
     }
-    if speaks_english && !anywhere.is_empty() {
+    if speaks_english {
         let street = regex(&english(LOOSE_ENGLISH));
-        let postcode = regex(&format!(r"^[^\d]{{0,60}}?[^\p{{L}}\p{{N}}](?:{}){END}", anywhere.join("|")));
+        let clear = (!anywhere.is_empty())
+            .then(|| regex(&format!(r"^[^\d]{{0,60}}?[^\p{{L}}\p{{N}}](?:{}){END}", anywhere.join("|"))));
+        // A plain postcode can be any number, so that needs a comma and a town in front.
+        let plain = regex(&format!(r"^, \p{{Lu}}[^\d\n]{{1,40}} ({plain}){END}"));
         finders.push(Box::new(move |text| {
-            find_all(&street, text).filter(|found| postcode.is_match(&text[found.end..])).collect()
+            let address = |street: Span| {
+                let rest = &text[street.end..];
+                if clear.as_ref().is_some_and(|clear| clear.is_match(rest)) {
+                    return vec![street];
+                }
+                let Some(postcode) = plain.captures(rest).map(|captures| last_group(&captures)) else { return vec![] };
+                let postcode = street.end + postcode.start..street.end + postcode.end;
+                vec![street, postcode]
+            };
+            find_all(&street, text).flat_map(address).collect()
         }));
     }
     let po_box = format!(r"{START}((?i:{PO_BOX})[: ]{{1,2}}\d{{1,6}}){END}");

@@ -28,6 +28,10 @@ fn a_detail_keeps_its_stand_in_for_the_whole_session() {
     assert_eq!(session.hide("laptop van kriekaard"), "laptop van [person 3]");
     assert_eq!(session.restore("[person 2] en [person 3]"), "Fatima Yilmaz en kriekaard");
     assert_eq!(everything().hide("Fatima Yilmaz"), "[person 1]");
+    // Also when there's a hyphen or an apostrophe in it.
+    let mut session = everything();
+    session.hide("Dr. O’Connell en mevrouw Qwerty-Zxcvbn");
+    assert_eq!(session.hide("mail o'connell en qwerty-zxcvbn"), "mail [person 3] en [person 4]");
 }
 
 #[test]

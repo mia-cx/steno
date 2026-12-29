@@ -443,24 +443,38 @@ impl People {
             regex(r"^(?:[ ._-]|(?i: (?:van|von|de|den|der|het|'t|ten|ter|te|la|le|du|di|el|al|bin|(?:\p{L}\.)+))+ )$")
         });
         const LONGEST_BETWEEN: usize = 40;
+        const MOST_HYPHENS: usize = 2;
         if self.parts.is_empty() {
             return Vec::new();
         }
+        let words: Vec<Span> = WORD.find_iter(text).map(|word| word.range()).collect();
         let mut found: Vec<(Span, bool)> = Vec::new();
-        for word in WORD.find_iter(text) {
-            let folded = fold(word.as_str());
-            // Also "Pieters laptop".
-            let part = self.parts.get(&folded).or_else(|| self.parts.get(folded.strip_suffix('s')?));
-            let Some(&clear) = part else { continue };
-            let clear = clear || word.as_str().starts_with(char::is_uppercase);
+        let mut following = 0;
+        while following < words.len() {
+            let at = following;
+            following += 1;
+            // "O'Connell" and "Anne-Marie" are one part of a name.
+            let hyphens = words[at..].windows(2).take(MOST_HYPHENS);
+            let hyphens =
+                hyphens.take_while(|pair| matches!(&text[pair[0].end..pair[1].start], "-" | "'" | "’")).count();
+            let known = (at..=at + hyphens).rev().find_map(|last| {
+                let part = words[at].start..words[last].end;
+                let folded = fold(&text[part.clone()]);
+                // Also "Pieters laptop".
+                let clear = self.parts.get(&folded).or_else(|| self.parts.get(folded.strip_suffix('s')?))?;
+                Some((last, part, *clear))
+            });
+            let Some((last, part, clear)) = known else { continue };
+            following = last + 1;
+            let clear = clear || text[part.clone()].starts_with(char::is_uppercase);
             match found.last_mut() {
                 Some((run, is_clear))
-                    if word.start() - run.end <= LONGEST_BETWEEN && BETWEEN.is_match(&text[run.end..word.start()]) =>
+                    if part.start - run.end <= LONGEST_BETWEEN && BETWEEN.is_match(&text[run.end..part.start]) =>
                 {
-                    run.end = word.end();
+                    run.end = part.end;
                     *is_clear = true;
                 }
-                _ => found.push((word.range(), clear)),
+                _ => found.push((part, clear)),
             }
         }
         found.into_iter().filter(|(_, clear)| *clear).map(|(run, _)| run).collect()
