@@ -23,8 +23,8 @@ use steno_speech::{
 const SOURCES: [SourceId; 2] = [SourceId(0), SourceId(1)];
 /// The simulated model writes a token for every so many samples.
 const TOKEN: usize = 4_000;
-/// It starts afresh after so many tokens.
-const REFRESH: usize = 10;
+/// It starts afresh after so many tokens, which is always between two words.
+const REFRESH: usize = 9;
 const LENGTH: usize = TOKEN * 400;
 
 fn main() {
@@ -53,7 +53,7 @@ const TESTS: [(&str, fn()); 6] = [
 /// Seed 0 has no accidents. The words, their times and their Speakers are the same with every other seed.
 fn accidents_lose_no_words() {
     let undisturbed = listen_to_everything(0);
-    assert_eq!(words(&undisturbed[0]), (0..LENGTH / TOKEN).map(|number| word(SOURCES[0], number)).collect::<String>());
+    assert_eq!(words(&undisturbed[0]), (0..LENGTH / TOKEN).map(|number| text(SOURCES[0], number)).collect::<String>());
     assert_eq!(undisturbed[0].turns.iter().map(|turn| turn.speaker.number).max(), Some(2));
     // Every seed waits for its hangs, so they run side by side.
     let runs: Vec<_> = (1..=12).map(|seed| (seed, thread::spawn(move || listen_to_everything(seed)))).collect();
@@ -81,7 +81,8 @@ fn a_restarted_app_goes_on_where_it_stopped() {
     client.finish(SOURCES[0]);
     let before: String = tokens.into_iter().map(|token| token.text).collect();
     let after = words(&collect(&events, 1)[&SOURCES[0]]);
-    assert_eq!(before + &after, words(&listen_to_everything(0)[0]));
+    // The app can stop in the middle of a word.
+    assert_eq!((before + &after).replace(' ', ""), words(&listen_to_everything(0)[0]).replace(' ', ""));
 }
 
 /// The client keeps 10 minutes. This source is 15 minutes ahead before the helper hears anything.
@@ -92,7 +93,7 @@ fn audio_that_is_too_old_to_keep_comes_from_the_caller() {
     client.hear(SOURCES[0], sound(SOURCES[0], 0..QUARTER));
     client.finish(SOURCES[0]);
     let heard = words(&collect(&events, 1)[&SOURCES[0]]);
-    assert_eq!(heard, (0..QUARTER / TOKEN).map(|number| word(SOURCES[0], number)).collect::<String>());
+    assert_eq!(heard, (0..QUARTER / TOKEN).map(|number| text(SOURCES[0], number)).collect::<String>());
 }
 
 fn a_cancelled_source_says_nothing_more() {
@@ -210,8 +211,10 @@ fn sample(source: SourceId, place: usize) -> f32 {
     ((place / TOKEN) * 2 + source.0 as usize) as f32
 }
 
-fn word(source: SourceId, number: usize) -> String {
-    format!(" {}", sample(source, number * TOKEN))
+/// The text of a token. Every third one is the second part of a word.
+fn text(source: SourceId, number: usize) -> String {
+    let space = if number % 3 == 2 { "" } else { " " };
+    format!("{space}{}", sample(source, number * TOKEN))
 }
 
 /// Who talks during a token. Speakers 0, 1 and 2 take turns, and 2 is only heard late.
@@ -341,7 +344,7 @@ impl Model {
     fn write(&mut self) -> Token {
         let start = (self.written * TOKEN) as u64;
         self.written += 1;
-        Token { text: word(self.stream.source, self.written - 1), start, end: start + TOKEN as u64 }
+        Token { text: text(self.stream.source, self.written - 1), start, end: start + TOKEN as u64 }
     }
 
     fn answer(&self, tokens: Vec<Token>, activity: Vec<Activity>) -> FromHelper {
@@ -354,6 +357,7 @@ impl Model {
             tokens,
             words_until: (self.written * TOKEN) as u64,
             activity,
+            last_word_ended: false,
             voices_until: (self.listened * TOKEN) as u64,
             voices_restarted: None,
             heard_until: self.end as u64,

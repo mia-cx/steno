@@ -39,6 +39,8 @@ pub struct Heard {
     pub tokens: Vec<Token>,
     /// The moment before which no more words come.
     pub words_until: u64,
+    /// The words model started afresh after the last token, so nothing more follows that belongs to the same word.
+    pub last_word_ended: bool,
     pub activity: Vec<Activity>,
     /// The moment before which no more voices come.
     pub voices_until: u64,
@@ -60,9 +62,7 @@ impl Heard {
             turns.hear_words(&self.tokens, self.words_until),
             turns.hear_voices(&self.activity, self.voices_until),
         ];
-        // The words model started afresh after its last token, so the word is complete.
-        if self.tokens.last().is_none_or(|token| token.start < self.resume_from) && self.words_until >= self.resume_from
-        {
+        if self.last_word_ended {
             updates.push(turns.restart_words());
         }
         updates
@@ -81,6 +81,8 @@ pub struct Listener {
     /// Sound that doesn't fill a step yet.
     waiting: Vec<f32>,
     heard: u64,
+    /// The one that was reported last.
+    resume_from: u64,
 }
 
 enum Models {
@@ -98,7 +100,7 @@ impl Listener {
         };
         let language = settings.language.as_deref();
         let words = LiveWords::load(&settings.words, settings.delay, language, &settings.terms, from, words_from)?;
-        Ok(Self { source, words, company, waiting: Vec::new(), heard: from })
+        Ok(Self { source, words, company, waiting: Vec::new(), heard: from, resume_from: words_from })
     }
 
     pub fn hear(&mut self, samples: &[f32]) -> Result<Heard> {
@@ -164,20 +166,23 @@ impl Listener {
         Ok(())
     }
 
-    fn report(&self, Found { tokens, activity }: Found) -> Heard {
+    fn report(&mut self, Found { tokens, activity }: Found) -> Heard {
+        let resume_from = self.words.resume_from();
+        let is_afresh = std::mem::replace(&mut self.resume_from, resume_from) != resume_from;
         let voices_until = match &self.company {
             Models::Several(speakers) => speakers.known_until(),
             Models::Alone(..) => self.heard,
         };
         Heard {
             source: self.source,
-            tokens,
             words_until: self.words.known_until(),
+            last_word_ended: is_afresh && tokens.last().is_none_or(|token| token.start < resume_from),
+            tokens,
             activity,
             voices_until,
             voices_restarted: None,
             heard_until: self.heard,
-            resume_from: self.words.resume_from(),
+            resume_from,
         }
     }
 }
