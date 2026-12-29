@@ -29,6 +29,8 @@ const KEPT: usize = 600 * SAMPLE_RATE as usize;
 const RECOGNISE: u64 = 60 * SAMPLE_RATE as u64;
 /// How often a whole recording may take the helper down before it counts as the cause.
 const TRIES: u32 = 3;
+/// The same for a stream that only has to finish. One that still records goes on trying forever.
+const TRIES_TO_FINISH: u32 = 6;
 
 /// The helper program, and how long it may be silent while it has work.
 #[derive(Debug, Clone)]
@@ -294,9 +296,14 @@ impl<O: FnMut(SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Event)> Su
             recording.sent = None;
             recording.crashes += 1;
         }
-        for (_, recording) in self.recordings.extract_if(.., |_, recording| recording.crashes == TRIES) {
-            let reason = "the speech helper crashed on this recording".into();
-            (self.events)(Event::Failed { source: recording.source, reason });
+        let crashed = self.recordings.extract_if(.., |_, recording| recording.crashes == TRIES);
+        let mut failed: Vec<_> = crashed.map(|(_, recording)| recording.source).collect();
+        if self.crashes >= TRIES_TO_FINISH {
+            failed.extend(self.streams.extract_if(.., |_, live| live.finishing).map(|(source, _)| source));
+        }
+        for source in failed {
+            let reason = "the speech helper crashed on it again and again".into();
+            (self.events)(Event::Failed { source, reason });
         }
     }
 

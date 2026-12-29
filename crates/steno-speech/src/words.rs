@@ -144,6 +144,10 @@ impl LiveWords {
     }
 
     fn feed(&mut self, samples: &[f32]) -> Result<Vec<Token>> {
+        // The library refuses an empty piece.
+        if samples.is_empty() {
+            return Ok(Vec::new());
+        }
         let changed = self.listening.with_dependent_mut(|_, stream| stream.feed(samples))?.result_changed;
         Ok(if changed { self.take() } else { Vec::new() })
     }

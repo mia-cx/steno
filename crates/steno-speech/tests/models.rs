@@ -1,0 +1,105 @@
+//! The real helper with the real models, on sound that the Mac's own voices make. Skipped where either is missing.
+//!
+//! The models are looked for in the folder `STENO_MODELS`, or else where the Mac this is made on keeps them.
+
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::mpsc::{Receiver, channel},
+    time::Duration,
+};
+
+use steno_core::transcript::{SourceId, Token};
+use steno_speech::{Client, Company, Delay, Event, Helper, ModelFile, Settings};
+
+const SOURCE: SourceId = SourceId(0);
+
+/// Two languages with a pause between them, so that the words start afresh. The kill comes in the middle.
+#[test]
+fn killing_the_helper_loses_no_words_in_either_language() {
+    let Some(models) = models(&[ModelFile::WORDS, ModelFile::VOICE]) else { return };
+    let mut sound = speak("Samantha", "Good morning, we are going to talk about the new project.");
+    sound.extend(speak("Xander", "Wij hebben gisteren vastgesteld dat de planning niet meer klopt."));
+    sound.extend(speak("Samantha", "That means we have to move the deadline by two weeks."));
+    let company = Company::Alone { voice: models.join(ModelFile::VOICE.name) };
+
+    let undisturbed = listen(&models, company.clone(), &sound, None);
+    for word in ["morning", "project", "hebben", "gisteren", "planning", "That means", "deadline"] {
+        assert!(undisturbed.contains(word), "{word} is missing");
+    }
+    assert_eq!(listen(&models, company, &sound, Some(sound.len() / 2)), undisturbed);
+}
+
+/// Ends on a whole step of 0.1 seconds, where nothing is left to hear.
+#[test]
+fn several_people_are_heard_to_the_end() {
+    let Some(models) = models(&[ModelFile::WORDS, ModelFile::SPEAKERS]) else { return };
+    let mut sound = speak("Samantha", "Shall we start with the garden?");
+    sound.extend(speak("Daniel", "Yes, I looked at the budget yesterday."));
+    sound.truncate(sound.len() / 1_600 * 1_600);
+    let company = Company::Several { speakers: models.join(ModelFile::SPEAKERS.name) };
+    let text = listen(&models, company, &sound, None);
+    assert!(text.contains("garden") && text.contains("yesterday"));
+}
+
+/// What is heard in this sound, with the helper killed once everything up to `kill_at` was heard.
+fn listen(models: &Path, company: Company, sound: &[f32], kill_at: Option<usize>) -> String {
+    let (sender, events) = channel();
+    let helper = Helper::new(env!("CARGO_BIN_EXE_steno-speech-helper").into());
+    let client = Client::start(helper, |_, _| unreachable!(), move |event| drop(sender.send(event)));
+    let words = models.join(ModelFile::WORDS.name);
+    let settings = Settings { words, delay: Delay::Long, language: None, terms: Vec::new(), company };
+    client.listen(SOURCE, settings, 0, None);
+    let (before, after) = sound.split_at(kill_at.unwrap_or(0));
+    client.hear(SOURCE, before.to_vec());
+    let mut tokens = Vec::new();
+    if kill_at.is_some() {
+        while hear(&events, &mut tokens).is_some_and(|heard_until| heard_until < before.len() as u64) {}
+        // Only this test's own helpers.
+        let me = std::process::id().to_string();
+        let killed = Command::new("pkill").args(["-9", "-P", &me, "steno-speech"]).status().unwrap();
+        assert!(killed.success(), "there was no helper to kill");
+    }
+    client.hear(SOURCE, after.to_vec());
+    client.finish(SOURCE);
+    while hear(&events, &mut tokens).is_some() {}
+    tokens.into_iter().map(|token| token.text).collect()
+}
+
+/// How far the helper has listened, or nothing when it is finished.
+fn hear(events: &Receiver<Event>, tokens: &mut Vec<Token>) -> Option<u64> {
+    match events.recv_timeout(Duration::from_secs(90)).expect("the client went silent") {
+        Event::Heard(heard) => {
+            tokens.extend(heard.tokens);
+            Some(heard.heard_until)
+        }
+        Event::Finished(_) => None,
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+fn models(needed: &[ModelFile]) -> Option<PathBuf> {
+    let folder = std::env::var_os("STENO_MODELS").unwrap_or("/Volumes/Daedalus/steno-scratch/models/gguf".into());
+    let folder = PathBuf::from(folder);
+    let missing = needed.iter().find(|file| !folder.join(file.name).exists());
+    if let Some(file) = missing {
+        eprintln!("SKIPPED: {} isn't in {}", file.name, folder.display());
+        return None;
+    }
+    if !Path::new("/usr/bin/say").exists() {
+        eprintln!("SKIPPED: only a Mac has the voices for this test");
+        return None;
+    }
+    Some(folder)
+}
+
+/// A sentence in one of the Mac's voices, and a second of silence. Nothing is played.
+fn speak(voice: &str, text: &str) -> Vec<f32> {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("voice.wav");
+    let spoken =
+        Command::new("say").args(["-v", voice, "--data-format=LEI16@16000", "-o"]).arg(&file).arg(text).status();
+    assert!(spoken.unwrap().success());
+    let samples = hound::WavReader::open(file).unwrap().into_samples::<i16>();
+    samples.map(|sample| f32::from(sample.unwrap()) / 32768.0).chain(std::iter::repeat_n(0.0, 16_000)).collect()
+}

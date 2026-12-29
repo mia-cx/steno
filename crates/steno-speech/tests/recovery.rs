@@ -265,8 +265,11 @@ fn simulated_helper(seed: u64) {
 fn accident(chance: &mut Chance, output: &mut impl Write, models: &HashMap<SourceId, Model>) {
     match chance.below(4) {
         0 => std::process::exit(1),
-        // It hangs, and doesn't even read any more.
-        1 => thread::sleep(Duration::from_secs(3600)),
+        // It hangs, and doesn't even read any more. When the client fails to end it, the test fails before this is over.
+        1 => {
+            thread::sleep(Duration::from_secs(90));
+            std::process::exit(1);
+        }
         2 => {
             output.write_all(&[200, 0, 0, 0, 1, 2, 3]).unwrap();
             output.flush().unwrap();
