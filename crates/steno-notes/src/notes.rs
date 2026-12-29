@@ -12,7 +12,7 @@ use steno_core::{SAMPLE_RATE, transcript::TurnId};
 use crate::{
     Call, Error, Request, Result,
     call::{Part, Reader, has_words_of},
-    words::{is_about_the_same, likeness, says_the_same},
+    words::{is_about_the_same, likeness, says_the_same, words},
 };
 
 /// How long the Notes stay as they are, at least.
@@ -57,7 +57,7 @@ pub struct Notes {
     lines: Vec<Line>,
     /// What was in the Notes until it was settled, or until somebody changed their mind or the owner changed it. The last
     /// pass reads the same words again, and must not bring it back.
-    past: Vec<Line>,
+    past: Vec<Past>,
     line_count: u32,
     reader: Reader,
     /// The start of the Call counts too, because a model that only gets a greeting makes something up.
@@ -81,6 +81,15 @@ pub struct Line {
     pub at: u64,
     /// The owner wrote or changed it, so no model does.
     pub is_from_owner: bool,
+}
+
+/// A line that isn't in the Notes any more.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Past {
+    line: Line,
+    /// When something new took its place or settled it. It can come back when somebody says it again after that. `None` when
+    /// the owner didn't want it, and then it never does.
+    until: Option<u64>,
 }
 
 /// A line keeps its identity when it changes.
@@ -184,7 +193,7 @@ impl Notes {
 
     /// The owner doesn't want this, also not when somebody says it again.
     fn forget(&mut self, line: Line) {
-        self.past.push(Line { at: u64::MAX, ..line });
+        self.past.push(Past { line, until: None });
     }
 
     /// What to ask while people talk. `None` when it's too soon, or when nothing was said that matters. `now` is the
@@ -246,15 +255,26 @@ impl Notes {
             }
             _ => {
                 let Found { decisions, todos, open, settled } = request.parse(answer)?;
+                let decisions = decisions.into_iter().map(|line| (Kind::Decision, line));
+                let todos = todos.into_iter().map(|line| (Kind::ToDo, line));
+                let found: Vec<_> =
+                    decisions.chain(todos).chain(open.into_iter().map(|line| (Kind::Question, line))).collect();
                 // A line that gets something in its place isn't over, whatever else the model says.
-                let replaced: HashSet<_> =
-                    decisions.iter().chain(&todos).chain(&open).map(|line| line.replaces.clone()).collect();
-                for settled in settled.iter().filter(|settled| !replaced.contains(&settled.note)) {
+                let is_replaced = |note: &str| found.iter().any(|(_, line)| line.replaces == note);
+                for settled in settled.iter().filter(|settled| !is_replaced(&settled.note)) {
                     self.settle(request, settled);
                 }
-                for (kind, found) in [(Kind::Decision, decisions), (Kind::ToDo, todos), (Kind::Question, open)] {
-                    found.into_iter().for_each(|found| self.put(request, kind, found));
+                // The lines that the answer names change first, each by itself. Only then, new ones are compared with what
+                // is there.
+                let (mut changed, mut added) = (HashSet::new(), Vec::new());
+                for (kind, found) in found {
+                    let Some(new) = self.line_from(request, kind, &found) else { continue };
+                    match number(&found.replaces).filter(|id| self.is_from_model(*id) && changed.insert(*id)) {
+                        Some(id) => self.change(id, new),
+                        None => added.push(new),
+                    }
                 }
+                added.into_iter().for_each(|new| self.add_found(new));
             }
         }
         Ok(())
@@ -348,7 +368,7 @@ impl Notes {
         let is_it = |line: &Line| Some(line.id) == number(note) && !line.is_from_owner && line.at <= newest;
         if let Some(index) = self.lines.iter().position(is_it) {
             let line = self.lines.remove(index);
-            self.past.push(Line { at: newest, ..line });
+            self.past.push(Past { line, until: Some(newest) });
         }
     }
 
@@ -363,15 +383,19 @@ impl Notes {
         id
     }
 
-    /// Adds what a model found, or changes the line that it is about.
-    fn put(&mut self, request: &Request, kind: Kind, found: FoundLine) {
+    fn is_from_model(&self, id: LineId) -> bool {
+        self.lines.iter().any(|line| line.id == id && !line.is_from_owner)
+    }
+
+    /// What a model found, if something new that was said supports it.
+    fn line_from(&self, request: &Request, kind: Kind, found: &FoundLine) -> Option<Line> {
         let pieces = request.part.pieces(&found.from);
-        let text = request.spell(&found.text.into_values().collect::<String>());
-        let (Some(newest), false) = (pieces.last(), text.is_empty()) else { return };
+        let text = request.spell(&found.text.values().map(String::as_str).collect::<String>());
+        let newest = pieces.last().filter(|_| !text.is_empty())?;
         // Models like to fill in something. A name can come from anywhere, but a day belongs to these turns.
         let who = Some(&found.who).filter(|who| request.part.has_words_of(who));
         let when = Some(&found.when).filter(|when| has_words_of(&pieces, when));
-        let mut new = Line {
+        Some(Line {
             id: LineId(self.line_count),
             kind,
             text,
@@ -380,51 +404,40 @@ impl Notes {
             at: newest.at,
             turns: unique(pieces.iter().map(|piece| piece.turn)),
             is_from_owner: false,
-        };
+        })
+    }
+
+    /// Changes the line that a model named, and no other one.
+    fn change(&mut self, id: LineId, new: Line) {
+        let is_unwanted = self.past.iter().any(|past| past.until.is_none() && past.line.says_the_same(&new));
+        let Some(line) = self.line(id).filter(|_| !is_unwanted) else { return };
+        let old = line.clone();
+        *line = old.with(&new);
+        if new.at > old.at && !old.says_the_same(&new) {
+            self.past.push(Past { line: old, until: Some(new.at) });
+        }
+    }
+
+    /// Adds what a model found without naming a line, unless it is there already.
+    fn add_found(&mut self, new: Line) {
         if self.past.iter().any(|past| past.is_found_again(&new)) {
             return;
         }
-        let is_named = |line: &&Line| Some(line.id) == number(&found.replaces) && !line.is_from_owner;
-        let named = self.lines.iter().find(is_named).cloned();
-        let same = self.lines.iter().filter(|line| line.says_the_same(&new));
-        let same = same.max_by_key(|line| likeness(&line.to_string(), &new.to_string())).cloned();
-        let old = match (named, same) {
-            // What takes the place of a line is there already, in another one.
-            (Some(named), Some(same)) if named.id != same.id => {
-                if new.at >= named.at {
-                    new.turns = named.turns_with(&new).0;
-                    self.lines.retain(|line| line.id != named.id);
-                    self.past.push(Line { at: new.at, ..named });
-                }
-                same
-            }
-            (Some(old), _) | (None, Some(old)) => old,
-            (None, None) => {
-                self.push(new);
-                return;
-            }
+        let same: Vec<_> = self.lines.iter().filter(|line| line.says_the_same(&new)).collect();
+        let likeness = |line: &&&Line| line.likeness(&new);
+        let Some(old) = same.iter().max_by_key(likeness) else {
+            self.push(new);
+            return;
         };
-        if old.is_from_owner {
+        // When it doesn't say who, and more than one person has this to do, it isn't clear whose it is.
+        if !likeness(&old).0 && same.iter().any(|line| line.is_for_somebody_else(old)) {
+            self.push(new);
             return;
         }
-        let ((turns, at), is_same) = (old.turns_with(&new), old.says_the_same(&new));
-        let (id, is_newer, is_older) = (old.id, new.at > old.at, new.at < old.at);
-        if is_newer && !is_same {
-            self.past.push(Line { at: new.at, ..old.clone() });
-        }
-        let (line, other) = if is_newer { (new, old) } else { (old, new) };
-        let mut line = Line { id, turns, at, ..line };
-        // The same thing, found once without its name or its day.
-        if is_same && !is_older {
-            let either = |a: &String, b: &String| if a.is_empty() { b.clone() } else { a.clone() };
-            let (who, when) = (either(&line.who, &other.who), either(&line.when, &other.when));
-            let whole = Line { who, when, ..line.clone() };
-            // Unless another line says all of that already.
-            let is_there = |other: &Line| other.id != id && likeness(&other.to_string(), &whole.to_string()).0;
-            line = if self.lines.iter().any(is_there) { line } else { whole };
-        }
-        if let Some(old) = self.line(id) {
-            *old = line;
+        let whole = old.with(&new);
+        let is_there = |line: &Line| line.id != old.id && line.likeness(&whole).0;
+        if !old.is_from_owner && !self.lines.iter().any(is_there) {
+            self.lines.iter_mut().filter(|line| line.id == whole.id).for_each(|line| *line = whole.clone());
         }
     }
 
@@ -434,44 +447,71 @@ impl Notes {
         let find = |id: Option<LineId>| self.lines.iter().find(|line| Some(line.id) == id);
         let (Some(a), Some(b)) = (find(a), find(b)) else { return };
         let (gone, kept) = if (a.is_from_owner, a.at) > (b.is_from_owner, b.at) { (b, a) } else { (a, b) };
-        if a.id == b.id || gone.is_from_owner || !is_about_the_same(&gone.text, &kept.text) {
+        if a.id == b.id || gone.is_from_owner || !gone.is_about(kept) {
             return;
         }
         let (gone, kept) = (gone.clone(), kept.id);
         self.lines.retain(|line| line.id != gone.id);
         if let Some(kept) = self.line(kept).filter(|line| !line.is_from_owner) {
-            (kept.turns, kept.at) = kept.turns_with(&gone);
+            *kept = kept.with(&gone);
         }
     }
 }
 
 impl Line {
-    /// All turns of two lines, and when the newest began.
-    fn turns_with(&self, other: &Self) -> (Vec<TurnId>, u64) {
-        let (first, last) = if self.at <= other.at { (self, other) } else { (other, self) };
-        (unique(first.turns.iter().chain(&last.turns).copied()), last.at)
+    /// This line after `other` was found too. The newest one counts, and the turns of both support it.
+    fn with(&self, other: &Self) -> Self {
+        let (older, newer) = if self.at < other.at { (self, other) } else { (other, self) };
+        let mut turns = newer.turns.clone();
+        turns.splice(0..0, older.turns.iter().copied());
+        // The same thing, found once without its name or its day.
+        let is_same = self.says_the_same(other);
+        let whole = |new: &String, old: &String| if new.is_empty() && is_same { old.clone() } else { new.clone() };
+        Self {
+            id: self.id,
+            who: whole(&newer.who, &older.who),
+            when: whole(&newer.when, &older.when),
+            turns: unique(turns.into_iter()),
+            ..newer.clone()
+        }
+    }
+
+    fn likeness(&self, other: &Self) -> (bool, usize) {
+        likeness(&self.to_string(), &other.to_string())
+    }
+
+    fn is_for_somebody_else(&self, other: &Self) -> bool {
+        !self.who.is_empty() && !other.who.is_empty() && !says_the_same(&self.who, &other.who)
     }
 
     fn says_the_same(&self, other: &Self) -> bool {
-        let fits = |a: &str, b: &str| a.is_empty() || b.is_empty() || says_the_same(a, b);
-        says_the_same(&self.to_string(), &other.to_string())
-            || says_the_same(&self.text, &other.text) && fits(&self.who, &other.who) && fits(&self.when, &other.when)
+        let fits = self.when.is_empty() || other.when.is_empty() || says_the_same(&self.when, &other.when);
+        let is_same = says_the_same(&self.to_string(), &other.to_string());
+        !self.is_for_somebody_else(other) && (is_same || fits && says_the_same(&self.text, &other.text))
     }
 
-    /// Whether `new` only finds this line of the past again. Being from the same turn isn't enough, because people say
-    /// several things in one turn.
-    fn is_found_again(&self, new: &Self) -> bool {
-        let is_from_same_turn = self.kind == new.kind && new.turns.iter().any(|turn| self.turns.contains(turn));
-        let is_it = self.says_the_same(new) || is_from_same_turn && is_about_the_same(&self.text, &new.text);
-        new.at <= self.at && is_it
+    /// Whether both can be about the same thing, in other words.
+    fn is_about(&self, other: &Self) -> bool {
+        !self.is_for_somebody_else(other) && is_about_the_same(&self.text, &other.text)
+    }
+}
+
+impl Past {
+    /// Whether `new` only finds this line again.
+    fn is_found_again(&self, new: &Line) -> bool {
+        let is_before = self.until.is_none_or(|until| new.at <= until);
+        // In other words, it has to come from the same words. People also say several things in one turn.
+        let is_from_same_turn = self.line.turns.iter().any(|turn| new.turns.contains(turn)) && new.at <= self.line.at;
+        is_before && self.line.says_the_same(new)
+            || self.line.kind == new.kind && is_from_same_turn && self.line.is_about(new)
     }
 }
 
 /// The text, with who and when behind it if it doesn't say so itself: "Send the budget (Sam, Friday)".
 impl fmt::Display for Line {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let text = self.text.to_lowercase();
-        let is_missing = |extra: &&str| !extra.is_empty() && !text.contains(&extra.to_lowercase());
+        let text = words(&self.text);
+        let is_missing = |extra: &&str| words(extra).iter().any(|word| !text.contains(word));
         let extras: Vec<_> = [self.who.as_str(), &self.when].into_iter().filter(is_missing).collect();
         f.write_str(&self.text)?;
         if extras.is_empty() { Ok(()) } else { write!(f, " ({})", extras.join(", ")) }
