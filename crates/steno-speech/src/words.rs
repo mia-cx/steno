@@ -54,7 +54,7 @@ const REFRESH: u64 = 120 * SECOND;
 const GAP: u64 = SECOND;
 /// down to nothing after this long.
 const LONGEST: u64 = 180 * SECOND;
-/// About one in seven fresh starts hears nothing for up to a minute when people are further away, and that shows at once.
+/// About one in five fresh starts hears nothing for up to a minute when people are further away, and that shows at once.
 /// So a new stream first hears this much from before its start again, and only takes over when it finds the same words.
 /// The numbers are in `docs/research/speech-on-the-mac.md`.
 const WARM_UP: u64 = 12 * SECOND;
