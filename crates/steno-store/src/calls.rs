@@ -1,0 +1,298 @@
+//! Calls, with everything that belongs to them.
+
+use std::{collections::BTreeMap, time::SystemTime};
+
+use jiff::{Timestamp, tz::TimeZone};
+use rusqlite::{Row, params};
+use serde::{Deserialize, Serialize};
+use steno_core::transcript::{SourceId, SpeakerId, Token, Transcript, Turn, TurnChange, TurnId};
+
+use crate::{Error, Result, Store, found, from_millis, to_millis};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CallId(pub(crate) i64);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub id: CallId,
+    pub title: String,
+    pub started_at: SystemTime,
+    /// `None` while it runs, and after a crash.
+    pub stopped_at: Option<SystemTime>,
+    pub sources: Vec<Source>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub id: SourceId,
+    pub name: String,
+    /// The words before this moment are final. After a crash, the speech model goes on from here.
+    pub resume_from: u64,
+}
+
+/// What the owner said about the Speakers of a Call. It stays beside the turns, which keep their own Speakers for ever.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Speakers {
+    names: BTreeMap<SpeakerId, String>,
+    people: BTreeMap<SpeakerId, SpeakerId>,
+}
+
+/// One line of the Notes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    /// In Markdown.
+    pub text: String,
+    /// Where it was said.
+    pub turn: Option<TurnId>,
+    /// The owner changed this line, so Steno leaves it alone.
+    pub is_from_owner: bool,
+}
+
+/// A document made from a Call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Artifact {
+    /// A file name, such as "spec.md". A Call has one Artifact with each name.
+    pub name: String,
+    pub content: Vec<u8>,
+}
+
+impl Store {
+    /// One Call runs at a time. After a crash the last one still does, until [`resume_call`](Self::resume_call) finds it and
+    /// it is stopped.
+    pub fn start_call(&self, title: &str, at: SystemTime) -> Result<CallId> {
+        if !self.calls_where("stopped_at IS NULL")?.is_empty() {
+            return Err(Error::CallIsRunning);
+        }
+        let offset = Timestamp::try_from(at).map_or(0, |at| TimeZone::system().to_offset(at).seconds());
+        let sql = "INSERT INTO calls (title, started_at, utc_offset) VALUES (?1, ?2, ?3)";
+        self.db.execute(sql, params![title, to_millis(at), offset])?;
+        Ok(CallId(self.db.last_insert_rowid()))
+    }
+
+    pub fn add_source(&self, call: CallId, name: &str) -> Result<SourceId> {
+        let sql = "INSERT INTO sources (call, number, name)
+            VALUES (?1, (SELECT coalesce(max(number) + 1, 0) FROM sources WHERE call = ?1), ?2) RETURNING number";
+        Ok(SourceId(self.db.query_row(sql, params![call.0, name], |row| row.get(0))?))
+    }
+
+    /// The Call that a crash cut off, if there is one. Ask this when the app starts, and not while a Call runs: turns that
+    /// could still grow are finished now, because [`Turns::resume`](steno_core::turns::Turns::resume) goes on with new ones.
+    pub fn resume_call(&self) -> Result<Option<Call>> {
+        let sql = "UPDATE turns SET is_finished = 1
+            WHERE NOT is_finished AND call IN (SELECT id FROM calls WHERE stopped_at IS NULL)";
+        self.db.execute(sql, [])?;
+        Ok(self.calls_where("stopped_at IS NULL")?.pop())
+    }
+
+    /// Only for a Call that ends on purpose.
+    pub fn stop_call(&self, call: CallId, at: SystemTime) -> Result<()> {
+        found(self.db.execute("UPDATE calls SET stopped_at = ?2 WHERE id = ?1", params![call.0, to_millis(at)])?)
+    }
+
+    pub fn rename_call(&self, call: CallId, title: &str) -> Result<()> {
+        found(self.db.execute("UPDATE calls SET title = ?2 WHERE id = ?1", params![call.0, title])?)
+    }
+
+    /// The newest ones first.
+    pub fn calls(&self) -> Result<Vec<Call>> {
+        self.calls_where("true")
+    }
+
+    pub fn call(&self, id: CallId) -> Result<Call> {
+        self.calls_where(&format!("id = {}", id.0))?.pop().ok_or(Error::NotFound)
+    }
+
+    fn calls_where(&self, condition: &str) -> Result<Vec<Call>> {
+        let mut calls = self.db.prepare(&format!(
+            "SELECT id, title, started_at, stopped_at FROM calls WHERE {condition} ORDER BY started_at DESC, id DESC"
+        ))?;
+        let mut sources = self.db.prepare("SELECT number, name, resume_from FROM sources WHERE call = ?1")?;
+        let calls = calls.query_map([], |row| {
+            let id = CallId(row.get(0)?);
+            let sources = sources.query_map([id.0], |row| {
+                Ok(Source { id: SourceId(row.get(0)?), name: row.get(1)?, resume_from: row.get(2)? })
+            })?;
+            Ok(Call {
+                id,
+                title: row.get(1)?,
+                started_at: from_millis(row.get(2)?),
+                stopped_at: row.get::<_, Option<i64>>(3)?.map(from_millis),
+                sources: sources.collect::<rusqlite::Result<_>>()?,
+            })
+        })?;
+        Ok(calls.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Saves what was heard in one step, so that after a crash the words and the moment to go on from always fit together.
+    /// `tokens` are the final ones since the last time, and `changes` is what they did to the turns.
+    pub fn save_heard(
+        &mut self,
+        call: CallId,
+        source: SourceId,
+        tokens: &[Token],
+        changes: &[TurnChange],
+        resume_from: u64,
+    ) -> Result<()> {
+        let step = self.db.transaction()?;
+        let sql = "UPDATE sources SET resume_from = ?3 WHERE call = ?1 AND number = ?2";
+        found(step.execute(sql, params![call.0, source.0, resume_from])?)?;
+        for Token { text, start, end } in tokens {
+            let sql = "INSERT INTO tokens (call, source, start, stop, text) VALUES (?1, ?2, ?3, ?4, ?5)";
+            step.prepare_cached(sql)?.execute(params![call.0, source.0, start, end, text])?;
+        }
+        for change in changes {
+            match change {
+                TurnChange::Started(Turn { id, speaker, start, end, text }) => {
+                    let sql = "INSERT INTO turns (call, source, number, speaker, start, stop, raw)
+                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+                    let row = params![call.0, id.source.0, id.number, speaker.number, start, end, text];
+                    step.prepare_cached(sql)?.execute(row)?;
+                }
+                TurnChange::Grew { id, end, text } => {
+                    let sql = "UPDATE turns SET raw = raw || ?4, stop = ?5
+                        WHERE call = ?1 AND source = ?2 AND number = ?3 AND NOT is_finished";
+                    let row = params![call.0, id.source.0, id.number, text, end];
+                    found(step.prepare_cached(sql)?.execute(row)?)?;
+                }
+                TurnChange::Finished(id) => {
+                    let sql = "UPDATE turns SET is_finished = 1 WHERE call = ?1 AND source = ?2 AND number = ?3";
+                    found(step.prepare_cached(sql)?.execute(params![call.0, id.source.0, id.number])?)?;
+                }
+            }
+        }
+        Ok(step.commit()?)
+    }
+
+    /// Every final token of a Source, also those that aren't in a turn yet.
+    pub fn tokens(&self, call: CallId, source: SourceId) -> Result<Vec<Token>> {
+        let mut query =
+            self.db.prepare("SELECT text, start, stop FROM tokens WHERE call = ?1 AND source = ?2 ORDER BY id")?;
+        let tokens = query.query_map(params![call.0, source.0], |row| {
+            Ok(Token { text: row.get(0)?, start: row.get(1)?, end: row.get(2)? })
+        })?;
+        Ok(tokens.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The Raw Transcript of one Source.
+    pub fn transcript(&self, call: CallId, source: SourceId) -> Result<Transcript> {
+        let mut query = self
+            .db
+            .prepare("SELECT * FROM turns WHERE call = ?1 AND source = ?2 AND is_finished = ?3 ORDER BY number")?;
+        let mut turns = |is_finished: bool| {
+            query.query_map(params![call.0, source.0, is_finished], turn)?.collect::<rusqlite::Result<Vec<_>>>()
+        };
+        Ok(Transcript { turns: turns(true)?, growing: turns(false)?.pop(), pending: String::new() })
+    }
+
+    /// Saves the cleaned text of a finished turn.
+    pub fn save_cleaned(&self, call: CallId, turn: TurnId, text: &str) -> Result<()> {
+        let sql = "UPDATE turns SET cleaned = ?4 WHERE call = ?1 AND source = ?2 AND number = ?3 AND is_finished";
+        found(self.db.execute(sql, params![call.0, turn.source.0, turn.number, text])?)
+    }
+
+    /// The Cleaned Transcript, as far as it is there.
+    pub fn cleaned(&self, call: CallId) -> Result<BTreeMap<TurnId, String>> {
+        let mut query =
+            self.db.prepare("SELECT source, number, cleaned FROM turns WHERE call = ?1 AND cleaned IS NOT NULL")?;
+        let turns = query.query_map([call.0], |row| {
+            Ok((TurnId { source: SourceId(row.get(0)?), number: row.get(1)? }, row.get(2)?))
+        })?;
+        Ok(turns.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Names the person that this Speaker is.
+    pub fn name_speaker(&self, call: CallId, speaker: SpeakerId, name: &str) -> Result<()> {
+        let person = self.speakers(call)?.person(speaker);
+        let sql = "INSERT OR REPLACE INTO names (call, source, number, name) VALUES (?1, ?2, ?3, ?4)";
+        self.db.execute(sql, params![call.0, person.source.0, person.number, name])?;
+        Ok(())
+    }
+
+    /// Says that two Speakers are the same person. The turns keep the Speakers they have.
+    pub fn join_speakers(&self, call: CallId, speaker: SpeakerId, person: SpeakerId) -> Result<()> {
+        let person = self.speakers(call)?.person(person);
+        if person != speaker {
+            let sql = "INSERT OR REPLACE INTO same_people (call, source, number, person_source, person_number)
+                VALUES (?1, ?2, ?3, ?4, ?5)";
+            let row = params![call.0, speaker.source.0, speaker.number, person.source.0, person.number];
+            self.db.execute(sql, row)?;
+        }
+        Ok(())
+    }
+
+    /// Takes back what [`join_speakers`](Self::join_speakers) said about its first Speaker.
+    pub fn split_speaker(&self, call: CallId, speaker: SpeakerId) -> Result<()> {
+        let sql = "DELETE FROM same_people WHERE call = ?1 AND source = ?2 AND number = ?3";
+        found(self.db.execute(sql, params![call.0, speaker.source.0, speaker.number])?)
+    }
+
+    pub fn speakers(&self, call: CallId) -> Result<Speakers> {
+        let mut query = self.db.prepare("SELECT source, number, name FROM names WHERE call = ?1")?;
+        let names = query.query_map([call.0], |row| Ok((speaker(row, 0)?, row.get(2)?)))?;
+        let sql = "SELECT source, number, person_source, person_number FROM same_people WHERE call = ?1";
+        let mut query = self.db.prepare(sql)?;
+        let people = query.query_map([call.0], |row| Ok((speaker(row, 0)?, speaker(row, 2)?)))?;
+        Ok(Speakers {
+            names: names.collect::<rusqlite::Result<_>>()?,
+            people: people.collect::<rusqlite::Result<_>>()?,
+        })
+    }
+
+    pub fn notes(&self, call: CallId) -> Result<Vec<Note>> {
+        let notes: String = self.db.query_row("SELECT notes FROM calls WHERE id = ?1", [call.0], |row| row.get(0))?;
+        Ok(serde_json::from_str(&notes)?)
+    }
+
+    /// Replaces the whole page.
+    pub fn save_notes(&self, call: CallId, notes: &[Note]) -> Result<()> {
+        let notes = serde_json::to_string(notes)?;
+        found(self.db.execute("UPDATE calls SET notes = ?2 WHERE id = ?1", params![call.0, notes])?)
+    }
+
+    /// Replaces the Artifact with the same name.
+    pub fn save_artifact(&self, call: CallId, artifact: &Artifact) -> Result<()> {
+        let sql = "INSERT OR REPLACE INTO artifacts (call, name, content) VALUES (?1, ?2, ?3)";
+        self.db.execute(sql, params![call.0, artifact.name, artifact.content])?;
+        Ok(())
+    }
+
+    pub fn artifacts(&self, call: CallId) -> Result<Vec<Artifact>> {
+        let mut query = self.db.prepare("SELECT name, content FROM artifacts WHERE call = ?1 ORDER BY name")?;
+        let artifacts = query.query_map([call.0], |row| Ok(Artifact { name: row.get(0)?, content: row.get(1)? }))?;
+        Ok(artifacts.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+impl Speakers {
+    /// The one Speaker that stands for this person.
+    pub fn person(&self, mut speaker: SpeakerId) -> SpeakerId {
+        // This ends, because `join_speakers` never makes a circle.
+        while let Some(person) = self.people.get(&speaker) {
+            speaker = *person;
+        }
+        speaker
+    }
+
+    /// `None` when nobody named this person yet.
+    pub fn name(&self, speaker: SpeakerId) -> Option<&str> {
+        let person = self.person(speaker);
+        let of_another = || self.names.iter().find(|(named, _)| self.person(**named) == person).map(|(_, name)| name);
+        self.names.get(&person).or_else(of_another).map(String::as_str)
+    }
+}
+
+/// From two columns, the Source and the number.
+fn speaker(row: &Row, column: usize) -> rusqlite::Result<SpeakerId> {
+    Ok(SpeakerId { source: SourceId(row.get(column)?), number: row.get(column + 1)? })
+}
+
+fn turn(row: &Row) -> rusqlite::Result<Turn> {
+    let source = SourceId(row.get("source")?);
+    Ok(Turn {
+        id: TurnId { source, number: row.get("number")? },
+        speaker: SpeakerId { source, number: row.get("speaker")? },
+        start: row.get("start")?,
+        end: row.get("stop")?,
+        text: row.get("raw")?,
+    })
+}
