@@ -1,0 +1,24 @@
+[package]
+name = "steno-speech"
+description = "Speech models in a helper process, and the client that starts it. Model downloads."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+self_cell = "1"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
+steno-core = { path = "../steno-core" }
+thiserror = "2"
+transcribe-cpp = "0.6"
+ureq = "3"
+
+[dev-dependencies]
+hound = "3"
+libc = "0.2"
+serde_json = "1"
+tempfile = "3"
+
+[lints]
+workspace = true
