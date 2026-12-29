@@ -2,7 +2,7 @@ mod common;
 
 use std::fs;
 
-use common::{Keys, SECOND, day, files, tone};
+use common::{Keys, SECOND, day, recordings, tone};
 use steno_store::{Audio, Error, Piece, Store};
 
 /// How far a sample may be off: half a step of 16 bits, and a little for rounding.
@@ -71,14 +71,14 @@ fn a_very_quiet_microphone_loses_nothing() {
 #[test]
 fn pieces_cannot_be_moved_and_damage_stays_where_it_is() {
     let folder = tempfile::tempdir().unwrap();
-    let mut store = Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap();
+    let store = Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap();
     let call = store.start_call("Plan", day(0)).unwrap();
     let audio = ["Mic", "Teams"].map(|name| Audio::Call(call, store.add_source(call, name).unwrap()));
     let mut paths = Vec::new();
     for audio in audio {
-        let before = files(&folder.path().join("recordings"));
+        let before = recordings(folder.path());
         store.record(audio).unwrap().append(&tone(SECOND * 4, 0.5)).unwrap();
-        paths.extend(files(&folder.path().join("recordings")).into_keys().filter(|path| !before.contains_key(path)));
+        paths.extend(recordings(folder.path()).into_keys().filter(|path| !before.contains_key(path)));
     }
     let good = fs::read(&paths[0]).unwrap();
     let size = good.len() / 4;
@@ -100,11 +100,10 @@ fn pieces_cannot_be_moved_and_damage_stays_where_it_is() {
 
     // The recording of the other Source, in the place of this one.
     fs::copy(&paths[1], &paths[0]).unwrap();
-    assert!(matches!(store.listen(audio[0]), Err(Error::Damaged)));
+    assert_eq!(damaged(&store), [0, 1, 2, 3]);
 
     fs::write(&paths[0], good).unwrap();
     assert_eq!(damaged(&store), [0; 0]);
-    store.delete_call(call).unwrap();
 }
 
 #[test]
@@ -112,24 +111,24 @@ fn a_half_written_last_piece_is_dropped_and_the_recording_goes_on() {
     let folder = tempfile::tempdir().unwrap();
     let store = Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap();
     let audio = Audio::Dictation(store.start_dictation("Mail", day(0)).unwrap());
-    let sound = tone(SECOND * 3, 0.5);
-    store.record(audio).unwrap().append(&sound).unwrap();
-    let path = files(&folder.path().join("recordings")).into_keys().next().unwrap();
-    let whole = fs::read(&path).unwrap();
-    let two = whole.len() / 3 * 2;
+    let sound = tone(SECOND * 5, 0.5);
+    store.record(audio).unwrap().append(&sound[..2 * SECOND]).unwrap();
+    let path = recordings(folder.path()).into_keys().next().unwrap();
+    let size = fs::read(&path).unwrap().len() / 2;
 
-    // Cut off, and after a power cut: the full size, but the last part was never written.
-    let mut hollow = whole.clone();
-    hollow[two + 4096..].fill(0);
-    for broken in [&whole[..two + 1], &whole[..whole.len() - 1], &hollow] {
-        fs::write(&path, broken).unwrap();
-        assert_eq!(store.listen(audio).unwrap().unwrap().end(), 2 * SECOND as u64);
-        assert_eq!(fs::read(&path).unwrap(), broken, "listening changes nothing");
+    // Cut off early and late, and after a power cut: the full size, but the content was never written.
+    for (saved, broken) in (2..).zip([1, size - 1, size]) {
+        let mut file = fs::read(&path).unwrap();
+        file.resize(file.len() + broken, 0);
+        fs::write(&path, &file).unwrap();
+        assert_eq!(store.listen(audio).unwrap().unwrap().end(), (saved * SECOND) as u64);
+        assert_eq!(fs::read(&path).unwrap(), file, "listening changes nothing");
         let mut recorder = store.record(audio).unwrap();
-        assert_eq!(recorder.saved_until(), 2 * SECOND as u64);
-        recorder.append(&sound[2 * SECOND..]).unwrap();
+        assert_eq!(recorder.saved_until(), (saved * SECOND) as u64);
+        recorder.append(&sound[saved * SECOND..(saved + 1) * SECOND]).unwrap();
+        let sound = &sound[..(saved + 1) * SECOND];
         let heard: Vec<f32> =
             store.listen(audio).unwrap().unwrap().pieces_from(0).flat_map(|piece| piece.unwrap().samples).collect();
-        assert_close(&heard, &sound, step(0.5));
+        assert_close(&heard, sound, step(0.5));
     }
 }

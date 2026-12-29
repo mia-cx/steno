@@ -28,7 +28,7 @@ fn without_its_key_a_store_says_why_and_stays_the_same() {
     // A copy of an open store is what a crash leaves: part of it is still in the write-ahead log.
     let crashed = folder.path().join("crashed");
     copy(&original, &crashed);
-    assert!(crashed.join("steno.db-wal").exists());
+    assert!(crashed.join("store/steno.db-wal").exists());
     let before = files(&crashed);
 
     let no_keys = folder.path().join("no keys");
@@ -54,9 +54,11 @@ fn without_its_key_a_store_says_why_and_stays_the_same() {
 fn a_database_that_is_cut_off_is_damaged_and_not_new() {
     let folder = tempfile::tempdir().unwrap();
     let keys = Keys(folder.path().join("keys"));
+    fs::create_dir(folder.path().join("store")).unwrap();
+    assert!(matches!(Store::open(folder.path(), &keys), Err(Error::Missing)));
     for size in [0, 10] {
-        fs::write(folder.path().join("steno.db"), vec![1; size]).unwrap();
+        fs::write(folder.path().join("store/steno.db"), vec![1; size]).unwrap();
         assert!(matches!(Store::open(folder.path(), &keys), Err(Error::Damaged)));
-        assert_eq!(fs::read(folder.path().join("steno.db")).unwrap(), vec![1; size]);
+        assert_eq!(fs::read(folder.path().join("store/steno.db")).unwrap(), vec![1; size]);
     }
 }

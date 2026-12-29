@@ -11,8 +11,7 @@ fn example(folder: &Path) -> (Store, CallId) {
     let call = store.start_call("Budget: Q1/Q2", day(0)).unwrap();
     let [mic, teams] = ["Mic", "Teams"].map(|name| store.add_source(call, name).unwrap());
     for (source, second, text) in [(mic, 0, "um we need more"), (teams, 65, "How much?")] {
-        let (token, changes) = turn(source, 0, 0, second, text);
-        store.save_heard(call, source, &[token], &changes, 0).unwrap();
+        store.save_heard(call, source, &turn(source, 0, 0, second, text)).unwrap();
     }
     store.save_cleaned(call, TurnId { source: mic, number: 0 }, "We need more.").unwrap();
     store.name_speaker(call, SpeakerId { source: mic, number: 0 }, "Anna").unwrap();

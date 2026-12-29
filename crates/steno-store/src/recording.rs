@@ -16,19 +16,21 @@
 
 use std::{
     fs::File,
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom, Write},
+    sync::Arc,
 };
 
 use chacha20poly1305::{
     XChaCha20Poly1305,
     aead::{Aead, Payload},
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use steno_core::{SAMPLE_RATE, transcript::SourceId};
 
 use crate::{
-    CallId, DictationId, Error, Result, Store,
+    CallId, DictationId, Error, Result, Store, connect, folder, found,
     key::{Id, random},
+    missing,
 };
 
 /// How many samples fit in a piece.
@@ -59,68 +61,101 @@ impl Piece {
     }
 }
 
+/// A recording as the database knows it.
+pub(crate) struct Saved {
+    pub audio: Audio,
+    pub id: Id,
+    /// How many pieces are surely on the disk, and the moment where they end.
+    pub count: u64,
+    pub end: u64,
+}
+
+impl Saved {
+    /// In bytes. After this, a file can hold a piece that wasn't finished.
+    pub fn size(&self) -> u64 {
+        self.count * SIZE as u64
+    }
+}
+
 impl Store {
-    /// Starts the recording, or goes on at the end of the one that is there. A last piece that was only half written is
-    /// dropped. Have one of these at a time for each recording.
+    /// Starts the recording, or goes on at the end of the one that is there. What a crash left after the last saved piece is
+    /// dropped. But when something saved is missing, this gives [`Error::Missing`] or [`Error::Damaged`] and changes
+    /// nothing.
     pub fn record(&self, audio: Audio) -> Result<Recorder> {
-        let id = match self.recording_id(audio)? {
-            Some(id) => id,
+        let lock = self.lock_recording()?;
+        // The file is there before anybody can see the row.
+        let step = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        let saved = match find_saved(&step, audio)? {
+            Some(saved) => saved,
             None => {
                 let id: Id = random();
                 let (dictation, call, source) = columns(audio);
                 let sql = "INSERT INTO recordings (id, dictation, call, source) VALUES (?1, ?2, ?3, ?4)";
-                self.db.execute(sql, params![id, dictation, call, source])?;
-                id
+                step.execute(sql, params![id, dictation, call, source])?;
+                Saved { audio, id, count: 0, end: 0 }
             }
         };
-        let path = self.recording_path(&id);
-        let file = File::options().read(true).write(true).create(true).truncate(false).open(path)?;
-        let (pieces, end) = self.pieces(file, &id, audio)?;
-        pieces.file.set_len(pieces.count * SIZE as u64)?;
-        Ok(Recorder { pieces, end, waiting: Vec::with_capacity(LONGEST) })
-    }
-
-    /// Reads a recording, also while it still grows. `None` when there is none, or when it was cleared.
-    pub fn listen(&self, audio: Audio) -> Result<Option<Listener>> {
-        let Some(id) = self.recording_id(audio)? else { return Ok(None) };
-        let file = match File::open(self.recording_path(&id)) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            file => file?,
-        };
-        let (pieces, end) = self.pieces(file, &id, audio)?;
-        Ok(Some(Listener { pieces, end }))
-    }
-
-    fn recording_id(&self, audio: Audio) -> Result<Option<Id>> {
-        let (dictation, call, source) = columns(audio);
-        let query = "SELECT id FROM recordings WHERE dictation = ?1 OR (call = ?2 AND source = ?3)";
-        Ok(self.db.query_row(query, params![dictation, call, source], |row| row.get(0)).optional()?)
-    }
-
-    /// The whole pieces in a file, and the moment where they end.
-    fn pieces(&self, file: File, id: &Id, audio: Audio) -> Result<(Pieces, u64)> {
-        let source = columns(audio).2.unwrap_or_default();
-        let count = file.metadata()?.len() / SIZE as u64;
-        let mut pieces = Pieces { file, cipher: self.key.recording_cipher(id), source, count };
-        // After a power cut the last piece can have its full size without its content. Each piece is on the disk before the
-        // next one starts, so that can't happen to any other.
-        for dropped in 0..=1 {
-            let Some(last) = count.checked_sub(dropped + 1) else { break };
-            match pieces.read(last) {
-                Ok(piece) => {
-                    pieces.count = last + 1;
-                    return Ok((pieces, piece.end()));
-                }
-                Err(Error::Damaged) => {}
-                Err(error) => return Err(error),
-            }
+        let path = self.recording_path(&saved.id);
+        let is_new = saved.count == 0;
+        let file =
+            File::options().read(true).write(true).create(is_new).truncate(is_new).open(path).map_err(missing)?;
+        if is_new {
+            file.sync_all()?;
+            folder::sync_folder(&folder::recordings(&self.folder))?;
         }
-        if count > 1 {
+        let pieces = self.pieces(file, &saved)?;
+        pieces.file.set_len(saved.size())?;
+        step.commit()?;
+        let db = connect(&folder::database(&self.folder), &self.key)?;
+        Ok(Recorder { pieces, db, saved, waiting: Vec::with_capacity(LONGEST), _lock: lock })
+    }
+
+    /// Reads a recording, also while it still grows. `None` when there never was one, or when it was cleared.
+    pub fn listen(&self, audio: Audio) -> Result<Option<Listener>> {
+        let Some(saved) = find_saved(&self.db, audio)? else { return Ok(None) };
+        let file = File::open(self.recording_path(&saved.id)).map_err(missing)?;
+        Ok(Some(Listener { pieces: self.pieces(file, &saved)?, saved }))
+    }
+
+    /// Reads every saved piece of a recording, and gives its file when all of them are good.
+    pub(crate) fn check_recording(&self, saved: &Saved) -> Result<File> {
+        let file = File::open(self.recording_path(&saved.id)).map_err(missing)?;
+        let mut pieces = self.pieces(file, saved)?;
+        let mut end = 0;
+        for index in 0..saved.count {
+            end = pieces.read(index)?.end();
+        }
+        if end == saved.end { Ok(pieces.file) } else { Err(Error::Damaged) }
+    }
+
+    fn pieces(&self, file: File, saved: &Saved) -> Result<Pieces> {
+        if file.metadata()?.len() < saved.size() {
             return Err(Error::Damaged);
         }
-        pieces.count = 0;
-        Ok((pieces, 0))
+        let source = columns(saved.audio).2.unwrap_or_default();
+        Ok(Pieces { file, cipher: self.key.recording_cipher(&saved.id), source })
     }
+}
+
+fn find_saved(db: &Connection, audio: Audio) -> Result<Option<Saved>> {
+    let (dictation, call, source) = columns(audio);
+    let query = "SELECT id, pieces, saved_until FROM recordings WHERE dictation = ?1 OR (call = ?2 AND source = ?3)";
+    let row = db.query_row(query, params![dictation, call, source], |row| {
+        Ok(Saved { audio, id: row.get(0)?, count: row.get(1)?, end: row.get(2)? })
+    });
+    Ok(row.optional()?)
+}
+
+pub(crate) fn all_saved(db: &Connection) -> Result<Vec<Saved>> {
+    let mut query = db.prepare("SELECT id, pieces, saved_until, dictation, call, source FROM recordings")?;
+    let rows = query.query_map([], |row| {
+        let audio = match row.get(3)? {
+            Some(dictation) => Audio::Dictation(DictationId(dictation)),
+            None => Audio::Call(CallId(row.get(4)?), SourceId(row.get(5)?)),
+        };
+        Ok(Saved { audio, id: row.get(0)?, count: row.get(1)?, end: row.get(2)? })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn columns(audio: Audio) -> (Option<i64>, Option<i64>, Option<u32>) {
@@ -133,10 +168,11 @@ fn columns(audio: Audio) -> (Option<i64>, Option<i64>, Option<u32>) {
 /// Writes one recording. It doesn't need the [`Store`] any more, so it can live on its own thread.
 pub struct Recorder {
     pieces: Pieces,
-    /// Where the pieces on the disk end.
-    end: u64,
+    db: Connection,
+    saved: Saved,
     /// Sound that doesn't fill a piece yet.
     waiting: Vec<f32>,
+    _lock: Arc<File>,
 }
 
 impl Recorder {
@@ -155,9 +191,8 @@ impl Recorder {
     /// Leaves a gap until this moment, where the next sound will start. It does nothing when that moment has passed.
     pub fn skip_to(&mut self, moment: u64) -> Result<()> {
         self.finish()?;
-        if moment > self.end {
-            self.pieces.append(&Piece { start: moment, samples: Vec::new() })?;
-            self.end = moment;
+        if moment > self.saved.end {
+            self.save(&Piece { start: moment, samples: Vec::new() })?;
         }
         Ok(())
     }
@@ -170,14 +205,23 @@ impl Recorder {
 
     /// Where the sound that is safe on the disk ends.
     pub fn saved_until(&self) -> u64 {
-        self.end
+        self.saved.end
     }
 
     fn write(&mut self, count: usize) -> Result<()> {
-        let piece = Piece { start: self.end, samples: self.waiting[..count].to_vec() };
-        self.pieces.append(&piece)?;
-        self.end = piece.end();
+        self.save(&Piece { start: self.saved.end, samples: self.waiting[..count].to_vec() })?;
         self.waiting.drain(..count);
+        Ok(())
+    }
+
+    /// A piece counts once it is on the disk and the database knows that. After an error the next try writes at the same
+    /// place again, so half a piece never stays in the middle.
+    fn save(&mut self, piece: &Piece) -> Result<()> {
+        let count = self.saved.count + 1;
+        self.pieces.write(self.saved.count, piece)?;
+        let sql = "UPDATE recordings SET pieces = ?2, saved_until = ?3 WHERE id = ?1";
+        found(self.db.prepare_cached(sql)?.execute(params![self.saved.id, count, piece.end()])?)?;
+        (self.saved.count, self.saved.end) = (count, piece.end());
         Ok(())
     }
 }
@@ -185,19 +229,19 @@ impl Recorder {
 /// Reads one recording, as it was when this was made.
 pub struct Listener {
     pieces: Pieces,
-    end: u64,
+    saved: Saved,
 }
 
 impl Listener {
     /// Where the recording ends, gaps included.
     pub fn end(&self) -> u64 {
-        self.end
+        self.saved.end
     }
 
     /// Everything from this moment on. A damaged piece gives an error, and those after it still come.
     pub fn pieces_from(&mut self, moment: u64) -> impl Iterator<Item = Result<Piece>> {
         // From the end, because that is where a Call goes on after a crash.
-        let count = self.pieces.count;
+        let count = self.saved.count;
         let starts_before = |index: &u64| self.pieces.read(*index).is_ok_and(|piece| piece.start <= moment);
         let first = (0..count).rev().find(starts_before).unwrap_or(0);
         (first..count).map(|index| self.pieces.read(index)).filter_map(move |piece| match piece {
@@ -216,7 +260,6 @@ struct Pieces {
     file: File,
     cipher: XChaCha20Poly1305,
     source: u32,
-    count: u64,
 }
 
 impl Pieces {
@@ -230,18 +273,15 @@ impl Pieces {
         Ok(decode(&plain))
     }
 
-    /// Writes at the same place again after it failed, so half a piece never stays in the middle.
-    fn append(&mut self, piece: &Piece) -> Result<()> {
+    fn write(&mut self, index: u64, piece: &Piece) -> Result<()> {
         let nonce: [u8; NONCE] = random();
-        let aad = &self.place(self.count);
+        let aad = &self.place(index);
         let sealed = self.cipher.encrypt(&nonce.into(), Payload { msg: &encode(piece), aad });
         let mut stored = nonce.to_vec();
         stored.extend(sealed.expect("a second of sound is far below what the cipher can take"));
-        self.file.seek(SeekFrom::Start(self.count * SIZE as u64))?;
+        self.file.seek(SeekFrom::Start(index * SIZE as u64))?;
         self.file.write_all(&stored)?;
-        self.file.sync_data()?;
-        self.count += 1;
-        Ok(())
+        Ok(self.file.sync_data()?)
     }
 
     fn place(&self, index: u64) -> [u8; 12] {

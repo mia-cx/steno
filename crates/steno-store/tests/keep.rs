@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Keys, SECOND, day, files, tone, turn};
+use common::{Keys, SECOND, day, recordings, tone, turn};
 use steno_store::{Audio, CallId, Error, Keep, Store};
 
 fn dictate(store: &Store, on: u64, text: &str) -> Audio {
@@ -13,10 +13,10 @@ fn dictate(store: &Store, on: u64, text: &str) -> Audio {
 fn call(store: &mut Store, on: u64, text: &str) -> (CallId, Audio) {
     let id = store.start_call(text, day(on)).unwrap();
     let mic = store.add_source(id, "Mic").unwrap();
-    let (token, changes) = turn(mic, 0, 0, 0, text);
-    store.save_heard(id, mic, &[token], &changes, 0).unwrap();
+    store.save_heard(id, mic, &turn(mic, 0, 0, 0, text)).unwrap();
     store.record(Audio::Call(id, mic)).unwrap().append(&tone(SECOND, 0.5)).unwrap();
     store.stop_call(id, day(on)).unwrap();
+    store.complete_call(id).unwrap();
     (id, Audio::Call(id, mic))
 }
 
@@ -49,7 +49,7 @@ fn things_go_when_their_time_is_over() {
     store.clear(day(9_000)).unwrap();
     assert_eq!(store.search("penguin", 9).unwrap().len(), 1);
     assert!(has_audio(&store, running_audio));
-    assert_eq!(files(&folder.path().join("recordings")).len(), 1);
+    assert_eq!(recordings(folder.path()).len(), 1);
 
     store.set_keep(&Keep { calls: Some(1), ..Keep::default() }).unwrap();
     store.clear(day(9_000)).unwrap();

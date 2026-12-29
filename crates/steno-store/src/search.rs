@@ -3,6 +3,8 @@
 use rusqlite::params;
 use steno_core::transcript::{SourceId, TurnId};
 
+use unicode_normalization::char::is_combining_mark;
+
 use crate::{CallId, DictationId, Result, Store};
 
 /// Where words were found.
@@ -14,11 +16,13 @@ pub enum Hit {
 
 impl Store {
     /// Dictations and finished turns with all these words, or words that start with them, in the raw or the cleaned text.
-    /// Capitals and accents don't matter. The newest ones come first.
+    /// Capitals, accents and punctuation don't matter. The newest ones come first.
     pub fn search(&self, words: &str, most: usize) -> Result<Vec<Hit>> {
-        let words = words.split_whitespace().filter(|word| word.contains(char::is_alphanumeric));
+        // At the same places as the index does, because it finds words that are left together only side by side.
+        let words = words.split(|char: char| !char.is_alphanumeric() && !is_combining_mark(char));
+        let words = words.filter(|word| word.contains(char::is_alphanumeric));
         // Quotes keep SQLite from reading a word as one of its own search operators.
-        let words: Vec<String> = words.map(|word| format!("\"{}\"*", searchable(word).replace('"', " "))).collect();
+        let words: Vec<String> = words.map(|word| format!("\"{}\"*", searchable(word))).collect();
         if words.is_empty() {
             return Ok(Vec::new());
         }

@@ -5,9 +5,9 @@ use std::{collections::BTreeMap, time::SystemTime};
 use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
-use steno_core::transcript::{SourceId, SpeakerId, Token, Transcript, Turn, TurnChange, TurnId};
+use steno_core::transcript::{SourceId, SpeakerId, Transcript, Turn, TurnChange, TurnId, Update};
 
-use crate::{Error, Result, Store, found, from_millis, to_millis};
+use crate::{Error, Result, Store, found, from_millis, key::random, to_millis};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CallId(pub(crate) i64);
@@ -17,16 +17,24 @@ pub struct Call {
     pub id: CallId,
     pub title: String,
     pub started_at: SystemTime,
-    /// `None` while it runs, and after a crash.
-    pub stopped_at: Option<SystemTime>,
+    pub state: CallState,
     pub sources: Vec<Source>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallState {
+    /// Nobody stopped it. When the app starts, that means that a crash cut it off.
+    Running,
+    /// The owner stopped it, and its transcript hasn't caught up with the recording yet.
+    Stopped(SystemTime),
+    Complete(SystemTime),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     pub id: SourceId,
     pub name: String,
-    /// The words before this moment are final. After a crash, the speech model goes on from here.
+    /// For [`Turns::resume`](steno_core::turns::Turns::resume), and where to hear the recording again from.
     pub resume_from: u64,
 }
 
@@ -57,15 +65,16 @@ pub struct Artifact {
 }
 
 impl Store {
-    /// One Call runs at a time. After a crash the last one still does, until [`resume_call`](Self::resume_call) finds it and
-    /// it is stopped.
+    /// One Call runs at a time. After a crash the last one still does, until [`resume_calls`](Self::resume_calls) finds it
+    /// and it is stopped.
     pub fn start_call(&self, title: &str, at: SystemTime) -> Result<CallId> {
+        self.lock_recording()?;
         if !self.calls_where("stopped_at IS NULL")?.is_empty() {
             return Err(Error::CallIsRunning);
         }
         let offset = Timestamp::try_from(at).map_or(0, |at| TimeZone::system().to_offset(at).seconds());
-        let sql = "INSERT INTO calls (title, started_at, utc_offset) VALUES (?1, ?2, ?3)";
-        self.db.execute(sql, params![title, to_millis(at), offset])?;
+        let sql = "INSERT INTO calls (title, started_at, utc_offset, mark) VALUES (?1, ?2, ?3, ?4)";
+        self.db.execute(sql, params![title, to_millis(at), offset, random::<16>()])?;
         Ok(CallId(self.db.last_insert_rowid()))
     }
 
@@ -75,18 +84,29 @@ impl Store {
         Ok(SourceId(self.db.query_row(sql, params![call.0, name], |row| row.get(0))?))
     }
 
-    /// The Call that a crash cut off, if there is one. Ask this when the app starts, and not while a Call runs: turns that
-    /// could still grow are finished now, because [`Turns::resume`](steno_core::turns::Turns::resume) goes on with new ones.
-    pub fn resume_call(&self) -> Result<Option<Call>> {
+    /// The Calls whose transcript isn't complete: the one that a crash cut off, and stopped ones that still have to catch up.
+    /// The newest comes first. Ask this when the app starts, and not while a Call is transcribed: turns that could still
+    /// grow are finished now, because [`Turns::resume`](steno_core::turns::Turns::resume) goes on with new ones.
+    pub fn resume_calls(&self) -> Result<Vec<Call>> {
+        self.lock_recording()?;
         let sql = "UPDATE turns SET is_finished = 1
-            WHERE NOT is_finished AND call IN (SELECT id FROM calls WHERE stopped_at IS NULL)";
+            WHERE NOT is_finished AND call IN (SELECT id FROM calls WHERE NOT is_complete)";
         self.db.execute(sql, [])?;
-        Ok(self.calls_where("stopped_at IS NULL")?.pop())
+        self.calls_where("NOT is_complete")
     }
 
-    /// Only for a Call that ends on purpose.
+    /// Only for a Call that ends on purpose, when its recordings are finished.
     pub fn stop_call(&self, call: CallId, at: SystemTime) -> Result<()> {
+        self.lock_recording()?;
         found(self.db.execute("UPDATE calls SET stopped_at = ?2 WHERE id = ?1", params![call.0, to_millis(at)])?)
+    }
+
+    /// Call this once everything in the recordings of a stopped Call is in its transcript, and
+    /// [`Turns::finish`](steno_core::turns::Turns::finish) was saved.
+    pub fn complete_call(&self, call: CallId) -> Result<()> {
+        self.lock_recording()?;
+        let sql = "UPDATE calls SET is_complete = 1 WHERE id = ?1 AND stopped_at IS NOT NULL";
+        found(self.db.execute(sql, [call.0])?)
     }
 
     pub fn rename_call(&self, call: CallId, title: &str) -> Result<()> {
@@ -104,7 +124,7 @@ impl Store {
 
     fn calls_where(&self, condition: &str) -> Result<Vec<Call>> {
         let mut calls = self.db.prepare(&format!(
-            "SELECT id, title, started_at, stopped_at FROM calls WHERE {condition} ORDER BY started_at DESC, id DESC"
+            "SELECT id, title, started_at, stopped_at, is_complete FROM calls WHERE {condition} ORDER BY started_at DESC, id DESC"
         ))?;
         let mut sources = self.db.prepare("SELECT number, name, resume_from FROM sources WHERE call = ?1")?;
         let calls = calls.query_map([], |row| {
@@ -116,31 +136,25 @@ impl Store {
                 id,
                 title: row.get(1)?,
                 started_at: from_millis(row.get(2)?),
-                stopped_at: row.get::<_, Option<i64>>(3)?.map(from_millis),
+                state: match (row.get(3)?, row.get(4)?) {
+                    (None, _) => CallState::Running,
+                    (Some(at), false) => CallState::Stopped(from_millis(at)),
+                    (Some(at), true) => CallState::Complete(from_millis(at)),
+                },
                 sources: sources.collect::<rusqlite::Result<_>>()?,
             })
         })?;
         Ok(calls.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Saves what was heard in one step, so that after a crash the words and the moment to go on from always fit together.
-    /// `tokens` are the final ones since the last time, and `changes` is what they did to the turns.
-    pub fn save_heard(
-        &mut self,
-        call: CallId,
-        source: SourceId,
-        tokens: &[Token],
-        changes: &[TurnChange],
-        resume_from: u64,
-    ) -> Result<()> {
+    /// Saves what [`Turns`](steno_core::turns::Turns) gave for a Source, in one step, so that after a crash the turns and the
+    /// moment to go on from always fit together. Every update has to come here, in order.
+    pub fn save_heard(&mut self, call: CallId, source: SourceId, update: &Update) -> Result<()> {
+        self.lock_recording()?;
         let step = self.db.transaction()?;
         let sql = "UPDATE sources SET resume_from = ?3 WHERE call = ?1 AND number = ?2";
-        found(step.execute(sql, params![call.0, source.0, resume_from])?)?;
-        for Token { text, start, end } in tokens {
-            let sql = "INSERT INTO tokens (call, source, start, stop, text) VALUES (?1, ?2, ?3, ?4, ?5)";
-            step.prepare_cached(sql)?.execute(params![call.0, source.0, start, end, text])?;
-        }
-        for change in changes {
+        found(step.prepare_cached(sql)?.execute(params![call.0, source.0, update.resume_from])?)?;
+        for change in &update.changes {
             match change {
                 TurnChange::Started(Turn { id, speaker, start, end, text }) => {
                     let sql = "INSERT INTO turns (call, source, number, speaker, start, stop, raw)
@@ -161,16 +175,6 @@ impl Store {
             }
         }
         Ok(step.commit()?)
-    }
-
-    /// Every final token of a Source, also those that aren't in a turn yet.
-    pub fn tokens(&self, call: CallId, source: SourceId) -> Result<Vec<Token>> {
-        let mut query =
-            self.db.prepare("SELECT text, start, stop FROM tokens WHERE call = ?1 AND source = ?2 ORDER BY id")?;
-        let tokens = query.query_map(params![call.0, source.0], |row| {
-            Ok(Token { text: row.get(0)?, start: row.get(1)?, end: row.get(2)? })
-        })?;
-        Ok(tokens.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The Raw Transcript of one Source.

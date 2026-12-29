@@ -15,8 +15,10 @@ pub trait KeyStore {
 }
 
 /// The system's own password store: Keychain on macOS, Credential Manager on Windows, Secret Service on Linux.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub struct PasswordStore;
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl KeyStore for PasswordStore {
     fn read(&self, name: &str) -> Result<Vec<u8>> {
         Ok(keyring::Entry::new("Steno", name)?.get_secret()?)
@@ -27,6 +29,7 @@ impl KeyStore for PasswordStore {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl From<keyring::Error> for Error {
     fn from(error: keyring::Error) -> Self {
         match error {

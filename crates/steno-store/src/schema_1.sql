@@ -23,8 +23,10 @@ CREATE TABLE calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     started_at INTEGER NOT NULL,
+    mark BLOB NOT NULL, -- Random, to recognise the Markdown file. Numbers are the same in every store.
     utc_offset INTEGER NOT NULL, -- Seconds, where the Call was. Without it, travelling would change the Markdown file.
     stopped_at INTEGER, -- Stays empty until the owner stops the Call, so after a crash it is still empty.
+    is_complete INTEGER NOT NULL DEFAULT 0, -- Whether the transcript has caught up with the recording.
     notes TEXT NOT NULL DEFAULT '[]', -- JSON
     markdown_file TEXT
 ) STRICT;
@@ -36,17 +38,6 @@ CREATE TABLE sources (
     resume_from INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (call, number)
 ) STRICT, WITHOUT ROWID;
-
-CREATE TABLE tokens (
-    id INTEGER PRIMARY KEY,
-    call INTEGER NOT NULL,
-    source INTEGER NOT NULL,
-    start INTEGER NOT NULL,
-    stop INTEGER NOT NULL,
-    text TEXT NOT NULL,
-    FOREIGN KEY (call, source) REFERENCES sources ON DELETE CASCADE
-) STRICT;
-CREATE INDEX tokens_of_source ON tokens (call, source);
 
 -- What the owner says about Speakers stays beside the turns. A Call can only go on after a crash when the turns still have
 -- the Speaker numbers that they were made with.
@@ -94,12 +85,17 @@ CREATE TABLE artifacts (
 -- No cascade here: a row may only go after its file, or the file would stay behind with nothing pointing to it.
 CREATE TABLE recordings (
     id BLOB PRIMARY KEY,
+    pieces INTEGER NOT NULL DEFAULT 0, -- How many are surely on the disk.
+    saved_until INTEGER NOT NULL DEFAULT 0, -- The moment where those end.
     dictation INTEGER UNIQUE REFERENCES dictations,
     call INTEGER,
     source INTEGER,
     UNIQUE (call, source),
     FOREIGN KEY (call, source) REFERENCES sources
 ) STRICT, WITHOUT ROWID;
+
+-- Files outside the folder of the store that are being written. The next start removes the abandoned ones.
+CREATE TABLE unfinished_files (path TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
 
 -- Search. The triggers keep it equal to the tables, and 'secure-delete' takes words out at once instead of hiding them.
 CREATE VIRTUAL TABLE dictation_words USING fts5(raw, cleaned, tokenize = "unicode61 remove_diacritics 2");

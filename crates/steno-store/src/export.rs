@@ -4,9 +4,8 @@
 //! the password. After that comes a tar archive of the recordings and the database. Those are encrypted already.
 
 use std::{
-    ffi::OsString,
     fs::{self, File},
-    io::{self, BufReader, BufWriter, Read, Write},
+    io::{self, BufReader, BufWriter, Read, Seek, Write},
     path::Path,
 };
 
@@ -18,9 +17,9 @@ use chacha20poly1305::{
 use zeroize::Zeroizing;
 
 use crate::{
-    DATABASE, Error, KeyStore, RECORDINGS, Result, Store, connect, id_of,
-    key::{Id, Key, hex, random},
-    remove_if_there,
+    Error, KeyStore, Result, Store, connect, folder, id_of,
+    key::{Key, hex, random},
+    recording::{Saved, all_saved},
 };
 
 const MAGIC: &[u8; 16] = b"steno export 01\n";
@@ -29,77 +28,79 @@ const NONCE: usize = 24;
 const SEALED_KEY: usize = 48;
 
 impl Store {
-    /// Writes a copy of everything to one file. A file that is there already is only replaced once the new one is complete.
+    /// Writes a copy of everything, as it is at one moment, to one file. Things can be added meanwhile, and whoever deletes
+    /// something waits until this is done. It fails when a recording is missing or damaged. A file that is there already is
+    /// only replaced once the new one is complete.
     pub fn export(&self, to: &Path, password: &str) -> Result<()> {
-        let mut part = OsString::from(to);
-        part.push(".part");
-        let snapshot = self.folder.join("export.db");
-        let result = self.write_export(part.as_ref(), &snapshot, password);
-        remove_if_there(&snapshot)?;
-        let result = result.and_then(|()| Ok(fs::rename(&part, to)?));
-        if result.is_err() {
-            remove_if_there(part.as_ref())?;
-        }
-        result
+        let _lock = folder::lock(&self.folder)?;
+        self.finish_removals()?;
+        let temporary = folder::temporary(&self.folder)?;
+        let copy = temporary.path().join(folder::DATABASE);
+        let name = copy.to_str().ok_or(io::Error::from(io::ErrorKind::InvalidFilename))?;
+        // SQLCipher encrypts it with the same key.
+        self.db.execute("VACUUM INTO ?1", [name])?;
+        let recordings = all_saved(&connect(&copy, &self.key)?)?;
+        self.write_file(to, true, |file| self.write_export(file, &copy, &recordings, password))?;
+        Ok(())
     }
 
-    fn write_export(&self, to: &Path, snapshot: &Path, password: &str) -> Result<()> {
-        // A copy, so that a running Call can go on writing meanwhile. SQLCipher encrypts it with the same key.
-        remove_if_there(snapshot)?;
-        let name = snapshot.to_str().ok_or(io::Error::from(io::ErrorKind::InvalidFilename))?;
-        self.db.execute("VACUUM INTO ?1", [name])?;
-
-        let mut file = BufWriter::new(File::create(to)?);
+    fn write_export(&self, file: &mut File, copy: &Path, recordings: &[Saved], password: &str) -> Result<()> {
+        let mut file = BufWriter::new(file);
         let (salt, nonce) = (random::<SALT>(), random::<NONCE>());
         let sealed = password_cipher(password, &salt).encrypt(&nonce.into(), Payload { msg: &*self.key.0, aad: MAGIC });
         file.write_all(&[MAGIC.as_slice(), &salt, &nonce, &sealed.expect("a key is short enough")].concat())?;
 
         let mut archive = tar::Builder::new(file);
-        let mut query = self.db.prepare("SELECT id FROM recordings")?;
-        let ids = query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<Id>>>()?;
-        for id in ids {
-            match File::open(self.recording_path(&id)) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                file => add(&mut archive, file?, &format!("{RECORDINGS}/{}", hex(&id)))?,
-            }
+        for saved in recordings {
+            let mut file = self.check_recording(saved)?;
+            file.rewind()?;
+            add(&mut archive, file, saved.size(), &format!("{}/{}", folder::RECORDINGS, hex(&saved.id)))?;
         }
         // It comes last, so that an export that was cut off has no database and can't pass for a whole one.
-        add(&mut archive, File::open(snapshot)?, DATABASE)?;
-        let file = archive.into_inner()?.into_inner().map_err(io::IntoInnerError::into_error)?;
-        Ok(file.sync_all()?)
+        let copy = File::open(copy)?;
+        let size = copy.metadata()?.len();
+        add(&mut archive, copy, size, folder::DATABASE)?;
+        Ok(archive.into_inner()?.flush()?)
     }
 
-    /// Opens an export in a folder without a database, and saves its key in this key store. A wrong password, a damaged
-    /// export or a full disk leaves no database behind, so it can be tried again.
-    pub fn import(from: &Path, password: &str, folder: &Path, keys: &dyn KeyStore) -> Result<Self> {
-        if folder.join(DATABASE).try_exists()? {
+    /// Puts an export in a folder without a store, and saves its key in this key store. It opens the database and hears
+    /// every recording first, so when this works, [`open`](Self::open) finds everything. When it fails, no store is there
+    /// and it can be tried again.
+    pub fn import(from: &Path, password: &str, folder: &Path, keys: &dyn KeyStore) -> Result<()> {
+        fs::create_dir_all(folder)?;
+        let _lock = folder::lock(folder)?;
+        if folder::store(folder).try_exists()? {
             return Err(Error::AlreadyExists);
         }
         let mut file = BufReader::new(File::open(from)?);
         let key = read_key(&mut file, password)?;
-        fs::create_dir_all(folder.join(RECORDINGS))?;
-        // Unpacks beside where everything goes, on the same disk. It always has the same name, so that what a crash left
-        // here goes away with the next try.
-        const UNFINISHED: &str = "unfinished-import";
-        if folder.join(UNFINISHED).try_exists()? {
-            fs::remove_dir_all(folder.join(UNFINISHED))?;
+        let temporary = folder::temporary(folder)?;
+        unpack(file, temporary.path(), &key)?;
+        let store = Self::open_with(temporary.path(), key)?;
+        store.check()?;
+        store.key.write(keys)?;
+        drop(store);
+        folder::publish(temporary.path(), folder)
+    }
+
+    /// Whether everything in a store that was just unpacked can be read.
+    fn check(&self) -> Result<()> {
+        // Gives a row for each page that isn't what Steno wrote.
+        if self.db.prepare("PRAGMA cipher_integrity_check")?.exists([])? {
+            return Err(Error::Damaged);
         }
-        let unpacked = tempfile::Builder::new().prefix(UNFINISHED).rand_bytes(0).tempdir_in(folder)?;
-        unpack(file, unpacked.path(), &key)?;
-        key.write(keys)?;
-        for recording in fs::read_dir(unpacked.path().join(RECORDINGS))? {
-            let recording = recording?;
-            fs::rename(recording.path(), folder.join(RECORDINGS).join(recording.file_name()))?;
+        for saved in all_saved(&self.db)? {
+            self.check_recording(&saved)?;
+            File::options().write(true).open(self.recording_path(&saved.id))?.sync_all()?;
         }
-        fs::rename(unpacked.path().join(DATABASE), folder.join(DATABASE))?;
-        Self::open(folder, keys)
+        // These are on the computer that made the export.
+        self.db.execute("DELETE FROM unfinished_files", [])?;
+        self.empty_log()
     }
 }
 
-/// Adds a file as long as it is now, because a recording can grow meanwhile.
-fn add(archive: &mut tar::Builder<impl Write>, file: File, name: &str) -> io::Result<()> {
+fn add(archive: &mut tar::Builder<impl Write>, file: File, size: u64, name: &str) -> io::Result<()> {
     let mut header = tar::Header::new_gnu();
-    let size = file.metadata()?.len();
     header.set_size(size);
     header.set_mode(0o600);
     archive.append_data(&mut header, name, file.take(size))
@@ -120,21 +121,18 @@ fn read_key(file: &mut impl Read, password: &str) -> Result<Key> {
     Ok(Key(Zeroizing::new(key.as_slice().try_into().map_err(|_| Error::Damaged)?)))
 }
 
-fn unpack(file: impl Read, folder: &Path, key: &Key) -> Result<()> {
-    fs::create_dir(folder.join(RECORDINGS))?;
+fn unpack(file: impl Read, temporary: &Path, key: &Key) -> Result<()> {
+    fs::create_dir_all(folder::recordings(temporary))?;
     // An archive that was cut off or changed gives an error without a kind of its own.
-    tar::Archive::new(file).unpack(folder).map_err(|error| match error.kind() {
+    tar::Archive::new(file).unpack(folder::store(temporary)).map_err(|error| match error.kind() {
         io::ErrorKind::Other => Error::Damaged,
         _ => error.into(),
     })?;
-    let database = folder.join(DATABASE);
-    if !database.try_exists()? || id_of(&database)? != key.id() {
-        return Err(Error::Damaged);
+    match id_of(&folder::database(temporary)) {
+        Ok(id) if id == key.id() => Ok(()),
+        Ok(_) | Err(Error::Missing) => Err(Error::Damaged),
+        Err(error) => Err(error),
     }
-    // Gives a row for each page that isn't what Steno wrote.
-    let db = connect(&database, key)?;
-    let is_damaged = db.prepare("PRAGMA cipher_integrity_check")?.exists([])?;
-    if is_damaged { Err(Error::Damaged) } else { Ok(()) }
 }
 
 /// The second choice in RFC 9106: 64 MiB and three passes, about a quarter of a second.

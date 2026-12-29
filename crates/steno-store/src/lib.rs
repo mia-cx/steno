@@ -9,14 +9,14 @@
 //! from one random main key through HKDF-SHA256, and that one is in the system's password store.
 //!
 //! Somebody who changes the files can't make Steno read something else: a changed page or piece of sound gives an error,
-//! and so does a piece that was moved to another place, recording or Source.
+//! and so does a piece that was moved to another place, recording or Source, or cut off the end.
 //!
 //! An [export](Store::export) is as safe as its password. Argon2id makes guessing slow, not impossible.
 //!
 //! Not protected:
 //! - Against programs that run as the owner while the password store is open. They can ask for the key, or read memory.
 //! - How many recordings there are, how long they are and when they changed. The sizes and dates of files show that.
-//! - Against somebody who puts back an older copy of a file, or cuts whole pieces off the end of a recording.
+//! - Against somebody who puts back an older copy of all files together.
 //! - Files of Calls in Markdown, which are plain text on purpose.
 //! - Deleted things on the disk itself. Steno overwrites deleted text inside the database, but an SSD or a backup can still
 //!   hold old, encrypted blocks.
@@ -24,6 +24,7 @@
 mod calls;
 mod dictations;
 mod export;
+mod folder;
 mod keep;
 mod key;
 mod markdown;
@@ -31,9 +32,11 @@ mod recording;
 mod search;
 
 use std::{
+    cell::OnceCell,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -41,16 +44,16 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, ffi, functions::Functio
 use serde::{Serialize, de::DeserializeOwned};
 use steno_core::word_lists::WordLists;
 
-pub use calls::{Artifact, Call, CallId, Note, Source, Speakers};
+pub use calls::{Artifact, Call, CallId, CallState, Note, Source, Speakers};
 pub use dictations::{Dictation, DictationId, LearnedId};
 pub use keep::Keep;
+pub use key::KeyStore;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub use key::PasswordStore;
 use key::{Id, Key};
-pub use key::{KeyStore, PasswordStore};
 pub use recording::{Audio, Listener, Piece, Recorder};
 pub use search::Hit;
 
-const DATABASE: &str = "steno.db";
-const RECORDINGS: &str = "recordings";
 /// Each one runs once, in order. Never change one that has shipped: add the next.
 const MIGRATIONS: [&str; 1] = [include_str!("schema_1.sql")];
 
@@ -71,9 +74,15 @@ pub enum Error {
     Damaged,
     #[error("a newer version of Steno made this database")]
     TooNew,
-    #[error("this folder already has a database")]
+    #[error("a file of the store is missing")]
+    Missing,
+    #[error("this folder already has a store")]
     AlreadyExists,
-    #[error("another Call is still running")]
+    #[error("another copy of Steno is recording with this store")]
+    InUse,
+    #[error("what was deleted is still in the log, because something reads the database: clear again later")]
+    StillInLog,
+    #[error("a Call is still running")]
     CallIsRunning,
     #[error("it doesn't exist, or not any more")]
     NotFound,
@@ -118,30 +127,39 @@ impl From<serde_json::Error> for Error {
     }
 }
 
-/// The database and the recordings in one folder. For slow work beside a running Call, such as an export, open a second
-/// one on the same folder in another thread.
+/// The database and the recordings in one folder.
+///
+/// Several can be open on one folder, also in several processes. For slow work beside a running Call, such as an export or
+/// clearing, open a second one in another thread. But only one records and continues Calls: the first that starts with
+/// that, until it and its [`Recorder`]s are dropped. The others get [`Error::InUse`] for it, and can still read.
 pub struct Store {
     folder: PathBuf,
     key: Key,
     db: Connection,
+    recording_lock: OnceCell<Arc<File>>,
 }
 
 impl Store {
     /// Opens the database in this folder, or makes a new one with a new key when there is none. When its key is missing,
     /// locked or wrong, nothing in the folder changes.
     pub fn open(folder: &Path, keys: &dyn KeyStore) -> Result<Self> {
-        let path = folder.join(DATABASE);
-        if !path.try_exists()? {
+        if !folder::store(folder).try_exists()? {
             create(folder, keys)?;
         }
-        let key = Key::read(keys, &id_of(&path)?)?;
-        let mut db = connect(&path, &key)?;
+        let key = Key::read(keys, &id_of(&folder::database(folder))?)?;
+        let store = Self::open_with(folder, key)?;
+        store.remove_abandoned()?;
+        Ok(store)
+    }
+
+    fn open_with(folder: &Path, key: Key) -> Result<Self> {
+        let mut db = connect(&folder::database(folder), &key)?;
         if version(&db)? > MIGRATIONS.len() {
             return Err(Error::TooNew);
         }
         db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
         migrate(&mut db)?;
-        Ok(Self { folder: folder.to_owned(), key, db })
+        Ok(Self { folder: folder.to_owned(), key, db, recording_lock: OnceCell::new() })
     }
 
     /// `None` when it was never set.
@@ -166,26 +184,36 @@ impl Store {
     }
 
     fn recording_path(&self, id: &Id) -> PathBuf {
-        self.folder.join(RECORDINGS).join(key::hex(id))
+        folder::recordings(&self.folder).join(key::hex(id))
     }
 }
 
-/// Makes the database under another name first. So when `steno.db` exists, it is complete and its key was saved.
+/// Makes the store in a place of its own first. So when it is there, it is complete and its key was saved.
 fn create(folder: &Path, keys: &dyn KeyStore) -> Result<()> {
-    fs::create_dir_all(folder.join(RECORDINGS))?;
-    let unfinished = folder.join("new.db");
-    remove_if_there(&unfinished)?;
-    remove_if_there(&folder.join("new.db-journal"))?;
+    fs::create_dir_all(folder)?;
+    let _lock = folder::lock(folder)?;
+    // Another process can have made one while this one waited.
+    if folder::store(folder).try_exists()? {
+        return Ok(());
+    }
+    let temporary = folder::temporary(folder)?;
+    fs::create_dir_all(folder::recordings(temporary.path()))?;
     let key = Key::new();
-    migrate(&mut connect(&unfinished, &key)?)?;
+    migrate(&mut connect(&folder::database(temporary.path()), &key)?)?;
     key.write(keys)?;
-    Ok(fs::rename(unfinished, folder.join(DATABASE))?)
+    folder::publish(temporary.path(), folder)
 }
 
 fn id_of(database: &Path) -> Result<Id> {
     let mut id = Id::default();
-    File::open(database)?.read_exact(&mut id)?;
+    let mut file = File::open(database).map_err(missing)?;
+    file.read_exact(&mut id)?;
     Ok(id)
+}
+
+/// For a file that has to be there.
+fn missing(error: io::Error) -> Error {
+    if error.kind() == io::ErrorKind::NotFound { Error::Missing } else { error.into() }
 }
 
 fn connect(path: &Path, key: &Key) -> Result<Connection> {

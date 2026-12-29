@@ -7,7 +7,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use steno_core::transcript::{SourceId, SpeakerId, Token, Turn, TurnChange, TurnId};
+use steno_core::transcript::{SourceId, SpeakerId, Turn, TurnChange, TurnId, Update};
 use steno_store::{Error, KeyStore, Result};
 
 pub const SECOND: usize = 16_000;
@@ -40,6 +40,11 @@ pub fn files(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
+/// The files that hold something, so without those that only say who is busy.
+pub fn names(folder: &Path) -> Vec<PathBuf> {
+    files(folder).into_keys().filter(|path| path.extension().is_none_or(|end| end != "lock")).collect()
+}
+
 pub fn copy(from: &Path, to: &Path) {
     for (path, content) in files(from) {
         let target = to.join(path.strip_prefix(from).unwrap());
@@ -52,15 +57,21 @@ pub fn day(day: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs((20_000 + day) * 24 * 60 * 60)
 }
 
-/// One finished turn, with one token for all of it.
-pub fn turn(source: SourceId, number: u32, speaker: u32, second: u64, text: &str) -> (Token, [TurnChange; 2]) {
+/// What a turn builder gives for one finished turn.
+pub fn turn(source: SourceId, number: u32, speaker: u32, second: u64, text: &str) -> Update {
     let (id, speaker) = (TurnId { source, number }, SpeakerId { source, number: speaker });
     let (start, end) = (second * SECOND as u64, (second + 1) * SECOND as u64);
-    let token = Token { text: format!(" {text}"), start, end };
-    (token, [TurnChange::Started(Turn { id, speaker, start, end, text: text.into() }), TurnChange::Finished(id)])
+    let started = TurnChange::Started(Turn { id, speaker, start, end, text: text.into() });
+    Update { changes: vec![started, TurnChange::Finished(id)], ..Update::default() }
 }
 
 /// A tone that doesn't repeat itself exactly.
 pub fn tone(count: usize, volume: f32) -> Vec<f32> {
     (0..count).map(|i| (i as f32 * 0.07).sin() * (i as f32 * 0.0011).cos() * volume).collect()
+}
+
+/// The files of the recordings of a store.
+pub fn recordings(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let is_recording = |path: &PathBuf| path.parent().is_some_and(|parent| parent.ends_with("recordings"));
+    files(folder).into_iter().filter(|(path, _)| is_recording(path)).collect()
 }

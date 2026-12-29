@@ -2293,6 +2293,7 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror",
+ "unicode-normalization",
  "zeroize",
 ]
 
