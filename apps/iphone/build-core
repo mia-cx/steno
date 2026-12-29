@@ -1,0 +1,32 @@
+#!/bin/bash
+# Builds the Rust side of the iPhone app: a library for each kind of device, and the Swift code that calls it. Run it
+# again after a change in the shared crates. Without arguments it builds everything; name targets to build only those.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+OUT="${STENO_BUILD_DIR:-/Volumes/Daedalus/steno-scratch}/iphone-build/rust"
+TARGET="${STENO_BUILD_DIR:-/Volumes/Daedalus/steno-scratch}/target"
+CORE=apps/iphone/Core
+# The iPhone, the Mac for tests, and Catalyst, which draws the screens on a Mac as an iPhone does.
+targets=("$@")
+(( $# )) || targets=(aarch64-apple-ios aarch64-apple-darwin aarch64-apple-ios-macabi)
+
+for target in "${targets[@]}"; do
+  IPHONEOS_DEPLOYMENT_TARGET=26.0 ./scripts/cargo build --release -p steno-phone --lib --target "$target"
+done
+library="$TARGET/aarch64-apple-darwin/release/libsteno_phone.a"
+[[ -f "$library" ]] || library="$TARGET/${targets[0]}/release/libsteno_phone.a"
+./scripts/cargo run -p steno-phone --features bindings -- generate "$library" --language swift --out-dir "$OUT/swift"
+
+mkdir -p "$OUT/headers/steno_phoneFFI"
+cp "$OUT/swift/steno_phoneFFI.h" "$OUT/headers/steno_phoneFFI/"
+cp "$OUT/swift/steno_phoneFFI.modulemap" "$OUT/headers/steno_phoneFFI/module.modulemap"
+cp "$OUT/swift/steno_phone.swift" "$CORE/Sources/StenoPhone/"
+
+libraries=()
+for target in aarch64-apple-ios aarch64-apple-darwin aarch64-apple-ios-macabi; do
+  library="$TARGET/$target/release/libsteno_phone.a"
+  [[ -f "$library" ]] && libraries+=(-library "$library" -headers "$OUT/headers")
+done
+/bin/rm -rf "$OUT/steno_phoneFFI.xcframework"
+xcodebuild -create-xcframework "${libraries[@]}" -output "$OUT/steno_phoneFFI.xcframework"
+ln -sfn "$OUT/steno_phoneFFI.xcframework" "$CORE/steno_phoneFFI.xcframework"
