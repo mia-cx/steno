@@ -1,0 +1,265 @@
+//! The owner's own words and phrases, learned by counting. Fast enough to answer before a model is asked.
+
+use std::collections::{BTreeMap, HashMap};
+
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::Time;
+use crate::clean::MAX_WORDS;
+use crate::field::Place;
+use crate::history::{How, Passage};
+use crate::text::tail;
+
+/// How many words back count as the context of a word.
+const CONTEXT: usize = 4;
+/// Enough characters to hold [`CONTEXT`] words.
+const CONTEXT_CHARACTERS: usize = 300;
+/// A word has to be seen this often before it is suggested, so that one typo doesn't become a word.
+const LEAST_EVIDENCE: f64 = 2.0;
+/// How far the best word has to be ahead of the next one. Otherwise the model decides.
+const LEAST_LEAD: f64 = 0.25;
+const WEEK: Time = 7.0 * 24.0 * 60.0 * 60.0;
+
+/// Learns which word the owner writes after which.
+///
+/// It keeps every learned word in the order it was written, and looks through all of them for each suggestion. Half a
+/// million words take 40 MB, a quarter of a second to learn and 2 to 14 ms to look through, so there is nothing to
+/// store: build it from the passages in the history at every start, and again after the owner deletes some.
+#[derive(Debug, Default)]
+pub struct WordModel {
+    words: Vec<Word>,
+    /// The place of each word in `words`, by its plain form.
+    ids: HashMap<String, usize>,
+    places: Vec<Place>,
+    written: Vec<Written>,
+}
+
+#[derive(Debug)]
+struct Word {
+    plain: String,
+    /// The ways it was written, such as "StenoTab" and "stenotab", with the evidence for each.
+    spellings: BTreeMap<String, f64>,
+}
+
+/// One word at one moment.
+#[derive(Debug)]
+struct Written {
+    /// `None` separates two passages.
+    word: Option<usize>,
+    /// `None` when the word only stood before what was learned.
+    how: Option<How>,
+    place: usize,
+    at: Time,
+}
+
+/// A word that the owner uses, for the list in settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnownWord {
+    pub text: String,
+    /// How sure it is. Words that were suggested and undone go below zero.
+    pub evidence: f64,
+    pub last_seen: Time,
+}
+
+#[derive(Debug, Default)]
+struct Evidence {
+    total: f64,
+    here: f64,
+    bonus: f64,
+    last_seen: Time,
+}
+
+impl How {
+    /// Undoing one suggestion weighs more than taking one.
+    fn weight(self) -> f64 {
+        match self {
+            Self::Typed => 1.0,
+            Self::TypedAlong => 1.5,
+            Self::Taken => 2.5,
+            Self::Undone => -4.0,
+        }
+    }
+}
+
+impl WordModel {
+    /// Learns the words in a passage. When it finishes a word that was there before, it learns the whole word.
+    pub fn learn(&mut self, passage: &Passage) {
+        let before = tail(&passage.before, CONTEXT_CHARACTERS);
+        let text = [before, &passage.text].concat();
+        let tokens = tokens(&text);
+        let new = tokens.iter().position(|(end, _)| *end > before.len()).unwrap_or(tokens.len());
+        if new == tokens.len() {
+            return;
+        }
+        let place = self.places.iter().position(|place| *place == passage.place).unwrap_or_else(|| {
+            self.places.push(passage.place.clone());
+            self.places.len() - 1
+        });
+        self.written.push(Written { word: None, how: None, place, at: passage.at });
+        for (index, (_, token)) in tokens.iter().enumerate().skip(new.saturating_sub(CONTEXT)) {
+            let how = (index >= new).then_some(passage.how);
+            let word = self.id(token);
+            if let Some(how) = how.filter(|how| *how != How::Undone) {
+                *self.words[word].spellings.entry((*token).into()).or_default() += how.weight();
+            }
+            self.written.push(Written { word: Some(word), how, place, at: passage.at });
+        }
+    }
+
+    /// How the text goes on, when the owner's own writing leaves little doubt.
+    pub fn complete(&self, before: &str, place: &Place, now: Time) -> Option<String> {
+        let before = tail(before, CONTEXT_CHARACTERS);
+        let rest = before.trim_end_matches(|character| is_word(character) || is_joiner(character));
+        let half = &before[rest.len()..];
+        let mut context: Vec<Option<usize>> =
+            tokens(rest).iter().map(|(_, token)| self.ids.get(&plain(token)).copied()).collect();
+
+        let mut text = String::new();
+        for index in 0..MAX_WORDS {
+            let half = if index == 0 { half } else { "" };
+            let Some(word) = self.next(&context, &plain(half), place, now) else { break };
+            let spelling = self.words[word].spelling();
+            if !half.is_empty() {
+                let typed = half.graphemes(true).count();
+                text += &spelling.graphemes(true).skip(typed).collect::<String>();
+            } else {
+                let glued = is_punctuation(spelling) || (index == 0 && before.ends_with(char::is_whitespace));
+                text += if glued { "" } else { " " };
+                text += spelling;
+            }
+            context.push(Some(word));
+        }
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Every word it knows, the strongest first.
+    pub fn vocabulary(&self) -> Vec<KnownWord> {
+        let mut evidence = BTreeMap::<usize, Evidence>::new();
+        for written in &self.written {
+            if let (Some(word), Some(how)) = (written.word, written.how) {
+                evidence.entry(word).or_default().add(how, 0.0, written.at);
+            }
+        }
+        let known = |(word, evidence): (usize, Evidence)| KnownWord {
+            text: self.words[word].spelling().into(),
+            evidence: evidence.total,
+            last_seen: evidence.last_seen,
+        };
+        let mut words: Vec<_> = evidence.into_iter().map(known).filter(|word| !is_punctuation(&word.text)).collect();
+        words.sort_by(|left, right| {
+            right.evidence.total_cmp(&left.evidence).then(right.last_seen.total_cmp(&left.last_seen))
+        });
+        words
+    }
+
+    fn id(&mut self, token: &str) -> usize {
+        let plain = plain(token);
+        *self.ids.entry(plain.clone()).or_insert_with(|| {
+            self.words.push(Word { plain, spellings: BTreeMap::new() });
+            self.words.len() - 1
+        })
+    }
+
+    /// The word that follows the longest context that was seen before. Without any context there has to be the start
+    /// of a word to go on.
+    fn next(&self, context: &[Option<usize>], half: &str, place: &Place, now: Time) -> Option<usize> {
+        let fits: Vec<bool> = self.words.iter().map(|word| word.plain.starts_with(half)).collect();
+        let likeness: Vec<f64> = self.places.iter().map(|other| place.likeness(other)).collect();
+        let mut longest = usize::from(half.is_empty());
+        let mut candidates = BTreeMap::<usize, Evidence>::new();
+        for (index, written) in self.written.iter().enumerate() {
+            let (Some(word), Some(how)) = (written.word, written.how) else { continue };
+            if !fits[word] {
+                continue;
+            }
+            let earlier = self.written[..index].iter().rev().map(|written| written.word);
+            let same = context.iter().rev().zip(earlier).take(CONTEXT);
+            let length = same.take_while(|(left, right)| left.is_some() && *left == right).count();
+            if length > longest {
+                longest = length;
+                candidates.clear();
+            }
+            if length == longest {
+                candidates.entry(word).or_default().add(how, likeness[written.place], written.at);
+            }
+        }
+
+        let mut scores: Vec<(f64, usize)> = candidates
+            .iter()
+            .filter(|(_, evidence)| evidence.total >= LEAST_EVIDENCE)
+            .map(|(word, evidence)| (evidence.score(now), *word))
+            .collect();
+        scores.sort_by(|left, right| right.0.total_cmp(&left.0));
+        match scores[..] {
+            [] => None,
+            [(first, _), (second, _), ..] if first - second < LEAST_LEAD => None,
+            [(_, word), ..] => Some(word),
+        }
+    }
+}
+
+impl Word {
+    /// The way it is written most.
+    fn spelling(&self) -> &str {
+        self.spellings.iter().max_by(|left, right| left.1.total_cmp(right.1)).map_or(&self.plain, |(text, _)| text)
+    }
+}
+
+impl Evidence {
+    fn add(&mut self, how: How, likeness: f64, at: Time) {
+        self.total += how.weight();
+        self.here += how.weight().max(0.0) * likeness;
+        self.bonus += match how {
+            How::Taken => 0.2,
+            How::TypedAlong => 0.15,
+            How::Typed | How::Undone => 0.0,
+        };
+        self.last_seen = self.last_seen.max(at);
+    }
+
+    fn score(&self, now: Time) -> f64 {
+        let freshness = (-(now - self.last_seen).max(0.0) / WEEK).exp();
+        self.total.ln_1p() + self.here.ln_1p() * 0.8 + self.bonus + freshness * 0.4
+    }
+}
+
+/// The words and punctuation in a text, each with the place where it ends.
+fn tokens(text: &str) -> Vec<(usize, &str)> {
+    let mut tokens = Vec::new();
+    let mut start = None;
+    for (index, character) in text.char_indices() {
+        if is_word(character) || (start.is_some() && is_joiner(character)) {
+            start.get_or_insert(index);
+            continue;
+        }
+        if let Some(start) = start.take() {
+            tokens.push((index, &text[start..index]));
+        }
+        let end = index + character.len_utf8();
+        if is_punctuation(&text[index..end]) {
+            tokens.push((end, &text[index..end]));
+        }
+    }
+    tokens.extend(start.map(|start| (text.len(), &text[start..])));
+    tokens
+}
+
+fn is_word(character: char) -> bool {
+    character.is_alphanumeric() || character == '_' || is_combining_mark(character)
+}
+
+/// Belongs to a word when it comes after a letter, as in "don't" and "e-mail".
+fn is_joiner(character: char) -> bool {
+    matches!(character, '\'' | '’' | '-')
+}
+
+fn is_punctuation(token: &str) -> bool {
+    matches!(token, "." | "," | "!" | "?" | ";" | ":")
+}
+
+/// Without capitals and accents, so that "één" and "Een" count as one word.
+fn plain(token: &str) -> String {
+    token.nfd().filter(|&character| !is_combining_mark(character)).flat_map(char::to_lowercase).collect()
+}
