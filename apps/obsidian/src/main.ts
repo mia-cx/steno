@@ -6,11 +6,10 @@ const DEFAULT_SETTINGS = { folder: 'Memos' };
 
 // Both live in this device's own storage, because Steno sends a Memo to the device it was spoken on.
 const SAVED_IDS = 'steno-saved-ids';
-const PLACE = 'steno-place';
+const PLACES = 'steno-places';
 
 const SAVED_IDS_LIMIT = 500;
-/** After this long, a Memo at the cursor is a new one and not the one that the button started. */
-const PLACE_LIFETIME_MS = 60 * 60 * 1000;
+const PLACES_LIMIT = 10;
 
 export default class StenoPlugin extends Plugin {
   settings = DEFAULT_SETTINGS;
@@ -32,10 +31,18 @@ export default class StenoPlugin extends Plugin {
   }
 
   private startMemo() {
+    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     const note = openNote(this.app);
-    const place = note && placeAt(note.file.path, note.editor.getValue(), cursorOffset(note));
-    this.app.saveLocalStorage(PLACE, place);
-    window.open('steno://memo?to=cursor');
+    if (note) {
+      const place = placeAt(note.file.path, note.editor.getValue(), cursorOffset(note));
+      this.app.saveLocalStorage(PLACES, [...this.places(), { id, ...place }].slice(-PLACES_LIMIT));
+    }
+    window.open(`steno://memo?id=${id}&to=cursor`);
+  }
+
+  /** Where the last few Memos were started in Obsidian, by the id that Steno sends back. */
+  private places(): (Place & { id: string })[] {
+    return this.app.loadLocalStorage(PLACES) ?? [];
   }
 
   private async receive(link: ObsidianProtocolData) {
@@ -48,7 +55,7 @@ export default class StenoPlugin extends Plugin {
     const savedIds: string[] = this.app.loadLocalStorage(SAVED_IDS) ?? [];
     if (!savedIds.includes(id)) {
       try {
-        const file = await this.save(to, text.replace(/\r\n?/g, '\n'));
+        const file = await this.save(id, to, text.replace(/\r\n?/g, '\n'));
         this.app.saveLocalStorage(SAVED_IDS, [...savedIds, id].slice(-SAVED_IDS_LIMIT));
         new Notice(`Memo added to ${file.basename}.`);
       } catch (error) {
@@ -63,19 +70,18 @@ export default class StenoPlugin extends Plugin {
     if (answer?.startsWith('steno://')) window.open(answer);
   }
 
-  private async save(to: string | undefined, text: string) {
+  private async save(id: string, to: string | undefined, text: string) {
     if (to === 'daily') return addToDailyNote(this.app, text);
-    const file = to === 'cursor' ? await this.addAtCursor(text) : null;
+    const file = to === 'cursor' ? await this.addAtCursor(id, text) : null;
     return file ?? createMemo(this.app, this.settings.folder, text);
   }
 
   /** Uses the place where the Memo was started, or else the cursor. Returns null when there is neither. */
-  private async addAtCursor(text: string) {
-    const place: Place | null = this.app.loadLocalStorage(PLACE);
-    if (place && Date.now() - place.time < PLACE_LIFETIME_MS) {
+  private async addAtCursor(id: string, text: string) {
+    const place = this.places().find((place) => place.id === id);
+    if (place) {
       const file = this.app.vault.getFileByPath(place.path);
       if (file) await insert(this.app, file, (content) => insertion(content, findPlace(content, place), text));
-      this.app.saveLocalStorage(PLACE, null);
       return file;
     }
 

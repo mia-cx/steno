@@ -32,7 +32,9 @@ obsidian://steno?id=<id>&to=<cursor|daily|new>&text=<text>&x-success=<steno://â€
 | `x-success` | Optional. Opened once the text is saved, and again when the link is repeated. It has to start with `steno://`. |
 | `vault` | Optional. The name of the vault, which Obsidian itself switches to. |
 
-The plugin opens `steno://memo?to=cursor` to start a Memo. It remembers the note and the place for one hour, and the next Memo with `to=cursor` goes there.
+The plugin opens `steno://memo?id=<id>&to=cursor` to start a Memo, and remembers the note and the place for the last ten. Steno sends the Memo back with the same `id` and `to=cursor`, and the text goes to that place. A Memo with any other `id` goes to the cursor.
+
+At the cursor, the plugin puts a space between the text and the words around it.
 
 ## Develop
 

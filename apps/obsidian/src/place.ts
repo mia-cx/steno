@@ -12,7 +12,6 @@ export function placeAt(path: string, content: string, offset: number) {
     offset,
     before: content.slice(Math.max(0, offset - CONTEXT_LENGTH), offset),
     after: content.slice(offset, offset + CONTEXT_LENGTH),
-    time: Date.now(),
   };
 }
 
@@ -36,12 +35,20 @@ function nearest(content: string, part: string, offset: number) {
   return offset - previous <= next - offset ? previous : next;
 }
 
-/** Text to insert at an offset. It stays out of the note's properties, where it would break them. */
+/** Nothing, white space, an opening bracket or an opening quote. A straight quote opens after one of the first three. */
+const NEEDS_NO_SPACE_AFTER = /(?:^|\s|\p{Ps}|\p{Pi}|(?:^|\s|\p{Ps})["'])$/u;
+
+/**
+ * Text to insert at an offset, with a space between it and the words around it.
+ * It stays out of the note's properties, where it would break them.
+ */
 export function insertion(content: string, offset: number, text: string) {
   const { contentStart } = getFrontMatterInfo(content);
-  if (!contentStart || offset > contentStart) return { at: offset, text };
-  const needsNewLine = content[contentStart - 1] !== '\n';
-  return { at: contentStart, text: needsNewLine ? `\n${text}` : text };
+  const at = Math.max(offset, contentStart);
+  const behindProperties = contentStart > 0 && at === contentStart && content[at - 1] !== '\n';
+  const spaceBefore = !NEEDS_NO_SPACE_AFTER.test(content.slice(Math.max(0, at - 2), at)) && !/^\s/.test(text);
+  const spaceAfter = /^[\p{L}\p{N}]/u.test(content.slice(at, at + 2)) && !/\s$/.test(text);
+  return { at, text: `${behindProperties ? '\n' : spaceBefore ? ' ' : ''}${text}${spaceAfter ? ' ' : ''}` };
 }
 
 /** Text to add at the end of a note, after a blank line. */

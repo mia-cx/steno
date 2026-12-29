@@ -20,7 +20,11 @@ async function setup() {
   return {
     app,
     notes: () => app.vault.notes,
-    record: () => commands.find(({ id }) => id === 'record-memo')?.callback(),
+    /** Starts a Memo and returns the id that Steno gets. */
+    record: () => {
+      commands.find(({ id }) => id === 'record-memo')?.callback();
+      return new URL(opened.mock.lastCall?.[0]).searchParams.get('id') ?? '';
+    },
     /** Opens links without waiting in between, then waits until all of them are handled. */
     send: async (...links: Record<string, string>[]) => {
       for (const link of links) {
@@ -35,9 +39,26 @@ async function setup() {
 test('a Memo lands at the cursor, and the cursor moves behind it', async () => {
   const { app, notes, send } = await setup();
   const { editor } = await app.open('Note.md', 'Hello | world');
-  await send({ id: '1', to: 'cursor', text: 'big' }, { id: '2', to: 'cursor', text: ' wide' });
+  await send({ id: '1', to: 'cursor', text: 'big' }, { id: '2', to: 'cursor', text: 'wide' });
   expect(notes()).toEqual({ 'Note.md': 'Hello big wide world' });
   expect(editor.getCursor()).toEqual({ line: 0, ch: 14 });
+});
+
+test.each([
+  ['Word|', 'Word memo'],
+  ['Done.|Next', 'Done. memo Next'],
+  ['One |2', 'One memo 2'],
+  ['Line\n|, end', 'Line\nmemo, end'],
+  ['(|)', '(memo)'],
+  ['\u201c|\u201d', '\u201cmemo\u201d'],
+  ['Say "|"', 'Say "memo"'],
+  ['"Said"|', '"Said" memo'],
+  ['👩‍💻|é', '👩‍💻 memo é'],
+])('a Memo gets the spaces it needs at the cursor in %j', async (before, after) => {
+  const { app, notes, send } = await setup();
+  await app.open('Note.md', before);
+  await send({ id: '1', to: 'cursor', text: 'memo' });
+  expect(notes()).toEqual({ 'Note.md': after });
 });
 
 test('a Memo at the cursor never lands in the properties', async () => {
@@ -107,50 +128,46 @@ test('an answer only opens Steno', async () => {
   expect(opened).not.toHaveBeenCalled();
 });
 
-test('recording opens Steno, and the Memo returns to the note where it started', async () => {
+test('each Memo returns to the note where it was started, and any other goes to the cursor', async () => {
   const { app, notes, record, send } = await setup();
-  await app.open('Start.md', 'Say: |.');
-  record();
-  expect(opened.mock.calls).toEqual([['steno://memo?to=cursor']]);
-  await app.open('Other.md', 'Other |');
-  await send({ id: '1', to: 'cursor', text: 'hi' }, { id: '2', to: 'cursor', text: 'next' });
-  expect(notes()).toEqual({ 'Start.md': 'Say: hi.', 'Other.md': 'Other next' });
+  await app.open('One.md', 'One: |.');
+  const one = record();
+  expect(opened.mock.calls).toEqual([[`steno://memo?id=${one}&to=cursor`]]);
+  await app.open('Two.md', 'Two: |.');
+  const two = record();
+  await app.open('Now.md', 'Now: |.');
+  await send(
+    { id: 'elsewhere', to: 'cursor', text: 'c' },
+    { id: two, to: 'cursor', text: 'b' },
+    { id: one, to: 'cursor', text: 'a' },
+  );
+  expect(notes()).toEqual({ 'One.md': 'One: a.', 'Two.md': 'Two: b.', 'Now.md': 'Now: c.' });
 });
 
 test.each([
-  ['text was added above', 'New line\nOne. Two.', 'New line\nOne. [memo]Two.'],
-  ['the text behind it changed', 'One. Three.', 'One. [memo]Three.'],
-  ['the text before it changed', 'Uno. Two.', 'Uno. [memo]Two.'],
-  ['everything changed', 'Else', 'Else[memo]'],
+  ['text was added above', 'New line\nOne. Two.', 'New line\nOne. [memo] Two.'],
+  ['the text behind it changed', 'One. Three.', 'One. [memo] Three.'],
+  ['the text before it changed', 'Uno. Two.', 'Uno. [memo] Two.'],
+  ['everything changed', 'Else', 'Else [memo]'],
 ])('a Memo finds its place in a closed note when %s', async (_, changed, expected) => {
   const { app, notes, record, send } = await setup();
   await app.open('Note.md', 'One. |Two.');
-  record();
+  const id = record();
   app.close();
   const file = app.vault.getFileByPath('Note.md');
   if (file) await app.vault.process(file, () => changed);
-  await send({ id: '1', to: 'cursor', text: '[memo]' });
+  await send({ id, to: 'cursor', text: '[memo]' });
   expect(notes()).toEqual({ 'Note.md': expected });
 });
 
 test('a Memo becomes a new note when the note where it started is gone', async () => {
   const { app, notes, record, send } = await setup();
   await app.open('Note.md', '|');
-  record();
+  const id = record();
   app.vault.delete('Note.md');
   await app.open('Other.md', 'Other|');
-  await send({ id: '1', to: 'cursor', text: 'Text' });
+  await send({ id, to: 'cursor', text: 'Text' });
   expect(notes()).toEqual({ 'Other.md': 'Other', 'Memos/2026-12-29 14.05.33.md': 'Text\n' });
-});
-
-test('a place from more than an hour ago is forgotten', async () => {
-  const { app, notes, record, send } = await setup();
-  await app.open('Old.md', 'Old|');
-  record();
-  await app.open('Now.md', 'Now|');
-  vi.setSystemTime(new Date(2026, 11, 29, 15, 6));
-  await send({ id: '1', to: 'cursor', text: ' text' });
-  expect(notes()).toEqual({ 'Old.md': 'Old', 'Now.md': 'Now text' });
 });
 
 test('line breaks, emoji and 20,000 characters arrive whole', async () => {
@@ -159,7 +176,7 @@ test('line breaks, emoji and 20,000 characters arrive whole', async () => {
   const text = '50% & a+b = é 👩‍💻\n\n'.repeat(1000);
   expect(text).toHaveLength(21_000);
   await send({ id: '1', to: 'cursor', text: text.replaceAll('\n', '\r\n') }, { id: '2', to: 'daily', text });
-  expect(notes()).toEqual({ 'Note.md': `👩‍💻${text}👩‍💻`, '2026-12-29.md': `${text}\n` });
+  expect(notes()).toEqual({ 'Note.md': `👩‍💻 ${text}👩‍💻`, '2026-12-29.md': `${text}\n` });
 });
 
 test('a link without a Memo changes nothing', async () => {
