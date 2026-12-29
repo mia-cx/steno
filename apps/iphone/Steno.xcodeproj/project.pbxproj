@@ -88,6 +88,7 @@
 				MARKETING_VERSION = 0.1;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 1;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = App.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Steno;
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Steno writes down what you and the people around you say.";

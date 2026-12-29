@@ -4,8 +4,8 @@ import Testing
 
 private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
 
-@MainActor private func record(_ desk: Desk, _ world: World, id: String = "a1", to place: Place? = nil) async throws {
-    try await desk.startMemo(id: id, to: place)
+@MainActor private func record(_ desk: Desk, _ world: World, id: String = "a1", to destination: Destination? = nil) async throws {
+    try await desk.startMemo(id: id, to: destination)
     world.microphone.hear(0, 4)
     await desk.stop()
 }
@@ -31,7 +31,7 @@ private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
 @Test @MainActor func aButtonStartsAMemoBeforeTheAppIsReady() async throws {
     let world = World(MadeUpSpeech(bread))
     let desk = try world.desk()
-    try await record(desk, world, to: .elsewhere)
+    try await record(desk, world, to: .otherApp)
     await desk.begin()
     await eventually("the Memo is finished") { desk.memos.first?.isFinished == true }
     #expect(desk.memos.map(\.raw) == ["buy bread"])
@@ -61,7 +61,7 @@ private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
 @Test @MainActor func iOSCutsARecordingOff() async throws {
     let world = World(MadeUpSpeech(bread))
     let desk = try await world.start()
-    try await desk.startMemo(to: .elsewhere)
+    try await desk.startMemo(to: .otherApp)
     world.microphone.hear(0, 4)
     world.microphone.sounds?.finish()
     await eventually("the Memo is finished") { desk.memos.first?.isFinished == true }
@@ -74,7 +74,7 @@ private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
 @Test @MainActor func theNextStartFinishesTheText() async throws {
     let world = World(MadeUpSpeech(bread))
     do {
-        let memo = try #require(try world.open().startMemo(id: "a1", place: .elsewhere))
+        let memo = try #require(try world.open().startMemo(id: "a1", destination: .otherApp))
         try memo.append(samples: sound(0, 4))
     }
     let desk = try await world.start()
@@ -86,7 +86,7 @@ private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
 @Test @MainActor func aModelThatFailsStartsAgain() async throws {
     let world = World(MadeUpSpeech(bread, failures: 2))
     let desk = try await world.start()
-    try await desk.startMemo(to: .elsewhere)
+    try await desk.startMemo(to: .otherApp)
     for second in 0..<4 { world.microphone.hear(Double(second), Double(second + 1)) }
     await desk.stop()
     await eventually("the Memo is finished") { desk.memos.first?.isFinished == true }
@@ -114,7 +114,7 @@ private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
         for _ in 0..<2 { await desk.open(.delivered(id: "a1")) }
     }
     await desk.send(try #require(desk.memos.first))
-    #expect(desk.memos.map(\.delivery) == [.done])
+    #expect(desk.memos.map(\.delivery) == [.delivered])
     let link = "obsidian://steno?id=a1&to=new&text=Buy%20bread.&x-success=steno%3A%2F%2Fdelivered%3Fid%3Da1"
     #expect(world.phone.opened.map(\.absoluteString) == [link, link, link])
 }
@@ -138,15 +138,15 @@ private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
 @Test @MainActor func aRepeatedLinkRecordsOnce() async throws {
     let world = World(MadeUpSpeech(bread))
     let desk = try await world.start()
-    let link = try #require(URL(string: "steno://memo?id=mb1-x2&to=cursor").flatMap(Link.init))
+    let link = try #require(URL(string: "steno://memo?id=mjr2k9zt-4fz1x8a2b7c&to=cursor").flatMap(Link.init))
     world.phone.obsidian = { url in
-        if url.absoluteString.contains("x-success") { await desk.open(.delivered(id: "mb1-x2")) }
+        if url.absoluteString.contains("x-success") { await desk.open(.delivered(id: "mjr2k9zt-4fz1x8a2b7c")) }
     }
     await desk.open(link)
     await desk.open(link)
     world.microphone.hear(0, 4)
     await desk.stop()
-    await eventually("it is delivered") { desk.memos.first?.delivery == .done }
+    await eventually("it is delivered") { desk.memos.first?.delivery == .delivered }
     await desk.open(link)
     #expect(!desk.isRecording)
     #expect(desk.memos.count == 1)
@@ -154,9 +154,11 @@ private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
     #expect(world.phone.opened.count == 2)
 }
 
-/// Proves that only links that Steno knows do something.
+/// Proves that a link only does something when it comes from the Obsidian plugin. Everything else just opens Steno.
 @Test(arguments: [
-    "steno://memo?id=", "steno://memo?to=cursor", "steno://memo?id=a%2Fb", "steno://delete?id=a1", "https://memo?id=a1",
+    "steno://", "steno://memo", "steno://memo?id=a1", "steno://memo?id=MJR2K9ZT-4fz1x8a2b7c", "steno://memo?id=mjr2k9zt-",
+    "steno://memo?id=mjr2k9zt-4fz1x8a2b7c4fz1x8a2b7c", "steno://memo?id=7B0E6B1C-93F0-4C53-8C2B-0A4A2E6D9F11",
+    "steno://delivered", "steno://memo?id=", "steno://memo?to=cursor", "steno://memo?id=a%2Fb", "steno://delete?id=a1", "https://memo?id=a1",
     "steno://memo?id=" + String(repeating: "a", count: 65),
 ])
 func otherLinksDoNothing(link: String) throws {
@@ -170,7 +172,7 @@ func otherLinksDoNothing(link: String) throws {
     let desk = try await world.start()
     let lists = WordLists(dictionary: [], corrections: [Pair(from: "bread", to: "Brad")], replacements: [])
     try desk.steno.setWordLists(lists: lists)
-    try await record(desk, world, to: .elsewhere)
+    try await record(desk, world, to: .otherApp)
     await eventually("the Memo is finished") { desk.memos.first?.isFinished == true }
     #expect(desk.memos.first?.cleaned == "buy Brad")
     #expect(world.cleaner.asked == 0)
@@ -181,7 +183,7 @@ func otherLinksDoNothing(link: String) throws {
     let world = World(MadeUpSpeech(bread))
     world.cleaner.isHeldBack = true
     let desk = try await world.start()
-    try await record(desk, world, to: .elsewhere)
+    try await record(desk, world, to: .otherApp)
     #expect(await desk.textOfLastMemo(cleaning: .milliseconds(200)) == "buy bread")
     #expect(desk.session?.isFinished == false)
     world.cleaner.isHeldBack = false
@@ -194,7 +196,7 @@ func otherLinksDoNothing(link: String) throws {
     let world = World(MadeUpSpeech(bread, isDownloaded: false))
     let desk = try await world.start()
     #expect(desk.models == .missing)
-    try await record(desk, world, to: .elsewhere)
+    try await record(desk, world, to: .otherApp)
     #expect(await desk.textOfLastMemo(hearing: .milliseconds(200)) == nil)
     await desk.downloadModels()
     await eventually("the Memo is finished") { desk.memos.first?.isFinished == true }
