@@ -9,8 +9,10 @@
 //!    [`Tab::wants`] still says yes. It builds the text for the model with [`prompt`]. That read may not be skipped:
 //!    it keeps letters typed into a password field away from the model.
 //! 3. While the answer streams in, each longer version goes through [`clean`] into [`Tab::answer`].
-//! 4. [`Tab::suggestion`] is what to show now. [`Tab::take_word`] and [`Tab::take_all`] give the text to insert.
+//! 4. [`Tab::suggestion`] is what to show now. [`Tab::take_word`] and [`Tab::take_all`] give the text to insert. If
+//!    that fails, the app calls [`Tab::write_failed`].
 //! 5. If the owner allows learning, the app stores everything [`Learned`], and gives its passages to [`Tab::words`].
+//!    Nothing is learned until a read has shown it in the field.
 //!
 //! This crate reads no files, no clock and no network. Times come in as [`Time`].
 

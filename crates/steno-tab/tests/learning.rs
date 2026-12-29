@@ -109,6 +109,7 @@ fn similar_examples_are_about_the_same_thing() {
         (passage(How::Taken, "dinner recipe", " with garlic", "chat", 0.0), vec![0.0, 1.0, 0.0]),
         (passage(How::Taken, "the permission", " stopped working", "chat", 0.0), vec![1.0, 0.0, 0.0]),
         (passage(How::Taken, "from another model", "", "chat", 0.0), vec![1.0, 0.0]),
+        (passage(How::Undone, "the permission", " was refused", "chat", 0.0), vec![1.0, 0.0, 0.0]),
     ];
     let vectors = passages.iter().map(|(passage, vector)| (passage, vector.as_slice()));
     assert_eq!(similar(vectors, &[0.95, 0.05, 0.0], &place("chat"), 0.0), [&passages[1].0]);

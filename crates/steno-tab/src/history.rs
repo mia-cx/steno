@@ -121,6 +121,8 @@ pub(crate) struct Change {
     pub at: Time,
     /// Whether it may go into the history.
     pub record: bool,
+    /// What it says about a suggestion. This only counts once a read has shown the change.
+    pub learned: Vec<Learned>,
 }
 
 /// Collects changes into episodes.
@@ -185,10 +187,17 @@ pub(crate) fn passage(how: How, before: &str, text: &str, place: &Place, now: Ti
     Passage { how, before: tail(before, BEFORE_KEPT).into(), text: text.into(), place: place.clone(), at: now }
 }
 
+impl Passage {
+    /// Whether it shows how the owner writes. What was refused doesn't, and what was typed along is there as typed.
+    fn is_example(&self) -> bool {
+        matches!(self.how, How::Typed | How::Taken)
+    }
+}
+
 /// The best examples of what the owner writes often, lately and in this place. The same text counts as one example.
 pub fn recent<'a>(passages: impl IntoIterator<Item = &'a Passage>, place: &Place, now: Time) -> Vec<&'a Passage> {
     let mut groups = BTreeMap::<_, (&Passage, u32)>::new();
-    for passage in passages.into_iter().filter(|passage| matches!(passage.how, How::Typed | How::Taken)) {
+    for passage in passages.into_iter().filter(|passage| passage.is_example()) {
         let (latest, count) =
             groups.entry((passage.before.to_lowercase(), passage.text.to_lowercase())).or_insert((passage, 0));
         *count += 1;
@@ -214,7 +223,8 @@ pub fn similar<'a>(
 ) -> Vec<&'a Passage> {
     /// Anything below this is about something else.
     const LEAST: f64 = 0.25;
-    best(passages.into_iter().filter_map(|(passage, vector)| {
+    let examples = passages.into_iter().filter(|(passage, _)| passage.is_example());
+    best(examples.filter_map(|(passage, vector)| {
         let alike = cosine(vector, meaning).filter(|&alike| alike >= LEAST)?;
         Some((passage, alike + place.likeness(&passage.place) * 0.1 + freshness(passage, now, 30.0) * 0.1))
     }))

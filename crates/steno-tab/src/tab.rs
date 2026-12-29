@@ -71,6 +71,7 @@ pub struct Question {
 #[derive(Debug, Default, PartialEq)]
 pub struct Step {
     pub ask: Option<Question>,
+    /// To store and learn from. A read has shown all of it in the field.
     pub learned: Vec<Learned>,
 }
 
@@ -80,9 +81,6 @@ pub struct Taken {
     /// Insert this in the field, and don't give it to [`Tab::key`].
     pub text: String,
     pub ask: Option<Question>,
-    /// Only counts once the text is surely in the field. Give the read that shows it to [`Tab::read`] too. If the
-    /// text didn't get there, drop this and call [`Tab::write_failed`].
-    pub learned: Learned,
 }
 
 /// Follows the field that has the cursor.
@@ -166,7 +164,7 @@ impl Tab {
             self.forget();
             return step;
         }
-        let change = Change {
+        let mut change = Change {
             by: By::Typed,
             from: old,
             to: focus.field.clone(),
@@ -174,8 +172,10 @@ impl Tab {
             inserted: inserted.into(),
             at: now,
             record: self.failed_reads == 0,
+            learned: Vec::new(),
         };
         self.react(&change, now, &mut step);
+        change.learned = std::mem::take(&mut step.learned);
         self.unseen.push(change);
         step
     }
@@ -214,9 +214,7 @@ impl Tab {
         let newest = (old.field == focus.field).then_some(unseen.len());
         if let Some(last) = newest.or_else(|| unseen.iter().rposition(shown)) {
             let missing = unseen.split_off(last);
-            // Keys that ended where they began may have gone somewhere else.
-            unseen.truncate(unseen.iter().position(shown).unwrap_or(last));
-            self.record(unseen, &old.place, &mut step);
+            self.record(unseen, &focus.field, &old.place, &mut step);
             if missing.last().is_some_and(|change| !lost && now - change.at <= SLOWEST_APP) {
                 let unsure = missing.iter().any(|change| change.by == By::Typed);
                 self.unseen = missing;
@@ -230,9 +228,10 @@ impl Tab {
             }
             typed &= missing.is_empty();
             self.taken.take_if(|_| missing.iter().any(|change| change.by == By::Suggestion));
-        } else if typed {
-            self.record(unseen, &old.place, &mut step);
+        } else if typed && focus.field.before.starts_with(&old.field.before) {
+            self.record(unseen, &focus.field, &old.place, &mut step);
         } else {
+            typed &= unseen.is_empty();
             self.taken.take_if(|_| unseen.iter().any(|change| change.by == By::Suggestion));
         }
 
@@ -255,19 +254,42 @@ impl Tab {
         if !(typed && one_letter) {
             step.learned.extend(self.history.read(text));
         }
-        let change = Change { by: By::Typed, from, to: focus.field.clone(), deleted, inserted, at: now, record: typed };
+        let field = focus.field.clone();
+        let change = Change {
+            by: By::Typed,
+            from,
+            to: field.clone(),
+            deleted,
+            inserted,
+            at: now,
+            record: typed,
+            learned: vec![],
+        };
         self.focus = Some(focus);
         if let Some(current) = self.current.as_mut().filter(|_| !typed) {
             current.learned = true;
         }
         self.react(&change, now, &mut step);
-        self.record(vec![change], &old.place, &mut step);
+        self.record(vec![change], &field, &old.place, &mut step);
         step
     }
 
-    /// Puts changes in the history, now that a read has shown them.
-    fn record(&mut self, changes: Vec<Change>, place: &Place, step: &mut Step) {
-        for change in changes.into_iter().filter(|change| change.record) {
+    /// Puts changes in the history and learns from them, now that a read has shown where they led.
+    fn record(&mut self, mut changes: Vec<Change>, shown: &Field, place: &Place, step: &mut Step) {
+        // No read has shown what was gone again, and it may have been in another field.
+        let mut index = 0;
+        while index < changes.len() {
+            match changes[index..].iter().rposition(|later| later.to == changes[index].from) {
+                Some(back) => drop(changes.drain(index..=index + back)),
+                None => index += 1,
+            }
+        }
+        for mut change in changes.into_iter().filter(|change| change.record) {
+            if change.inserted.is_empty() || shown.before.starts_with(&change.to.before) {
+                step.learned.append(&mut change.learned);
+            } else if change.by == By::Suggestion {
+                self.taken = None;
+            }
             step.learned.extend(self.history.finish_if_idle(change.at));
             self.history.record(change, place);
         }
@@ -326,6 +348,7 @@ impl Tab {
         let (focus, current) = (self.focus.as_mut()?, self.current.as_mut()?);
         current.learned = true;
         let old = focus.field.clone();
+        let passage = passage(How::Taken, &old.before, &text, &focus.place, now);
         self.unseen.push(Change {
             by: By::Suggestion,
             deleted: focus.field.insert(&text),
@@ -334,16 +357,16 @@ impl Tab {
             to: focus.field.clone(),
             at: now,
             record: self.failed_reads == 0,
+            learned: vec![Learned::Suggestion(passage.clone())],
         });
-        let passage = passage(How::Taken, &old.before, &text, &focus.place, now);
-        let learned = Learned::Suggestion(passage.clone());
         self.taken = Some((old, passage));
         let mut step = Step::default();
         self.follow(true, now, &mut step);
-        Some(Taken { text, ask: step.ask, learned })
+        Some(Taken { text, ask: step.ask })
     }
 
-    /// Notes that taken text didn't get into the field, or that nobody can tell. Read the field again after this.
+    /// Notes that taken text didn't get into the field, or that nobody can tell. Nothing is learned from it. Read the
+    /// field again after this.
     pub fn write_failed(&mut self) {
         if let Some(failed) = self.unseen.iter().position(|change| change.by == By::Suggestion)
             && let (Some(focus), Some(change)) = (&mut self.focus, self.unseen.drain(failed..).next())
@@ -380,6 +403,9 @@ impl Tab {
         }
         if let Some(current) = self.current.as_ref().filter(|current| current.id == id && !current.text.is_empty()) {
             self.follow(current.learned, now, &mut step);
+        }
+        if let Some(change) = self.unseen.last_mut() {
+            change.learned.append(&mut step.learned);
         }
         step
     }

@@ -270,7 +270,8 @@ fn a_taken_suggestion_is_an_edit_of_its_own() {
     tab.read(focus("pull req"), 0.0);
     let question = tab.key(text("u"), 0.1).ask.unwrap();
     tab.answer(question.id, "est", true, 0.2);
-    let step = Step { ask: None, learned: vec![tab.take_all(0.3).unwrap().learned] };
+    tab.take_all(0.3);
+    let step = tab.read(focus("pull request"), 0.35);
     assert_eq!(suggestions(&step), [(How::Taken, "pull requ", "est")]);
     tab.key(text("s"), 0.4);
     tab.read(focus("pull requests"), 0.5);
@@ -331,15 +332,65 @@ fn sending_or_clearing_a_message_ends_the_episode_with_its_text() {
 #[test]
 fn a_suggestion_typed_to_its_end_counts_once() {
     let (mut tab, _) = tab_with("can you open a pull req", "uest for this", true);
-    assert_eq!(suggestions(&tab.key(text("uest for "), 1.0)), []);
-    let step = tab.key(text("this"), 1.1);
+    tab.key(text("uest for "), 1.0);
+    assert_eq!(tab.key(text("this"), 1.1).learned, []);
+    assert_eq!(suggestions(&tab.read(focus("can you open a pull request for "), 1.2)), []);
+    let step = tab.read(focus("can you open a pull request for this"), 1.3);
     assert_eq!(suggestions(&step), [(How::TypedAlong, "can you open a pull req", "uest for this")]);
-    assert_eq!(suggestions(&tab.key(text("."), 1.2)), []);
+    tab.key(text("."), 1.4);
+    assert_eq!(suggestions(&tab.read(focus("can you open a pull request for this."), 1.5)), []);
 
     // Taking a part of it already says enough.
     let (mut tab, _) = tab_with("thank", " you very much", true);
     tab.take_word(1.0);
-    assert_eq!(suggestions(&tab.key(text(" very much"), 1.1)), []);
+    tab.key(text(" very much"), 1.1);
+    let step = tab.read(focus("thank you very much"), 1.2);
+    assert_eq!(suggestions(&step), [(How::Taken, "thank", " you")]);
+}
+
+#[test]
+fn nothing_is_learned_that_no_read_has_shown() {
+    // The app refused the keys, the cursor went elsewhere, or reads failed.
+    let along = || {
+        let (mut tab, _) = tab_with("hello", " there", true);
+        tab.key(text(" there"), 1.0);
+        tab
+    };
+    assert_eq!(along().read(focus("hello"), 3.0).learned, []);
+    assert_eq!(along().read(focus_in("other", Kind::Text, "", ""), 1.1).learned, []);
+    assert_eq!(along().leave().learned, []);
+    let mut tab = along();
+    tab.read_failed(1.1);
+    assert_eq!(tab.read(focus("hello there"), 1.2).learned, []);
+
+    // An answer that ends after the keys, which no read has shown yet.
+    let (mut tab, question) = tab_with("hello", " the", false);
+    tab.key(text(" there"), 1.0);
+    assert_eq!(tab.answer(question.id, " there", true, 1.1).learned, []);
+    assert_eq!(suggestions(&tab.read(focus("hello there"), 1.2)), [(How::TypedAlong, "hello", " there")]);
+
+    // Typed or taken, and gone again before the next read.
+    let (mut tab, _) = tab_with("hello", " there", true);
+    tab.take_all(1.0);
+    for _ in 0..6 {
+        tab.key(Key::Backspace, 1.1);
+    }
+    tab.key(text("x"), 1.2);
+    tab.key(Key::Backspace, 1.2);
+    tab.key(text("!"), 1.2);
+    assert_eq!(tab.read(focus("hello!"), 1.3).learned, []);
+    let edits = episode(tab.leave()).edits;
+    assert_eq!(edits.iter().map(|edit| edit.inserted.as_str()).collect::<Vec<_>>(), ["!"]);
+
+    // A taken suggestion that never got into the field, also when somebody typed on.
+    for (reads_only, before) in [(false, "hello"), (true, "hello"), (true, "hello x"), (false, "hello x")] {
+        let (mut tab, _) = tab_with("hello", " there", true);
+        tab.reads_only = reads_only;
+        tab.take_all(1.0);
+        let mut learned = tab.read(focus(before), 3.0).learned;
+        learned.extend(tab.leave().learned);
+        assert_eq!(learned, [], "{reads_only} {before:?}");
+    }
 }
 
 #[test]
@@ -347,10 +398,11 @@ fn deleting_a_suggestion_right_away_refuses_it() {
     let undo = |delay: f64| {
         let (mut tab, _) = tab_with("pull req", "uest", true);
         tab.take_word(1.0);
-        for _ in 0..3 {
-            assert_eq!(suggestions(&tab.key(Key::Backspace, 1.0 + delay)), []);
+        tab.read(focus("pull request"), 1.1);
+        for _ in 0..4 {
+            assert_eq!(tab.key(Key::Backspace, 1.0 + delay).learned, []);
         }
-        let step = tab.key(Key::Backspace, 1.0 + delay);
+        let step = tab.read(focus("pull req"), 1.1 + delay);
         suggestions(&step).iter().map(|(how, before, text)| (*how, before.to_string(), text.to_string())).collect()
     };
     let refused: Vec<(How, String, String)> = undo(4.0);
@@ -374,10 +426,12 @@ fn deleting_a_suggestion_right_away_refuses_it() {
     // Typing on means that it stays.
     let (mut tab, _) = tab_with("pull req", "uest", true);
     tab.take_word(1.0);
+    tab.read(focus("pull request"), 1.05);
     tab.key(text("s"), 1.1);
     for _ in 0..5 {
-        assert_eq!(suggestions(&tab.key(Key::Backspace, 1.2)), []);
+        tab.key(Key::Backspace, 1.2);
     }
+    assert_eq!(suggestions(&tab.read(focus("pull req"), 1.3)), []);
 }
 
 #[test]
