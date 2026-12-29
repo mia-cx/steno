@@ -163,6 +163,16 @@ async fn a_server_that_does_not_start_is_reported() {
     assert!(matches!(soon(model.open(&tools)).await, Err(Error::NoStart)));
 }
 
+/// Proves that a model which can't hold the text is refused, and that its server doesn't stay.
+#[tokio::test]
+async fn an_own_server_with_too_little_context_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let tools = fake_llama(folder.path());
+    let model = Llama { running: Vec::new(), start: true, context: 8192, ..wanted(folder.path(), "") };
+    assert!(matches!(soon(model.open(&tools)).await, Err(Error::TooLong)));
+    gone(&folder.path().join("pid")).await;
+}
+
 #[tokio::test]
 async fn an_own_server_stops_when_steno_crashes() {
     let folder = tempfile::tempdir().unwrap();

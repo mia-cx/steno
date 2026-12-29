@@ -39,6 +39,7 @@ impl Server {
                     Role::Assistant => json!({ "role": "assistant", "content": message.text }),
                 });
                 let messages: Vec<_> = system.into_iter().chain(messages).collect();
+                // Not `max_tokens`, which OpenAI's newer models refuse. Old releases of Ollama only know that one.
                 let mut body = json!({ "messages": messages, "max_completion_tokens": request.max_tokens });
                 if let Some(schema) = schema {
                     let format = json!({ "name": "answer", "strict": true, "schema": schema });

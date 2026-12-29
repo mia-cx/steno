@@ -53,7 +53,7 @@ pub struct Llama {
     pub model: PathBuf,
     /// The Adapter that [`Prompt::Continue`](crate::Prompt::Continue) uses.
     pub adapter: Option<PathBuf>,
-    /// How much text has to fit, in tokens.
+    /// How much text has to fit, in tokens. More than the model was made for is [`Error::TooLong`].
     pub context: u32,
     /// Servers to look at before Steno starts its own, normally [`RUNNING`]. Empty to always start one.
     pub running: Vec<String>,
@@ -106,9 +106,7 @@ impl Llama {
             return None;
         };
         let server = Connection { client, address, key: None, model: &name };
-        // Asked again, because a shared service only knows this once the model is loaded.
-        let context = server.get("props").await?["default_generation_settings"]["n_ctx"].as_u64()?;
-        if context < self.context.into() {
+        if !server.fits(self.context).await? {
             return None;
         }
         server.open(self.adapter.as_deref(), None).await
@@ -175,6 +173,10 @@ impl Llama {
             let health = client.get(format!("{address}/health")).timeout(HELLO).send().await;
             if health.is_ok_and(|health| health.status().is_success()) {
                 let server = Connection { client, address: &address, key: Some(&key), model: "" };
+                // The server quietly takes less than it was asked for when the model can't have that much.
+                if !server.fits(self.context).await.ok_or(Error::NoStart)? {
+                    return Err(Error::TooLong);
+                }
                 return server.open(self.adapter.as_deref(), Some(child)).await.ok_or(Error::NoStart);
             }
             sleep(LOOK_EVERY).await;
@@ -211,6 +213,11 @@ impl Connection<'_> {
             call = call.bearer_auth(key);
         }
         call.timeout(ANSWER).send().await.ok()?.error_for_status().ok()?.json().await.ok()
+    }
+
+    /// Whether one request can hold `context` tokens. A shared service only knows this once the model is loaded.
+    async fn fits(&self, context: u32) -> Option<bool> {
+        Some(self.get("props").await?["default_generation_settings"]["n_ctx"].as_u64()? >= context.into())
     }
 
     /// `None` when the server lacks the Adapter.
