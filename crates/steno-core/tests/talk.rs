@@ -24,6 +24,7 @@ struct World {
     finished: Vec<(f32, &'static str)>,
     /// Sound recorded so far, in samples.
     heard: u64,
+    recording: u32,
     place: Option<Result<Around, Why>>,
     writes: Option<Result<(), Why>>,
     /// `None` leaves the question open.
@@ -40,6 +41,7 @@ impl World {
             live: Vec::new(),
             finished: Vec::new(),
             heard: 0,
+            recording: 0,
             place: Some(Ok(Around::default())),
             writes: Some(Ok(())),
             cleaner: Some(|piece| Some(piece.replace("uh ", ""))),
@@ -64,7 +66,11 @@ impl World {
 
     fn answer(&mut self, action: Action) -> Option<Event<'static>> {
         match action {
-            Action::StopRecording { recording } => Some(Event::Stopped(recording)),
+            Action::Record { recording, .. } => {
+                self.recording = recording;
+                None
+            }
+            Action::StopRecording => Some(Event::Stopped(self.recording)),
             Action::Transcribe { id, piece, from, until } => {
                 let is_inside = |at: f32| (from..until).contains(&((at * SECOND as f32) as u64));
                 let words = self.finished.iter().filter(|(at, _)| is_inside(*at)).map(|(_, words)| *words);
@@ -219,7 +225,7 @@ fn escape_throws_everything_away_at_any_moment() {
         world.send(Event::Escaped);
         assert!(world.did(&Action::Delete { id: 1 }) && !world.talk.is_busy());
         assert_eq!((world.bar(), world.saved().len(), world.written().len()), (None, 0, 0));
-        assert!(!finishes || world.did(&Action::StopCleaning));
+        assert!(!finishes || world.did(&Action::StopCleaning { ask: 1 }));
         // An answer that was on its way comes too late.
         world.send(Event::Cleaned { ask: 1, answer: Some("secret".into()) });
         assert!(world.written().is_empty());
@@ -261,7 +267,7 @@ fn a_model_that_is_slow_or_gone_never_holds_the_text_back() {
     slow.dictate(2.);
     assert!(slow.written().is_empty());
     slow.wait(2_600);
-    assert!(slow.did(&Action::StopCleaning));
+    assert!(slow.did(&Action::StopCleaning { ask: 1 }));
     assert_eq!(slow.written(), ["uh as heard at Voorbeeldstraat 12"]);
 
     let mut gone = World::says("uh as heard");
@@ -435,6 +441,8 @@ fn a_piece_without_a_pause_is_cut_at_its_quietest_moment() {
     let rest = cutter.finish().unwrap();
     assert_eq!((rest.start, rest.end), (cut.end, 70 * SECOND as u64));
     assert_eq!(cutter.finish(), None);
+    cutter.hear(&[0.1; 1_000]);
+    assert_eq!(cutter.finish(), None, "a model refuses such a scrap");
 }
 
 #[test]

@@ -182,9 +182,7 @@ pub enum Action {
         recording: u32,
     },
     /// [`Event::Stopped`] comes after its last sound.
-    StopRecording {
-        recording: u32,
-    },
+    StopRecording,
     /// Hear live words, from this moment on.
     Listen {
         id: Id,
@@ -205,7 +203,9 @@ pub enum Action {
         ask: u64,
         piece: String,
     },
-    StopCleaning,
+    StopCleaning {
+        ask: u64,
+    },
     /// Remember where the cursor is.
     FindPlace {
         id: Id,
@@ -476,13 +476,13 @@ impl Talk {
         let Some(dictation) = self.current.take() else { return };
         self.last_used = now;
         if !dictation.is_recorded {
-            todo.push(Action::StopRecording { recording: dictation.recording });
+            todo.push(Action::StopRecording);
         }
         if dictation.live_state != Live::Ended {
             todo.push(Action::StopLive);
         }
-        if dictation.ask.is_some() {
-            todo.push(Action::StopCleaning);
+        if let Some(ask) = dictation.ask {
+            todo.push(Action::StopCleaning { ask });
         }
         todo.extend([Action::Escape(false), Action::Delete { id: dictation.id }]);
         self.hide(todo);
@@ -527,8 +527,8 @@ impl Talk {
         dictation.add_to_draft(todo);
         if dictation.clean_until.take_if(|until| *until <= now).is_some() {
             dictation.draft.stop_cleaning();
-            if dictation.ask.take().is_some() {
-                todo.push(Action::StopCleaning);
+            if let Some(ask) = dictation.ask.take() {
+                todo.push(Action::StopCleaning { ask });
             }
         }
         if dictation.ask.is_none()
@@ -709,7 +709,7 @@ impl Dictation {
     fn let_go(&mut self, todo: &mut Vec<Action>) {
         self.key = Key::Up;
         self.is_shown = true;
-        todo.push(Action::StopRecording { recording: self.recording });
+        todo.push(Action::StopRecording);
     }
 
     fn go_on(&mut self, recording: u32, now: Duration, todo: &mut Vec<Action>) {

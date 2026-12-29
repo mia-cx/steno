@@ -11,6 +11,8 @@ const LONGEST: u64 = 60 * SECOND;
 const SOONEST: u64 = 40 * SECOND;
 /// How loud it is gets remembered for each of these.
 const STEP: u64 = SECOND / 10;
+/// Shorter sound at the end holds no word, and a model refuses it.
+const SHORTEST: u64 = STEP;
 /// A gap between two words is at least this many steps.
 const GAP: usize = 2;
 
@@ -67,8 +69,8 @@ impl Cutter {
         Some(piece)
     }
 
-    /// Ends the last piece here.
+    /// Ends the last piece here, if it is long enough for a word.
     pub fn finish(&mut self) -> Option<Range<u64>> {
-        self.cut(self.until)
+        self.cut(self.until).filter(|piece| piece.end - piece.start >= SHORTEST)
     }
 }
