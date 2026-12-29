@@ -28,6 +28,7 @@ mod folder;
 mod keep;
 mod key;
 mod markdown;
+mod memos;
 mod recording;
 mod search;
 
@@ -52,11 +53,13 @@ pub use key::KeyStore;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use key::PasswordStore;
 use key::{Id, Key};
+pub use memos::{Delivery, Destination, Memo, StartedMemo};
 pub use recording::{Audio, Listener, Piece, Recorder};
 pub use search::Hit;
 
 /// Each one runs once, in order. Never change one that has shipped: add the next.
-const MIGRATIONS: [&str; 2] = [include_str!("schema_1.sql"), include_str!("schema_2.sql")];
+const MIGRATIONS: [&str; 3] =
+    [include_str!("schema_1.sql"), include_str!("schema_2.sql"), include_str!("schema_3.sql")];
 
 /// No message holds what somebody typed or said.
 #[derive(Debug, thiserror::Error)]

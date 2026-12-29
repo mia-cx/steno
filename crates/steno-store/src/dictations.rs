@@ -5,20 +5,23 @@ use std::time::SystemTime;
 use rusqlite::{Row, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Result, Store, found, from_millis, to_millis};
+use crate::{Memo, Result, Store, found, from_millis, to_millis};
 
+/// Never used for another dictation, also after an export or when this one is deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DictationId(pub(crate) i64);
+pub struct DictationId(pub i64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dictation {
     pub id: DictationId,
-    /// The app that the text was for.
+    /// The app that the text was for. Empty for a Memo, which has a destination.
     pub app: String,
     pub at: SystemTime,
     /// As the speech model heard it. Empty until it is saved, so after a crash the sound can still become text.
     pub raw: String,
     pub cleaned: String,
+    /// Only for a Memo.
+    pub memo: Option<Memo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,12 +73,13 @@ impl Store {
     }
 }
 
-fn dictation(row: &Row) -> rusqlite::Result<Dictation> {
+pub(crate) fn dictation(row: &Row) -> rusqlite::Result<Dictation> {
     Ok(Dictation {
         id: DictationId(row.get("id")?),
         app: row.get("app")?,
         at: from_millis(row.get("at")?),
         raw: row.get("raw")?,
         cleaned: row.get("cleaned")?,
+        memo: Memo::of(row)?,
     })
 }
