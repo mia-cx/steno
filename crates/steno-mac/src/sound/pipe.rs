@@ -51,13 +51,18 @@ pub fn pipe(rate: f64) -> (Inlet, Outlet) {
 }
 
 impl Outlet {
-    pub fn empty(&mut self, mut on_packet: impl FnMut(&Packet)) {
+    /// Gives every packet, until the callback says no. Says whether nothing is left.
+    pub fn empty(&mut self, mut on_packet: impl FnMut(&Packet) -> bool) -> bool {
         while let Ok(header) = self.headers.pop() {
             self.packet.resize(header.samples, 0.);
             // The samples go in before their header.
             self.samples.pop_entire_slice(&mut self.packet).expect("a header comes after its samples");
-            on_packet(&Packet { time: header.time, rate: self.rate, channels: header.channels, samples: &self.packet });
+            let (time, channels) = (header.time, header.channels);
+            if !on_packet(&Packet { time, rate: self.rate, channels, samples: &self.packet }) {
+                return self.headers.is_empty();
+            }
         }
+        true
     }
 }
 
@@ -163,9 +168,12 @@ pub mod tests {
             deliver(&mut inlet, now() + time * 1_000_000_000, 1, &mut packet);
         }
         let mut sizes = Vec::new();
-        outlet.empty(|packet| sizes.push(packet.samples.len()));
+        outlet.empty(|packet| {
+            sizes.push(packet.samples.len());
+            true
+        });
         assert_eq!(sizes, [100_000, 100_000]);
         deliver(&mut inlet, now(), 2, &mut packet[..8]);
-        outlet.empty(|packet| assert_eq!((packet.samples.len(), packet.channels), (8, 2)));
+        outlet.empty(|packet| (packet.samples.len(), packet.channels) == (8, 2) || panic!("another packet"));
     }
 }

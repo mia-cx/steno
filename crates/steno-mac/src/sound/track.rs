@@ -15,6 +15,15 @@ pub struct Packet<'a> {
     pub samples: &'a [f32],
 }
 
+/// Which sample since `began` belongs to a moment.
+pub fn place(began: u64, time: u64) -> u64 {
+    exact_place(began, time) as u64
+}
+
+fn exact_place(began: u64, time: u64) -> f64 {
+    time.saturating_sub(began) as f64 * RATE / 1e9
+}
+
 /// Places every packet by the time it was heard. Devices run on clocks of their own, so a small difference is taken
 /// away by playing a tiny bit faster or slower. A real gap shows as a jump in [`Chunk::at`].
 pub struct Track<F = Sinc> {
@@ -29,19 +38,14 @@ impl<F: Filter> Track<F> {
         Self { began, next: 0, stretch: None }
     }
 
-    /// How many samples there would be if none were missing until this moment.
-    fn place(&self, time: u64) -> f64 {
-        time.saturating_sub(self.began) as f64 * RATE / 1e9
-    }
-
     pub fn has_reached(&self, time: u64) -> bool {
-        self.next as f64 >= self.place(time)
+        self.next >= place(self.began, time)
     }
 
     pub fn push(&mut self, packet: &Packet, on_audio: &mut impl FnMut(Chunk)) {
         /// Shorter differences are the clocks, and longer ones are missing audio. In samples: 5 milliseconds.
         const GAP: f64 = 80.;
-        let place = self.place(packet.time);
+        let place = exact_place(self.began, packet.time);
         let next = self.next as f64;
         let late = self.stretch.as_ref().map(|stretch| place - (next + stretch.waiting()));
         let is_same = self.stretch.as_ref().is_some_and(|stretch| stretch.rate == packet.rate);

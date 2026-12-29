@@ -2,10 +2,21 @@
 use super::Chunk;
 use std::collections::VecDeque;
 
-/// Some call apps use Apple's voice processing, and then the built-in microphone gets 26 to 53 decibels quieter for
-/// every other app. This finds it by the sound alone: speech that stands out from the noise, but far too soft.
+/// Makes a microphone loud enough for speech models. Keep one for a whole recording, and give it every chunk in order:
 ///
-/// It is for a copy that a model hears. A recording keeps the sound as it was.
+/// ```
+/// use steno_mac::microphone::{Chunk, Loudness};
+///
+/// let mut loudness = Loudness::default();
+/// let chunk = Chunk { at: 0, samples: vec![0.1; 160] };
+/// let for_the_model = loudness.raise(&chunk);
+/// // `chunk` is what gets recorded. A microphone that is loud enough comes out as it went in.
+/// assert_eq!(for_the_model, chunk);
+/// ```
+///
+/// Some call apps use Apple's voice processing, and then the built-in microphone gets 26 to 53 decibels quieter for
+/// every other app. This finds it by the sound alone: speech that stands out from the noise, but far too soft. That
+/// takes some tenths of a second of speech. A [`call`](crate::call) does this by itself.
 #[derive(Default)]
 pub struct Loudness {
     /// How loud the last pieces of 0.1 seconds were.
@@ -35,6 +46,7 @@ impl Loudness {
         self.volume.is_some()
     }
 
+    /// A copy for the model, at the same place.
     pub fn raise(&mut self, chunk: &Chunk) -> Chunk {
         for sample in &chunk.samples {
             self.piece.0 += sample * sample;

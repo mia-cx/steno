@@ -40,8 +40,8 @@ impl Chunk {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Audio(Chunk),
-    /// The name of the microphone or the app that is heard from now on. `None` when it isn't there. Steno then keeps
-    /// looking.
+    /// The name of the microphone or the app that is heard from now on. `None` when nothing comes: it isn't there, or it
+    /// is open and delivers nothing. Steno then keeps trying. A device that delivers silence is heard.
     Device(Option<String>),
 }
 
@@ -68,31 +68,46 @@ pub trait Source: Send + 'static {
     fn should_sound(&self) -> bool;
 }
 
-/// A Source that is being heard. It ends when dropped, once everything until that moment has come out. That takes up to
-/// 0.2 seconds.
+/// Sources that are being heard together, on one line of time and with one end. When this is dropped, that end is now.
+/// What was said until then comes out a moment later, and the callbacks go away after the last of it. Nothing waits for
+/// that, except [`stop`](Self::stop).
 pub struct Hearing {
+    began: u64,
     /// The moment to stop at, on [`now`]'s clock. 0 while it goes on.
     stop_at: Arc<AtomicU64>,
-    thread: Option<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 
 impl Hearing {
     /// Time counts from `began`, on [`now`]'s clock.
-    pub fn start(began: u64, source: impl Source, on_event: impl FnMut(Event) + Send + 'static) -> Self {
-        let stop_at = Arc::new(AtomicU64::new(0));
-        let stop = stop_at.clone();
-        let thread = std::thread::spawn(move || hear(began, &stop, source, on_event));
-        Self { stop_at, thread: Some(thread) }
+    pub fn new(began: u64) -> Self {
+        Self { began, stop_at: Arc::default(), threads: Vec::new() }
+    }
+
+    pub fn add(&mut self, source: impl Source, on_event: impl FnMut(Event) + Send + 'static) {
+        let (began, stop_at) = (self.began, self.stop_at.clone());
+        self.threads.push(std::thread::spawn(move || hear(began, &stop_at, source, on_event)));
+    }
+
+    /// Ends it now, and waits until everything has come out. That takes up to 0.2 seconds, or as long as the callbacks
+    /// need for what they still get.
+    pub fn stop(mut self) {
+        self.end();
+        for thread in std::mem::take(&mut self.threads) {
+            // It only panics when a callback does, and that is not a reason to panic here as well.
+            let _ = thread.join();
+        }
+    }
+
+    fn end(&self) {
+        // Only the first time counts.
+        let _ = self.stop_at.compare_exchange(0, now(), Ordering::Relaxed, Ordering::Relaxed);
     }
 }
 
 impl Drop for Hearing {
     fn drop(&mut self) {
-        self.stop_at.store(now(), Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            // It only panics when the callback does, and that is not a reason to panic here as well.
-            let _ = thread.join();
-        }
+        self.end();
     }
 }
 
@@ -103,6 +118,9 @@ const TICK: Duration = Duration::from_millis(20);
 const LOOK: Duration = Duration::from_millis(200);
 /// A working device delivers in a silent room too, so after this long without any, it is opened again.
 const STALLED: Duration = Duration::from_secs(3);
+/// After this long without any, nobody can say that the device is heard. Some Bluetooth microphones need a second to
+/// start.
+const LATE: Duration = Duration::from_secs(2);
 /// A device can also break in a way that gives nothing but zeros. Real silence looks the same, so each time it doesn't
 /// help, it waits twice as long before the next try, up to this.
 const LONGEST: Duration = Duration::from_secs(60);
@@ -112,55 +130,90 @@ const LAST: u64 = 200_000_000;
 fn hear(began: u64, stop_at: &AtomicU64, mut source: impl Source, mut on_event: impl FnMut(Event)) {
     let mut track: Track = Track::new(began);
     let mut open: Option<Outlet> = None;
-    let mut name = None;
     let mut looked: Option<Instant> = None;
-    let (mut delivered, mut sounded, mut patience) = (Instant::now(), Instant::now(), STALLED);
+    // The last packet, the last time that a device was opened, and the last sound.
+    let (mut arrived, mut opened, mut sounded) = (Instant::now(), Instant::now(), Instant::now());
+    let mut patience = STALLED;
+    let stop = || Some(stop_at.load(Ordering::Relaxed)).filter(|stop| *stop != 0);
+
+    // Nothing passes the end, also when a device delivers more in one go.
+    let mut last_name = None;
+    let mut tell = |event| match event {
+        Event::Audio(mut chunk) => {
+            let left = stop().map_or(u64::MAX, |stop| track::place(began, stop).saturating_sub(chunk.at));
+            chunk.samples.truncate(left as usize);
+            if !chunk.samples.is_empty() {
+                on_event(Event::Audio(chunk));
+            }
+        }
+        Event::Device(name) => {
+            if last_name.as_ref() != Some(&name) {
+                last_name = Some(name.clone());
+                on_event(Event::Device(name));
+            }
+        }
+    };
+
     loop {
-        if looked.is_none_or(|looked| looked.elapsed() >= LOOK) {
+        if stop().is_none() && looked.is_none_or(|looked| looked.elapsed() >= LOOK) {
             looked = Some(Instant::now());
             let look = source.look();
-            if !source.should_sound() {
-                (delivered, sounded) = (Instant::now(), Instant::now());
+            let should_sound = source.should_sound();
+            if !should_sound {
+                (arrived, sounded) = (Instant::now(), Instant::now());
             }
             let is_mute = sounded.elapsed() > patience;
             if is_mute {
                 patience = (patience * 2).min(LONGEST);
             }
-            let is_broken = open.is_none() || delivered.elapsed() > STALLED || is_mute;
-            if look != Look::Same || is_broken {
+            let is_stalled = arrived.max(opened).elapsed() > STALLED;
+            if look != Look::Same || open.is_none() || is_stalled || is_mute {
                 source.close();
                 if let Some(mut outlet) = open.take() {
-                    outlet.empty(|packet| track.push(packet, &mut |chunk| on_event(Event::Audio(chunk))));
+                    outlet.empty(|packet| {
+                        track.push(packet, &mut |chunk| tell(Event::Audio(chunk)));
+                        stop().is_none()
+                    });
                 }
                 if look != Look::Gone {
                     // It tries again at the next look.
                     open = source.open().ok();
                 }
-                (delivered, sounded) = (Instant::now(), Instant::now());
-                let now = open.is_some().then(|| source.name());
-                if name.as_ref() != Some(&now) {
-                    on_event(Event::Device(now.clone()));
-                    name = Some(now);
-                }
+                (opened, sounded) = (Instant::now(), Instant::now());
+            }
+            if open.is_none() || arrived.elapsed() > LATE {
+                tell(Event::Device(None));
+            } else if !should_sound {
+                // An app that plays nothing is heard just as well.
+                tell(Event::Device(Some(source.name())));
             }
         }
+        let is_done = |track: &Track| stop().is_some_and(|stop| track.has_reached(stop));
+        let mut is_empty = true;
         if let Some(outlet) = &mut open {
-            outlet.empty(|packet| {
-                delivered = Instant::now();
+            let (started, name) = (Instant::now(), source.name());
+            is_empty = outlet.empty(|packet| {
+                arrived = Instant::now();
+                tell(Event::Device(Some(name.clone())));
                 if packet.samples.iter().any(|sample| *sample != 0.) {
-                    (sounded, patience) = (delivered, STALLED);
+                    (sounded, patience) = (arrived, STALLED);
                 }
-                track.push(packet, &mut |chunk| on_event(Event::Audio(chunk)));
+                track.push(packet, &mut |chunk| tell(Event::Audio(chunk)));
+                // A slow callback may not keep this from looking at the device and at the end.
+                !is_done(&track) && started.elapsed() < LOOK
             });
         }
-        let stop = stop_at.load(Ordering::Relaxed);
-        if stop != 0 && (track.has_reached(stop) || open.is_none() || now() > stop + LAST) {
+        if let Some(stop) = stop()
+            && (is_done(&track) || open.is_none() || (is_empty && now() > stop + LAST))
+        {
             break;
         }
-        std::thread::sleep(TICK);
+        if is_empty {
+            std::thread::sleep(TICK);
+        }
     }
     source.close();
-    track.finish(&mut |chunk| on_event(Event::Audio(chunk)));
+    track.finish(&mut |chunk| tell(Event::Audio(chunk)));
 }
 
 #[cfg(test)]
@@ -210,11 +263,12 @@ pub mod tests {
                 while goes_on.load(Ordering::Relaxed) {
                     let when = |frame: u64| start + (frame as f64 * 1e9 / rate) as u64;
                     let of_frame = |n| sound(setup, when(played + n)).map(|sample| vec![sample; channels as usize]);
+                    // Like a real device, it can only deliver what has already sounded.
+                    std::thread::sleep(Duration::from_nanos(when(played + frames).saturating_sub(now())));
                     if let Some(samples) = (0..frames).map(of_frame).collect::<Option<Vec<_>>>() {
                         deliver(&mut inlet, when(played), channels, &mut samples.concat());
                     }
                     played += frames;
-                    std::thread::sleep(Duration::from_nanos(when(played).saturating_sub(now())));
                 }
             });
             self.open = Some((setup, is_on, thread));
@@ -249,7 +303,9 @@ pub mod tests {
     fn hear(fake: Fake) -> (Hearing, Arc<Mutex<Vec<Event>>>) {
         let events = Arc::new(Mutex::new(Vec::new()));
         let seen = events.clone();
-        (Hearing::start(now(), fake, move |event| seen.lock().unwrap().push(event)), events)
+        let mut hearing = Hearing::new(now());
+        hearing.add(fake, move |event| seen.lock().unwrap().push(event));
+        (hearing, events)
     }
 
     pub fn chunks(events: &[Event]) -> Vec<&Chunk> {
@@ -275,7 +331,7 @@ pub mod tests {
         wait(600);
         change(Some((3, 48_000., 3)));
         wait(500);
-        drop(hearing);
+        hearing.stop();
 
         let events = events.lock().unwrap();
         let name = |event: &Event| if let Event::Device(name) = event { Some(name.clone()) } else { None };
@@ -296,7 +352,7 @@ pub mod tests {
         let (hearing, events) = hear(Fake::new((5, 48_000., 1), number));
         wait(300);
         let stopped = now();
-        drop(hearing);
+        hearing.stop();
         let events = events.lock().unwrap();
         let first = chunks(&events)[0];
         // The device started within a few milliseconds, and its very first sample is there.
@@ -318,5 +374,66 @@ pub mod tests {
         wait(3_600);
         let opened = |(opened, _): &(Arc<AtomicU64>, _)| opened.load(Ordering::Relaxed);
         assert_eq!([opened(&nothing), opened(&zeros), opened(&quiet_app), opened(&working)], [2, 2, 1, 1]);
+    }
+
+    #[test]
+    fn a_device_that_stops_delivering_is_reported_until_it_really_delivers() {
+        let delivers = Arc::new(AtomicBool::new(false));
+        let is_on = delivers.clone();
+        let sound = move |_, _| is_on.load(Ordering::Relaxed).then_some(0.5);
+        let (hearing, events) = hear(Fake::new((1, 48_000., 1), sound));
+        let names = || {
+            let name = |event: &Event| if let Event::Device(name) = event { Some(name.clone()) } else { None };
+            events.lock().unwrap().iter().filter_map(name).collect::<Vec<_>>()
+        };
+        // It opens, and is opened again after three seconds, and still nothing comes.
+        wait(3_500);
+        assert_eq!(names(), [None]);
+        delivers.store(true, Ordering::Relaxed);
+        wait(300);
+        let device = Some("device 1".to_string());
+        assert_eq!(names(), [None, device.clone()]);
+        delivers.store(false, Ordering::Relaxed);
+        wait(2_500);
+        assert_eq!(names(), [None, device, None]);
+        drop(hearing);
+    }
+
+    #[test]
+    fn a_silent_device_is_not_a_broken_one() {
+        let (_hearing, events) = hear(Fake::new((1, 48_000., 1), |_, _| Some(0.)));
+        wait(3_500);
+        let events = events.lock().unwrap();
+        assert_eq!(events.iter().filter(|event| matches!(event, Event::Device(_))).count(), 1);
+    }
+
+    #[test]
+    fn a_slow_reader_neither_blocks_the_stop_nor_records_past_it() {
+        let began = now();
+        let (end, slow_end) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (still_there, ended) = std::sync::mpsc::channel::<()>();
+        let seen = slow_end.clone();
+        let mut hearing = Hearing::new(began);
+        hearing.add(Fake::new((1, 48_000., 1), number), move |event| {
+            let _ = &still_there;
+            if let Event::Audio(chunk) = event {
+                seen.store(chunk.end(), Ordering::Relaxed);
+                wait(25);
+            }
+        });
+        wait(500);
+        end.store(now(), Ordering::Relaxed);
+        let (dropped, is_dropped) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(hearing);
+            let _ = dropped.send(());
+        });
+        assert!(is_dropped.recv_timeout(Duration::from_millis(100)).is_ok(), "dropping it waits for the reader");
+        // Half a second of sound takes this reader more than one.
+        assert_eq!(ended.recv_timeout(Duration::from_secs(4)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        let place = (end.load(Ordering::Relaxed) - began) as f64 * 16_000. / 1e9;
+        let off = slow_end.load(Ordering::Relaxed) as f64 - place;
+        // The stop came a moment after `end` was noted.
+        assert!((-1. ..80.).contains(&off), "{off} samples past the stop");
     }
 }

@@ -18,8 +18,9 @@ mod tap;
 pub fn hear_process(pid: i32, on_event: impl FnMut(Heard) + Send + 'static) -> Result<impl Sized, Error> {
     permissions::check_app_sound()?;
     let find = move || apps::processes().into_iter().filter(|process| process.pid == pid).collect();
-    let source = tap::AppSound::from(Box::new(|| "a test".into()), Box::new(find));
-    Ok(Hearing::start(now(), source, on_event))
+    let mut hearing = Hearing::new(now());
+    hearing.add(tap::AppSound::from(Box::new(|| "a test".into()), Box::new(find)), on_event);
+    Ok(hearing)
 }
 pub use apps::{App, Sound, apps};
 pub(crate) use tap::make_macos_ask;
@@ -39,11 +40,10 @@ pub enum Event {
     IsTooQuiet(bool),
 }
 
-/// A Call that is being recorded. The Mac doesn't go to sleep by itself meanwhile. It ends when dropped, once
-/// everything until that moment has come out.
+/// A Call that is being recorded. The Mac doesn't go to sleep by itself meanwhile. When this is dropped, both sides end
+/// at that moment. Nothing waits for the last of it: the callback goes away after that.
 pub struct Recording {
-    hearings: Vec<Hearing>,
-    voice: Arc<Mutex<Voice>>,
+    hearing: Option<Hearing>,
     awake: Awake,
 }
 
@@ -91,37 +91,50 @@ impl Recording {
             }
         };
         let (of_microphone, of_app) = (lock(&voice), lock(&voice));
-        let mut hearings =
-            vec![Hearing::start(began, microphone, move |event| of_microphone(event, Voice::microphone))];
-        hearings.extend(app.map(|app| Hearing::start(began, app, move |event| of_app(event, Voice::app))));
+        let mut hearing = Hearing::new(began);
+        hearing.add(microphone, move |event| of_microphone(event, Voice::microphone));
+        if let Some(app) = app {
+            hearing.add(app, move |event| of_app(event, Voice::app));
+        }
         let reason = NSString::from_str("recording a call");
         let awake =
             NSProcessInfo::processInfo().beginActivityWithOptions_reason(NSActivityOptions::UserInitiated, &reason);
-        Self { hearings, voice, awake: Awake(awake) }
+        Self { hearing: Some(hearing), awake: Awake(awake) }
     }
 
-    /// Stops, once everything until now has come out. Takes up to 0.5 seconds.
-    pub fn stop(self) {}
+    /// Ends both sides now, and waits until everything has come out. That takes up to 0.2 seconds, or as long as the
+    /// callback needs for what it still gets, so don't call this on the main thread. Drop it there instead.
+    pub fn stop(mut self) {
+        if let Some(hearing) = self.hearing.take() {
+            hearing.stop();
+        }
+    }
 }
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        // The app last, because the microphone may still wait for it.
-        while !self.hearings.is_empty() {
-            self.hearings.remove(0);
-        }
-        self.voice.lock().unwrap_or_else(PoisonError::into_inner).finish();
         // SAFETY: it comes from `beginActivityWithOptions_reason`, and this is the only place that gives it back.
         unsafe { NSProcessInfo::processInfo().endActivity(&self.awake.0) };
     }
 }
 
-/// Makes the copy for the models while both Sources pass through.
+/// Makes the copy for the models while both Sources pass through. Each has a share in it, so it goes away after the last
+/// of both.
 struct Voice {
     loudness: Loudness,
     /// `None` without an app, because then nothing plays.
     echo: Option<Echo>,
     on_event: Box<dyn FnMut(Event) + Send>,
+}
+
+impl Drop for Voice {
+    fn drop(&mut self) {
+        // After a panic in the callback, it isn't called again.
+        if !std::thread::panicking() {
+            let voice = self.echo.as_mut().and_then(Echo::finish);
+            self.speak(voice);
+        }
+    }
 }
 
 impl Voice {
@@ -149,11 +162,6 @@ impl Voice {
             _ => None,
         };
         (self.on_event)(Event::App(heard));
-        self.speak(voice);
-    }
-
-    fn finish(&mut self) {
-        let voice = self.echo.as_mut().and_then(Echo::finish);
         self.speak(voice);
     }
 
@@ -264,5 +272,24 @@ mod tests {
         let (heard, voice): (Vec<_>, Vec<_>) =
             (events.iter().filter_map(heard).collect(), events.iter().filter_map(voice).collect());
         assert!(!heard.is_empty() && heard == voice);
+    }
+
+    #[test]
+    fn both_sides_end_at_the_same_moment() {
+        let began = now();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let of_app = plays(vec![0.3; 32_000], began, (2, 44_100., 2));
+        let microphone = plays(vec![0.2; 32_000], began, (1, 48_000., 1));
+        let recording = Recording::hear(began, microphone, Some(of_app), move |event| seen.lock().unwrap().push(event));
+        wait(600);
+        recording.stop();
+        let events = events.lock().unwrap();
+        let end = |of: fn(&Event) -> Option<&Chunk>| events.iter().filter_map(of).map(Chunk::end).max();
+        let microphone =
+            end(|event| if let Event::Microphone(Heard::Audio(chunk)) = event { Some(chunk) } else { None });
+        let app = end(|event| if let Event::App(Heard::Audio(chunk)) = event { Some(chunk) } else { None });
+        let voice = end(|event| if let Event::Voice(chunk) = event { Some(chunk) } else { None });
+        assert!(microphone.is_some() && microphone == app && voice == microphone, "{microphone:?} {app:?} {voice:?}");
     }
 }

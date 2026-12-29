@@ -9,7 +9,7 @@ use crate::{
 };
 use objc2_core_audio::*;
 
-pub use crate::sound::{Chunk, Event};
+pub use crate::sound::{Chunk, Event, loudness::Loudness};
 
 /// A microphone that the owner can choose. The ID stays the same when it is unplugged and comes back.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,7 +104,7 @@ impl Source for Microphone {
 }
 
 /// The microphone while it is open. macOS shows its orange dot for exactly this long.
-pub struct Recording(#[expect(dead_code, reason = "it ends when dropped")] Hearing);
+pub struct Recording(Hearing);
 
 impl Recording {
     /// Starts to hear the device with this ID, or the Mac's default input. When the chosen one is gone, the default
@@ -116,11 +116,18 @@ impl Recording {
         if permissions::microphone() != permissions::Microphone::Allowed {
             return Err(Error::NoMicrophonePermission);
         }
-        Ok(Self(Hearing::start(began, Microphone::new(device), on_event)))
+        let mut hearing = Hearing::new(began);
+        hearing.add(Microphone::new(device), on_event);
+        Ok(Self(hearing))
     }
 
-    /// Stops, once everything that was said until now has come out. Takes up to 0.2 seconds.
-    pub fn stop(self) {}
+    /// Ends it now, and waits until everything that was said has come out. That takes up to 0.2 seconds, or as long as
+    /// the callback needs for what it still gets, so don't call this on the main thread. Dropping the recording ends it
+    /// at the same moment without waiting: the callback goes away after the last of it, and with it a channel that it
+    /// sends to.
+    pub fn stop(self) {
+        self.0.stop();
+    }
 }
 
 #[cfg(test)]
