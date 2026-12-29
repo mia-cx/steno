@@ -359,11 +359,15 @@ struct Asked {
 impl Call {
     pub fn start(plan: Plan, now: Duration) -> (Self, Vec<Action>) {
         let mut todo = Vec::new();
-        let recorded = plan.sources.iter().filter_map(|source| Some(source.sound.last()?.end)).max();
+        let has_sound = plan.sources.iter().any(|source| !source.sound.is_empty());
+        // When Steno stopped. Nothing was missed of somebody who was muted, so their sound doesn't tell.
+        let tells = |source: &&Recorded| !(source.is_owner && plan.muted_by.is_some());
+        let ends = plan.sources.iter().filter(tells).filter_map(|source| Some(source.sound.last()?.end));
+        let stopped = ends.max();
         let sources: Vec<_> = plan.sources.into_iter().map(|has| Source::new(has, plan.from, now)).collect();
         if !plan.is_stopped {
             todo.extend(sources.iter().map(|source| Action::Record { source: source.id }));
-            let gap = recorded.map(|end| end..plan.from).filter(|gap| gap.end >= gap.start + HOLE);
+            let gap = stopped.map(|end| end..plan.from).filter(|gap| gap.end >= gap.start + HOLE);
             todo.extend(gap.map(|gap| Action::Missing { source: None, gap }));
         }
         let mut call = Self {
@@ -385,7 +389,7 @@ impl Call {
             failed: Vec::new(),
             context: String::new(),
             speakers: Vec::new(),
-            has_news: recorded.is_some(),
+            has_news: has_sound,
             noting: None,
             failures: 0,
             is_notes_unfinished: false,

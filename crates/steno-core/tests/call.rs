@@ -336,6 +336,23 @@ fn after_a_crash_it_records_first_and_then_catches_up() {
     assert_eq!(call.hear(mic_sound(38..39), at(4))[0], gap);
 }
 
+/// Muted sound isn't on the disk, so its end there says nothing about when Steno stopped.
+#[test]
+fn a_mute_before_a_crash_is_no_gap() {
+    let gap = |has_app: bool, muted_by| {
+        let mic = Recorded { sound: vec![sound(0..10)], ..steady(MIC) };
+        let app = Recorded { sound: vec![sound(0..60)], ..steady(APP) };
+        let sources = [mic].into_iter().chain(has_app.then_some(app)).collect();
+        let (_, started) = Call::start(Plan { sources, muted_by, from: sound(65..66).start, ..plan() }, at(0));
+        let is_gap = |action| if let Action::Missing { gap, .. } = action { Some(gap) } else { None };
+        started.into_iter().find_map(is_gap)
+    };
+    let mute = Some(MutedBy::Steno);
+    assert_eq!(gap(false, mute), None);
+    assert_eq!(gap(true, mute), Some(sound(60..65)), "the others were heard until the crash");
+    assert_eq!(gap(false, None), Some(sound(10..65)));
+}
+
 #[test]
 fn trouble_is_one_state_until_it_is_over() {
     let (mut call, _) = Call::start(plan(), at(0));
