@@ -1200,11 +1200,11 @@
     "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/parakeet-ultra.json"
    },
    "mixed": {
-    "value": 5.4,
-    "text": "5.4%",
-    "label": "measured",
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
     "source": "https://arxiv.org/abs/2609.35645",
-    "note": "German with English, computer-made speech, for its parent Parakeet v3"
+    "note": "Its parent Parakeet v3 scored 5.4% on computer-made German with English"
    },
    "running": {
     "value": 0.97,
@@ -1373,11 +1373,11 @@
     "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/nemotron-labs-unified-asr-0.6b.json"
    },
    "mixed": {
-    "value": 5.4,
-    "text": "5.4%",
-    "label": "measured",
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
     "source": "https://arxiv.org/abs/2609.35645",
-    "note": "German with English, computer-made speech, for its parent Parakeet v3"
+    "note": "Its parent Parakeet v3 scored 5.4% on computer-made German with English"
    },
    "running": {
     "value": 0.97,
