@@ -63,8 +63,8 @@ pub struct Echo {
 
 /// WebRTC's settings are for people who listen, and press hard on everything while two people talk. A speech model needs
 /// the person whole. So with only the app speaking everything stays as strict, and it notices the person sooner, and
-/// then takes away no more than it is sure of. In a made-up room that gives the same 30 dB less echo, and the person
-/// at 88% instead of 67%.
+/// then takes away no more than it is sure of. In a made-up room that takes away as much echo, and leaves the
+/// person at about 90% instead of 67%.
 fn settings() -> EchoCanceller3Config {
     /// More echo than there ever is.
     const NEVER: f32 = 1e6;
@@ -168,6 +168,12 @@ pub mod tests {
             .collect()
     }
 
+    /// What a microphone hears in a quiet room, at -59 dB. In perfect silence the canceller mistakes the first echo.
+    fn noise(count: usize) -> impl Iterator<Item = f32> {
+        let next = |state: &u32| Some(state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
+        std::iter::successors(Some(7), next).map(|state| (state as f32 / u32::MAX as f32 - 0.5) * 0.004).take(count)
+    }
+
     pub fn energy(samples: &[f32]) -> f32 {
         samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32
     }
@@ -225,7 +231,8 @@ pub mod tests {
         person[..7 * SECOND].fill(0.);
         let check = |delay: usize| {
             let echo = room(&app, delay * 16);
-            let microphone: Vec<f32> = echo.iter().zip(&person).map(|(echo, person)| echo + person).collect();
+            let sounds = echo.iter().zip(&person).zip(noise(app.len()));
+            let microphone: Vec<f32> = sounds.map(|((echo, person), noise)| echo + person + noise).collect();
             let out = clean(&app, &microphone);
             let (alone, both) = (4 * SECOND..7 * SECOND, 8 * SECOND..12 * SECOND);
             let softer = decibels(energy(&echo[alone.clone()]) / energy(&out[alone]));
@@ -236,7 +243,7 @@ pub mod tests {
             assert!(softer > 20. && stays > 0.8 && clear > 8., "{softer} {stays} {clear}");
         };
         std::thread::scope(|scope| {
-            [30, 100, 180].map(|delay| scope.spawn(move || check(delay))).map(|run| run.join().unwrap())
+            [30, 100, 180, 280].map(|delay| scope.spawn(move || check(delay))).map(|run| run.join().unwrap())
         });
     }
 
