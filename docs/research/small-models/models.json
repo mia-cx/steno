@@ -1,0 +1,1667 @@
+{
+ "checked": "2026-12-29",
+ "units": "GB is 1,000,000,000 bytes",
+ "budget_gb": 3.0,
+ "models": [
+  {
+   "id": "Qwen/Qwen3-1.7B-Base",
+   "name": "Qwen3 1.7B Base",
+   "jobs": [
+    "tab",
+    "cleanup"
+   ],
+   "url": "https://huggingface.co/Qwen/Qwen3-1.7B-Base/tree/ea980cb0a6c2ae4b936e82123acc929f1cec04c1",
+   "revision": "ea980cb0a6c2ae4b936e82123acc929f1cec04c1",
+   "kind": "base",
+   "created": "2025-04-28",
+   "params": {
+    "value": 1.72,
+    "text": "1.72B",
+    "label": "measured",
+    "source": "https://huggingface.co/Qwen/Qwen3-1.7B-Base/tree/ea980cb0a6c2ae4b936e82123acc929f1cec04c1"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "Dutch is on Qwen's list of 119 languages. Its chat version scores 2.75 on EuroEval Dutch; the base is not ranked.",
+   "dutch_rank": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not ranked on EuroEval Dutch"
+   },
+   "multilingual": {
+    "value": 50.3,
+    "text": "50.3",
+    "label": "measured",
+    "source": "https://arxiv.org/html/2611.16956v1#A4.T18"
+   },
+   "q4": {
+    "value": 1.11,
+    "text": "1.11 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/Qwen3-1.7B-Base-GGUF/tree/7b0494b4ddf6e7aa1ca2da0b2f398be382dd0ea8"
+   },
+   "q8": {
+    "value": 1.83,
+    "text": "1.83 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/Qwen3-1.7B-Base-GGUF/tree/7b0494b4ddf6e7aa1ca2da0b2f398be382dd0ea8"
+   },
+   "running": {
+    "value": 1.54,
+    "text": "1.54 GB",
+    "label": "calculated",
+    "source": "https://huggingface.co/Qwen/Qwen3-1.7B-Base/blob/ea980cb0a6c2ae4b936e82123acc929f1cec04c1/config.json",
+    "note": "Q4 file 1.11 + cache 0.23 + scratch 0.20"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "training": {
+    "value": 3.06,
+    "text": "3.06 GB",
+    "label": "measured",
+    "source": "https://dev.to/vladimir_beskorovainyi/fine-tune-an-llm-on-a-mac-4-minutes-of-lora-against-a-good-prompt-49-to-47-375d",
+    "note": "Chat version, 4-bit, rank 8, 16 layers, batch 4, short examples, M4 24 GB"
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/qwen3"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/qwen.py"
+   },
+   "fits_8gb": {
+    "tab": "yes",
+    "cleanup": "yes"
+   },
+   "verdict": "Small enough to run and to train on 8 GB. Plain design, so deleting text costs no extra work.",
+   "pick": {
+    "tab": "Default",
+    "cleanup": "Default"
+   }
+  },
+  {
+   "id": "Qwen/Qwen3.5-2B-Base",
+   "name": "Qwen3.5 2B Base",
+   "jobs": [
+    "tab"
+   ],
+   "url": "https://huggingface.co/Qwen/Qwen3.5-2B-Base/tree/b1485b2fa6dfa1287294f269f5fb618e03d52d7c",
+   "revision": "b1485b2fa6dfa1287294f269f5fb618e03d52d7c",
+   "kind": "base",
+   "created": "2026-02-28",
+   "params": {
+    "value": 2.27,
+    "text": "2.27B",
+    "label": "measured",
+    "source": "https://huggingface.co/Qwen/Qwen3.5-2B-Base/tree/b1485b2fa6dfa1287294f269f5fb618e03d52d7c"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "Best ranked base model of 2.3B or smaller on EuroEval Dutch.",
+   "dutch_rank": {
+    "value": 2.89,
+    "text": "2.89",
+    "label": "measured",
+    "source": "https://euroeval.com/leaderboards/dutch"
+   },
+   "multilingual": {
+    "value": 50.0,
+    "text": "50.0",
+    "label": "measured",
+    "source": "https://arxiv.org/html/2611.16956v1#A4.T18"
+   },
+   "q4": {
+    "value": 1.27,
+    "text": "1.27 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/Qwen3.5-2B-Base-GGUF/tree/85875686059c8887714b9cfbe4f091efc5484a2d"
+   },
+   "q8": {
+    "value": 2.01,
+    "text": "2.01 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/Qwen3.5-2B-Base-GGUF/tree/85875686059c8887714b9cfbe4f091efc5484a2d"
+   },
+   "running": {
+    "value": 1.52,
+    "text": "1.52 GB",
+    "label": "calculated",
+    "source": "https://huggingface.co/Qwen/Qwen3.5-2B-Base/blob/b1485b2fa6dfa1287294f269f5fb618e03d52d7c/config.json",
+    "note": "Q4 file 1.27 + cache 0.05 + scratch 0.20"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "training": {
+    "value": 5.9,
+    "text": "5.9 GB",
+    "label": "measured",
+    "source": "https://github.com/sciences44/mlx-lora-finetune",
+    "note": "Chat version, 4-bit, 64 GB M1. Script defaults: batch 2, 16 layers, 512 tokens"
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/qwen3_5"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/qwen.py",
+    "note": "The base GGUF must come from llama.cpp of 12 November 2026 or later. Older files name the tensors differently and refuse the adapter."
+   },
+   "fits_8gb": {
+    "tab": "runs, cannot train"
+   },
+   "verdict": "Stronger Dutch evidence, but training needs too much memory until mlx-lm merges its fix.",
+   "pick": {
+    "tab": "Runner-up"
+   }
+  },
+  {
+   "id": "google/gemma-4-E2B",
+   "name": "Gemma 4 E2B",
+   "jobs": [
+    "tab"
+   ],
+   "url": "https://huggingface.co/google/gemma-4-E2B/tree/433813a669639fd7eaa83155828e9000ed357d53",
+   "revision": "433813a669639fd7eaa83155828e9000ed357d53",
+   "kind": "base",
+   "created": "2026-03-02",
+   "params": {
+    "value": 5.12,
+    "text": "5.12B",
+    "label": "measured",
+    "source": "https://huggingface.co/google/gemma-4-E2B/tree/433813a669639fd7eaa83155828e9000ed357d53"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "In the Lara paper it has the best Dutch average of the 35 other models with up to 2B active parameters. On EuroEval Dutch it ranks low.",
+   "dutch_rank": {
+    "value": 3.63,
+    "text": "3.63",
+    "label": "measured",
+    "source": "https://euroeval.com/leaderboards/dutch"
+   },
+   "multilingual": {
+    "value": 53.3,
+    "text": "53.3",
+    "label": "measured",
+    "source": "https://arxiv.org/html/2611.16956v1#A4.T18"
+   },
+   "q4": {
+    "value": 3.43,
+    "text": "3.43 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/gemma-4-E2B-GGUF/tree/8ac9604b5142320322af3b5dc0ab411ddff89343"
+   },
+   "q8": {
+    "value": 4.97,
+    "text": "4.97 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/gemma-4-E2B-GGUF/tree/8ac9604b5142320322af3b5dc0ab411ddff89343"
+   },
+   "running": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "The per-layer table can stay on disk. A Radeon laptop held 1.46 GB on the GPU; no Mac figure found."
+   },
+   "speed": {
+    "value": 88.9,
+    "text": "88.9 tok/s",
+    "label": "measured",
+    "source": "https://llmcheck.net/benchmarks",
+    "note": "Q4, M2 Max 32 GB, llama.cpp"
+   },
+   "training": {
+    "value": 6.7,
+    "text": "6.7 GB",
+    "label": "measured",
+    "source": "https://github.com/VincentGourbin/gemma-4-swift-mlx#training-profiles",
+    "note": "Chat version, 4-bit, batch 1, examples up to 3,320 tokens, M3 Max. Peak inside MLX was 14.5 GB"
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/gemma4_text"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/gemma.py"
+   },
+   "fits_8gb": {
+    "tab": "no"
+   },
+   "verdict": "Today's StenoTab model. Keep it as the quality yardstick on a larger Mac.",
+   "pick": null
+  },
+  {
+   "id": "Qwen/Qwen3.5-0.8B-Base",
+   "name": "Qwen3.5 0.8B Base",
+   "jobs": [
+    "tab"
+   ],
+   "url": "https://huggingface.co/Qwen/Qwen3.5-0.8B-Base/tree/dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
+   "revision": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
+   "kind": "base",
+   "created": "2026-02-28",
+   "params": {
+    "value": 0.87,
+    "text": "0.87B",
+    "label": "measured",
+    "source": "https://huggingface.co/Qwen/Qwen3.5-0.8B-Base/tree/dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "Ranked on EuroEval Dutch.",
+   "dutch_rank": {
+    "value": 3.26,
+    "text": "3.26",
+    "label": "measured",
+    "source": "https://euroeval.com/leaderboards/dutch"
+   },
+   "multilingual": {
+    "value": 44.3,
+    "text": "44.3",
+    "label": "measured",
+    "source": "https://arxiv.org/html/2611.16956v1#A4.T18"
+   },
+   "q4": {
+    "value": 0.53,
+    "text": "0.53 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/Qwen3.5-0.8B-Base-GGUF/tree/d98ffedc21f95bcd34909d356dffa47cffcd0066"
+   },
+   "q8": {
+    "value": 0.81,
+    "text": "0.81 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/Qwen3.5-0.8B-Base-GGUF/tree/d98ffedc21f95bcd34909d356dffa47cffcd0066"
+   },
+   "running": {
+    "value": 0.77,
+    "text": "0.77 GB",
+    "label": "calculated",
+    "source": "https://huggingface.co/Qwen/Qwen3.5-0.8B-Base/blob/dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68/config.json",
+    "note": "Q4 file 0.53 + cache 0.05 + scratch 0.20"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "training": {
+    "value": 3.9,
+    "text": "3.9 GB",
+    "label": "measured",
+    "source": "https://github.com/sciences44/mlx-lora-finetune",
+    "note": "Chat version, 4-bit, 64 GB M1. Script defaults: batch 2, 16 layers, 512 tokens"
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/qwen3_5"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/qwen.py",
+    "note": "The base GGUF must come from llama.cpp of 12 November 2026 or later. Older files name the tensors differently and refuse the adapter."
+   },
+   "fits_8gb": {
+    "tab": "runs, cannot train"
+   },
+   "verdict": "Half the memory of the default. Training still needs more than Qwen3 1.7B.",
+   "pick": null
+  },
+  {
+   "id": "Qwen/Qwen3-0.6B-Base",
+   "name": "Qwen3 0.6B Base",
+   "jobs": [
+    "tab"
+   ],
+   "url": "https://huggingface.co/Qwen/Qwen3-0.6B-Base/tree/da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+   "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+   "kind": "base",
+   "created": "2025-04-28",
+   "params": {
+    "value": 0.6,
+    "text": "0.60B",
+    "label": "measured",
+    "source": "https://huggingface.co/Qwen/Qwen3-0.6B-Base/tree/da87bfb608c14b7cf20ba1ce41287e8de496c0cd"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "Dutch is on Qwen's list. Its chat version scores 3.32 on EuroEval Dutch; the base is not ranked.",
+   "dutch_rank": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not ranked on EuroEval Dutch"
+   },
+   "multilingual": {
+    "value": 43.1,
+    "text": "43.1",
+    "label": "measured",
+    "source": "https://arxiv.org/html/2611.16956v1#A4.T18"
+   },
+   "q4": {
+    "value": 0.4,
+    "text": "0.40 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/Qwen3-0.6B-Base-GGUF/tree/b8b11a6dbbb14c739e25018f3f77abac860c28f4"
+   },
+   "q8": {
+    "value": 0.64,
+    "text": "0.64 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/Qwen3-0.6B-Base-GGUF/tree/b8b11a6dbbb14c739e25018f3f77abac860c28f4"
+   },
+   "running": {
+    "value": 0.83,
+    "text": "0.83 GB",
+    "label": "calculated",
+    "source": "https://huggingface.co/Qwen/Qwen3-0.6B-Base/blob/da87bfb608c14b7cf20ba1ce41287e8de496c0cd/config.json",
+    "note": "Q4 file 0.40 + cache 0.23 + scratch 0.20"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "training": {
+    "value": 3.1,
+    "text": "about 3.1 GB",
+    "label": "calculated",
+    "source": "https://dev.to/vladimir_beskorovainyi/fine-tune-an-llm-on-a-mac-4-minutes-of-lora-against-a-good-prompt-49-to-47-375d",
+    "note": "By comparison with the measured Qwen3 1.7B run: same plain design, no larger. Not run."
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/qwen3"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/qwen.py"
+   },
+   "fits_8gb": {
+    "tab": "yes"
+   },
+   "verdict": "Fallback when the default is too slow on an M1.",
+   "pick": null
+  },
+  {
+   "id": "swiss-ai/Apertus-v1.1-1.5B",
+   "name": "Apertus v1.1 1.5B",
+   "jobs": [
+    "tab"
+   ],
+   "url": "https://huggingface.co/swiss-ai/Apertus-v1.1-1.5B/tree/dbe8919b2f0389888bada6b3a19e81e0ef4286c1",
+   "revision": "dbe8919b2f0389888bada6b3a19e81e0ef4286c1",
+   "kind": "base",
+   "created": "2026-02-18",
+   "params": {
+    "value": 1.51,
+    "text": "1.51B",
+    "label": "measured",
+    "source": "https://huggingface.co/swiss-ai/Apertus-v1.1-1.5B/tree/dbe8919b2f0389888bada6b3a19e81e0ef4286c1"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "Built for many languages. Ranked on EuroEval Dutch.",
+   "dutch_rank": {
+    "value": 3.3,
+    "text": "3.30",
+    "label": "measured",
+    "source": "https://euroeval.com/leaderboards/dutch"
+   },
+   "multilingual": {
+    "value": 44.8,
+    "text": "44.8",
+    "label": "measured",
+    "source": "https://arxiv.org/html/2611.16956v1#A4.T18"
+   },
+   "q4": {
+    "value": 0.98,
+    "text": "0.98 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/Apertus-v1.1-1.5B-GGUF/tree/9aab9159033b18a38144515ca2c28a1b5a564d3d"
+   },
+   "q8": {
+    "value": 1.61,
+    "text": "1.61 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/Apertus-v1.1-1.5B-GGUF/tree/9aab9159033b18a38144515ca2c28a1b5a564d3d"
+   },
+   "running": {
+    "value": 1.25,
+    "text": "1.25 GB",
+    "label": "calculated",
+    "source": "https://huggingface.co/swiss-ai/Apertus-v1.1-1.5B/blob/dbe8919b2f0389888bada6b3a19e81e0ef4286c1/config.json",
+    "note": "Q4 file 0.98 + cache 0.07 + scratch 0.20"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "training": {
+    "value": 3.1,
+    "text": "about 3.1 GB",
+    "label": "calculated",
+    "source": "https://dev.to/vladimir_beskorovainyi/fine-tune-an-llm-on-a-mac-4-minutes-of-lora-against-a-good-prompt-49-to-47-375d",
+    "note": "By comparison with the measured Qwen3 1.7B run: same plain design, no larger. Not run."
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/apertus"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/apertus.py"
+   },
+   "fits_8gb": {
+    "tab": "yes"
+   },
+   "verdict": "Open data and plain design, but weaker Dutch scores. Context stops at 4,096 tokens.",
+   "pick": null
+  },
+  {
+   "id": "utter-project/EuroLLM-1.7B-2512",
+   "name": "EuroLLM 1.7B 2512",
+   "jobs": [
+    "tab"
+   ],
+   "url": "https://huggingface.co/utter-project/EuroLLM-1.7B-2512/tree/9ec691a0f61de89db16f1192022468d50d99ec4b",
+   "revision": "9ec691a0f61de89db16f1192022468d50d99ec4b",
+   "kind": "base",
+   "created": "2025-06-07",
+   "params": {
+    "value": 1.66,
+    "text": "1.66B",
+    "label": "measured",
+    "source": "https://huggingface.co/utter-project/EuroLLM-1.7B-2512/tree/9ec691a0f61de89db16f1192022468d50d99ec4b"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "Dutch is on its card. No complete EuroEval Dutch rank.",
+   "dutch_rank": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not ranked on EuroEval Dutch"
+   },
+   "multilingual": {
+    "value": 40.1,
+    "text": "40.1",
+    "label": "measured",
+    "source": "https://arxiv.org/html/2611.16956v1#A4.T18"
+   },
+   "q4": {
+    "value": 1.05,
+    "text": "1.05 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/EuroLLM-1.7B-2512-GGUF/tree/63e7a7a055529aa2a6f3501777e226032e3bc2a0"
+   },
+   "q8": {
+    "value": 1.76,
+    "text": "1.76 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/EuroLLM-1.7B-2512-GGUF/tree/63e7a7a055529aa2a6f3501777e226032e3bc2a0"
+   },
+   "running": {
+    "value": 1.45,
+    "text": "1.45 GB",
+    "label": "calculated",
+    "source": "https://huggingface.co/utter-project/EuroLLM-1.7B-2512/blob/9ec691a0f61de89db16f1192022468d50d99ec4b/config.json",
+    "note": "Q4 file 1.04 + cache 0.20 + scratch 0.20"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "training": {
+    "value": 3.1,
+    "text": "about 3.1 GB",
+    "label": "calculated",
+    "source": "https://dev.to/vladimir_beskorovainyi/fine-tune-an-llm-on-a-mac-4-minutes-of-lora-against-a-good-prompt-49-to-47-375d",
+    "note": "By comparison with the measured Qwen3 1.7B run: same plain design, no larger. Not run."
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/llama"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/llama.py"
+   },
+   "fits_8gb": {
+    "tab": "yes"
+   },
+   "verdict": "Made for Europe, yet it trails Qwen3 1.7B by 10 points. The paper does not say which release it tested.",
+   "pick": null
+  },
+  {
+   "id": "ibm-granite/granite-4.0-1b-base",
+   "name": "Granite 4.0 1B Base",
+   "jobs": [
+    "tab"
+   ],
+   "url": "https://huggingface.co/ibm-granite/granite-4.0-1b-base/tree/15148e99f8ca689325e2067ba282b23dec6670c7",
+   "revision": "15148e99f8ca689325e2067ba282b23dec6670c7",
+   "kind": "base",
+   "created": "2025-10-07",
+   "params": {
+    "value": 1.63,
+    "text": "1.63B",
+    "label": "measured",
+    "source": "https://huggingface.co/ibm-granite/granite-4.0-1b-base/tree/15148e99f8ca689325e2067ba282b23dec6670c7"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "Dutch is on its card. Not ranked on EuroEval Dutch.",
+   "dutch_rank": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not ranked on EuroEval Dutch"
+   },
+   "multilingual": {
+    "value": 42.5,
+    "text": "42.5",
+    "label": "measured",
+    "source": "https://arxiv.org/html/2611.16956v1#A4.T18"
+   },
+   "q4": {
+    "value": 1.02,
+    "text": "1.02 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/ibm-granite/granite-4.0-1b-base-GGUF/tree/9f68bba9c8f7882058e405606faaa21b7d3a5707"
+   },
+   "q8": {
+    "value": 1.74,
+    "text": "1.74 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/ibm-granite/granite-4.0-1b-base-GGUF/tree/9f68bba9c8f7882058e405606faaa21b7d3a5707"
+   },
+   "running": {
+    "value": 1.39,
+    "text": "1.39 GB",
+    "label": "calculated",
+    "source": "https://huggingface.co/ibm-granite/granite-4.0-1b-base/blob/15148e99f8ca689325e2067ba282b23dec6670c7/config.json",
+    "note": "Q4 file 1.02 + cache 0.17 + scratch 0.20"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "training": {
+    "value": 3.1,
+    "text": "about 3.1 GB",
+    "label": "calculated",
+    "source": "https://dev.to/vladimir_beskorovainyi/fine-tune-an-llm-on-a-mac-4-minutes-of-lora-against-a-good-prompt-49-to-47-375d",
+    "note": "By comparison with the measured Qwen3 1.7B run: same plain design, no larger. Not run."
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/granitemoehybrid"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/granite.py"
+   },
+   "fits_8gb": {
+    "tab": "yes"
+   },
+   "verdict": "Official GGUF from IBM. Lower multilingual score than Qwen3 1.7B.",
+   "pick": null
+  },
+  {
+   "id": "LiquidAI/LFM3-1.7B-Base",
+   "name": "LFM3 1.7B Base",
+   "jobs": [
+    "tab"
+   ],
+   "url": "https://huggingface.co/LiquidAI/LFM3-1.7B-Base/tree/9078183e52eccec520d59cbd482ab1562709634e",
+   "revision": "9078183e52eccec520d59cbd482ab1562709634e",
+   "kind": "base",
+   "created": "2026-10-26",
+   "params": {
+    "value": 1.73,
+    "text": "1.73B",
+    "label": "measured",
+    "source": "https://huggingface.co/LiquidAI/LFM3-1.7B-Base/tree/9078183e52eccec520d59cbd482ab1562709634e"
+   },
+   "licence": "lfm1.0",
+   "dutch_evidence": "Dutch is missing from its 16 languages.",
+   "dutch_rank": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not ranked on EuroEval Dutch"
+   },
+   "multilingual": {
+    "value": 46.7,
+    "text": "46.7",
+    "label": "measured",
+    "source": "https://arxiv.org/html/2611.16956v1#A4.T18"
+   },
+   "q4": {
+    "value": 1.1,
+    "text": "1.10 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/LFM3-1.7B-Base-GGUF/tree/d38a4ad4d8c96fe96100848c5bc0cc058c4f298b"
+   },
+   "q8": {
+    "value": 1.85,
+    "text": "1.85 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/LFM3-1.7B-Base-GGUF/tree/d38a4ad4d8c96fe96100848c5bc0cc058c4f298b"
+   },
+   "running": {
+    "value": 1.33,
+    "text": "1.33 GB",
+    "label": "calculated",
+    "source": "https://huggingface.co/LiquidAI/LFM3-1.7B-Base/blob/9078183e52eccec520d59cbd482ab1562709634e/config.json",
+    "note": "Q4 file 1.10 + cache 0.03 + scratch 0.20"
+   },
+   "speed": {
+    "value": 92.5,
+    "text": "92.5 tok/s",
+    "label": "measured",
+    "source": "https://llmcheck.net/benchmarks",
+    "note": "Chat version, 4-bit MLX, M4 16 GB"
+   },
+   "training": {
+    "value": 3.1,
+    "text": "about 3.1 GB",
+    "label": "calculated",
+    "source": "https://dev.to/vladimir_beskorovainyi/fine-tune-an-llm-on-a-mac-4-minutes-of-lora-against-a-good-prompt-49-to-47-375d",
+    "note": "By comparison with the measured Qwen3 1.7B run: same plain design, no larger. Not run."
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/lfm3"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/lfm3.py"
+   },
+   "fits_8gb": {
+    "tab": "yes"
+   },
+   "verdict": "Fast, but no Dutch claim. Free only below 10 million dollars of yearly revenue.",
+   "pick": null
+  },
+  {
+   "id": "Qwen/Qwen3.5-2B",
+   "name": "Qwen3.5 2B",
+   "jobs": [
+    "cleanup"
+   ],
+   "url": "https://huggingface.co/Qwen/Qwen3.5-2B/tree/15852e8c16360a2fea060d615a32b45270f8a8fc",
+   "revision": "15852e8c16360a2fea060d615a32b45270f8a8fc",
+   "kind": "chat",
+   "created": "2026-02-28",
+   "params": {
+    "value": 2.27,
+    "text": "2.27B",
+    "label": "measured",
+    "source": "https://huggingface.co/Qwen/Qwen3.5-2B/tree/15852e8c16360a2fea060d615a32b45270f8a8fc"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "Ranked on EuroEval Dutch.",
+   "dutch_rank": {
+    "value": 2.57,
+    "text": "2.57",
+    "label": "measured",
+    "source": "https://euroeval.com/leaderboards/dutch"
+   },
+   "multilingual": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not in the Lara paper"
+   },
+   "q4": {
+    "value": 1.27,
+    "text": "1.27 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/lmstudio-community/Qwen3.5-2B-GGUF/tree/bb84e11355a036e28f080c7793fa6d22b7c4e344"
+   },
+   "q8": {
+    "value": 2.01,
+    "text": "2.01 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/lmstudio-community/Qwen3.5-2B-GGUF/tree/bb84e11355a036e28f080c7793fa6d22b7c4e344"
+   },
+   "running": {
+    "value": 1.52,
+    "text": "1.52 GB",
+    "label": "calculated",
+    "source": "https://huggingface.co/Qwen/Qwen3.5-2B/blob/15852e8c16360a2fea060d615a32b45270f8a8fc/config.json",
+    "note": "Q4 file 1.27 + cache 0.05 + scratch 0.20"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "training": {
+    "value": 5.9,
+    "text": "5.9 GB",
+    "label": "measured",
+    "source": "https://github.com/sciences44/mlx-lora-finetune",
+    "note": "4-bit, 64 GB M1. Script defaults: batch 2, 16 layers, 512 tokens"
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/qwen3_5"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/qwen.py",
+    "note": "The base GGUF must come from llama.cpp of 12 November 2026 or later. Older files name the tensors differently and refuse the adapter."
+   },
+   "fits_8gb": {
+    "cleanup": "yes"
+   },
+   "verdict": "Best Dutch rank among chat models that surely fit. Use it for Call notes.",
+   "pick": {
+    "cleanup": "Call notes"
+   }
+  },
+  {
+   "id": "google/gemma-4-E2B-it",
+   "name": "Gemma 4 E2B chat",
+   "jobs": [
+    "cleanup"
+   ],
+   "url": "https://huggingface.co/google/gemma-4-E2B-it/tree/4adf15748de9e1a0097b6274cee9c15836c41c37",
+   "revision": "4adf15748de9e1a0097b6274cee9c15836c41c37",
+   "kind": "chat",
+   "created": "2026-03-02",
+   "params": {
+    "value": 5.12,
+    "text": "5.12B",
+    "label": "measured",
+    "source": "https://huggingface.co/google/gemma-4-E2B-it/tree/4adf15748de9e1a0097b6274cee9c15836c41c37"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "Ranked on EuroEval Dutch.",
+   "dutch_rank": {
+    "value": 2.46,
+    "text": "2.46",
+    "label": "measured",
+    "source": "https://euroeval.com/leaderboards/dutch"
+   },
+   "multilingual": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not in the Lara paper"
+   },
+   "q4": {
+    "value": 2.84,
+    "text": "2.84 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/tree/2a8538c2e2d4687953a86c422c7c623cfd022880"
+   },
+   "q8": {
+    "value": 4.97,
+    "text": "4.97 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/tree/2a8538c2e2d4687953a86c422c7c623cfd022880"
+   },
+   "running": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "1.46 GB of GPU memory on a Radeon laptop with an 8,192-token context. No Mac figure found."
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "training": {
+    "value": 6.7,
+    "text": "6.7 GB",
+    "label": "measured",
+    "source": "https://github.com/VincentGourbin/gemma-4-swift-mlx#training-profiles",
+    "note": "4-bit, batch 1, examples up to 3,320 tokens, M3 Max. Peak inside MLX was 14.5 GB"
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/gemma4_text"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/gemma.py"
+   },
+   "fits_8gb": {
+    "cleanup": "needs a Mac test"
+   },
+   "verdict": "Better Dutch rank. Fits only if the Mac leaves its per-layer table on disk.",
+   "pick": {
+    "cleanup": "Runner-up"
+   }
+  },
+  {
+   "id": "Qwen/Qwen3-1.7B",
+   "name": "Qwen3 1.7B chat",
+   "jobs": [
+    "cleanup"
+   ],
+   "url": "https://huggingface.co/Qwen/Qwen3-1.7B/tree/70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+   "revision": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+   "kind": "chat",
+   "created": "2025-04-27",
+   "params": {
+    "value": 2.03,
+    "text": "2.03B",
+    "label": "measured",
+    "source": "https://huggingface.co/Qwen/Qwen3-1.7B/tree/70d244cc86ccca08cf5af4e1e306ecf908b1ad5e"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "Ranked on EuroEval Dutch with thinking off.",
+   "dutch_rank": {
+    "value": 2.75,
+    "text": "2.75",
+    "label": "measured",
+    "source": "https://euroeval.com/leaderboards/dutch"
+   },
+   "multilingual": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not in the Lara paper"
+   },
+   "q4": {
+    "value": 1.11,
+    "text": "1.11 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/tree/d7f544eead698dbd1f15126ef60b45a1e1933222"
+   },
+   "q8": {
+    "value": 1.83,
+    "text": "1.83 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/tree/d7f544eead698dbd1f15126ef60b45a1e1933222"
+   },
+   "running": {
+    "value": 1.54,
+    "text": "1.54 GB",
+    "label": "calculated",
+    "source": "https://huggingface.co/Qwen/Qwen3-1.7B/blob/70d244cc86ccca08cf5af4e1e306ecf908b1ad5e/config.json",
+    "note": "Q4 file 1.11 + cache 0.23 + scratch 0.20"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "training": {
+    "value": 3.06,
+    "text": "3.06 GB",
+    "label": "measured",
+    "source": "https://dev.to/vladimir_beskorovainyi/fine-tune-an-llm-on-a-mac-4-minutes-of-lora-against-a-good-prompt-49-to-47-375d",
+    "note": "4-bit, rank 8, 16 layers, batch 4, short examples, M4 24 GB"
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/qwen3"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/qwen.py"
+   },
+   "fits_8gb": {
+    "cleanup": "yes"
+   },
+   "verdict": "Several English dictation clean-up models start from it. None lists Dutch.",
+   "pick": null
+  },
+  {
+   "id": "danish-foundation-models/DFM-Mimir-v1.8",
+   "name": "DFM Mimir v1.8",
+   "jobs": [
+    "cleanup"
+   ],
+   "url": "https://huggingface.co/danish-foundation-models/DFM-Mimir-v1.8/tree/f0e2ae975b2b3feaa56db344d4f9d3ce0f30be85",
+   "revision": "f0e2ae975b2b3feaa56db344d4f9d3ce0f30be85",
+   "kind": "chat",
+   "created": "2026-11-09",
+   "params": {
+    "value": 1.79,
+    "text": "1.79B",
+    "label": "measured",
+    "source": "https://huggingface.co/danish-foundation-models/DFM-Mimir-v1.8/tree/f0e2ae975b2b3feaa56db344d4f9d3ce0f30be85"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "Best EuroEval Dutch rank near this size, but its card admits overlap between training data and tests.",
+   "dutch_rank": {
+    "value": 2.06,
+    "text": "2.06",
+    "label": "measured",
+    "source": "https://euroeval.com/leaderboards/dutch"
+   },
+   "multilingual": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not in the Lara paper"
+   },
+   "q4": {
+    "value": 1.17,
+    "text": "1.17 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/danish-foundation-models/DFM-Mimir-v1.8-GGUF/tree/b0b0d7715c685411e4e31673189e85caacc6cf65"
+   },
+   "q8": {
+    "value": 1.91,
+    "text": "1.91 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/danish-foundation-models/DFM-Mimir-v1.8-GGUF/tree/b0b0d7715c685411e4e31673189e85caacc6cf65"
+   },
+   "running": {
+    "value": 2.98,
+    "text": "2.98 GB",
+    "label": "calculated",
+    "source": "https://huggingface.co/danish-foundation-models/DFM-Mimir-v1.8/blob/f0e2ae975b2b3feaa56db344d4f9d3ce0f30be85/config.json",
+    "note": "Q4 file 1.17 + cache 1.61 + scratch 0.20"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "training": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No measured run found"
+   },
+   "mlx_trainer": {
+    "answer": "no",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/",
+    "note": "No hrm_text model in mlx-lm"
+   },
+   "gguf_adapter": {
+    "answer": "unknown",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/hrm_text.py"
+   },
+   "fits_8gb": {
+    "cleanup": "tight"
+   },
+   "verdict": "Loops its layers, so one token costs 128 layer passes. No trainer on the Mac.",
+   "pick": null
+  },
+  {
+   "id": "mistralai/Ministral-3-3B-Base-2512",
+   "name": "Ministral 3 3B Base",
+   "jobs": [
+    "tab"
+   ],
+   "url": "https://huggingface.co/mistralai/Ministral-3-3B-Base-2512/tree/6f9c4b12a95b139af68670a6713616b757923735",
+   "revision": "6f9c4b12a95b139af68670a6713616b757923735",
+   "kind": "base",
+   "created": "2025-10-31",
+   "params": {
+    "value": 3.85,
+    "text": "3.85B",
+    "label": "measured",
+    "source": "https://huggingface.co/mistralai/Ministral-3-3B-Base-2512/tree/6f9c4b12a95b139af68670a6713616b757923735"
+   },
+   "licence": "apache-2.0",
+   "dutch_evidence": "Dutch is on its card. No complete EuroEval Dutch rank.",
+   "dutch_rank": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not ranked on EuroEval Dutch"
+   },
+   "multilingual": {
+    "value": 55.4,
+    "text": "55.4",
+    "label": "measured",
+    "source": "https://arxiv.org/html/2611.16956v1#A4.T18"
+   },
+   "q4": {
+    "value": 2.15,
+    "text": "2.15 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/Ministral-3-3B-Base-2512-GGUF/tree/cdb5d25e1a9bbaba4a2a1c03720d29ce5059cbe0"
+   },
+   "q8": {
+    "value": 3.65,
+    "text": "3.65 GB",
+    "label": "measured",
+    "source": "https://huggingface.co/mradermacher/Ministral-3-3B-Base-2512-GGUF/tree/cdb5d25e1a9bbaba4a2a1c03720d29ce5059cbe0"
+   },
+   "running": {
+    "value": 2.56,
+    "text": "2.56 GB",
+    "label": "calculated",
+    "source": "https://huggingface.co/mistralai/Ministral-3-3B-Base-2512/blob/6f9c4b12a95b139af68670a6713616b757923735/config.json",
+    "note": "Q4 file 2.15 + cache 0.22 + scratch 0.20"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "training": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No measured run found"
+   },
+   "mlx_trainer": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ml-explore/mlx-lm/tree/bd0c171d51c5791b9640688ae23b915cf3fdf4b5/mlx_lm/models/ministral3"
+   },
+   "gguf_adapter": {
+    "answer": "yes, code read",
+    "source": "https://github.com/ggml-org/llama.cpp/blob/e7cf044795a45a80a7882f2399a462ab7135e521/conversion/mistral3.py"
+   },
+   "fits_8gb": {
+    "tab": "no"
+   },
+   "verdict": "Strong, but Tab alone would take most of the 3 GB.",
+   "pick": null
+  },
+  {
+   "id": "cohere-transcribe-2.0-nano",
+   "name": "Cohere Transcribe 2.0 Nano",
+   "jobs": [
+    "talk",
+    "after"
+   ],
+   "url": "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/tree/e964315c3683c5c767418452ccce0819f455ac11",
+   "licence": "apache-2.0",
+   "q4": {
+    "value": 0.33,
+    "text": "0.33 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/cohere-transcribe-2.0-nano.json"
+   },
+   "q8": {
+    "value": 0.53,
+    "text": "0.53 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/cohere-transcribe-2.0-nano.json"
+   },
+   "dutch_error": {
+    "value": 5.38,
+    "text": "5.38%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/cohere-transcribe-2.0-nano.json"
+   },
+   "english_error": {
+    "value": 4.05,
+    "text": "4.05%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/cohere-transcribe-2.0-nano.json"
+   },
+   "mixed": {
+    "value": 14.91,
+    "text": "14.91%",
+    "label": "claimed",
+    "source": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0",
+    "note": "8 languages mixed with English, not named"
+   },
+   "running": {
+    "value": 0.76,
+    "text": "0.76 GB",
+    "label": "calculated",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/docs/models/cohere-v2.md#memory",
+    "note": "Q8 file 0.53 + 0.235 scratch on a 306 s clip. Measured on the CPU: 0.65 to 0.97 GB"
+   },
+   "speed": {
+    "value": 0.222,
+    "text": "0.22 s for 11 s of speech",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/docs/models/cohere-transcribe-2.0-nano.md",
+    "note": "M1 with 8 GB, Metal, Q8"
+   },
+   "fits_8gb": "yes",
+   "verdict": "Measured on an 8 GB M1. Its clean style already drops fillers and false starts.",
+   "pick": {
+    "talk": "Default",
+    "after": "Runner-up"
+   }
+  },
+  {
+   "id": "parakeet-ultra",
+   "name": "Parakeet Ultra",
+   "jobs": [
+    "talk"
+   ],
+   "url": "https://huggingface.co/handy-computer/parakeet-ultra-gguf/tree/a1539be1b849ea7463b88343e5277b373d0c4ea9",
+   "licence": "cc-by-4.0",
+   "q4": {
+    "value": 0.49,
+    "text": "0.49 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/parakeet-ultra.json"
+   },
+   "q8": {
+    "value": 0.74,
+    "text": "0.74 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/parakeet-ultra.json"
+   },
+   "dutch_error": {
+    "value": 6.7,
+    "text": "6.70%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/parakeet-ultra.json"
+   },
+   "english_error": {
+    "value": 4.26,
+    "text": "4.26%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/parakeet-ultra.json"
+   },
+   "mixed": {
+    "value": 5.4,
+    "text": "5.4%",
+    "label": "measured",
+    "source": "https://arxiv.org/abs/2609.35645",
+    "note": "German with English, computer-made speech, for its parent Parakeet v3"
+   },
+   "running": {
+    "value": 0.97,
+    "text": "0.97 GB",
+    "label": "calculated",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/parakeet-ultra.json",
+    "note": "Q8 file 0.74 + 0.235 scratch, borrowed from Cohere's 306 s run"
+   },
+   "speed": {
+    "value": 0.206,
+    "text": "0.21 s for 35 s of speech",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/docs/models/parakeet-ultra.md",
+    "note": "M4 Max, Metal, Q8"
+   },
+   "fits_8gb": "yes",
+   "verdict": "Take this one if Nano stumbles over sentences that mix Dutch and English.",
+   "pick": {
+    "talk": "Runner-up"
+   }
+  },
+  {
+   "id": "gigaam-multilingual-v2-e2e-rnnt",
+   "name": "GigaAM Multilingual v2",
+   "jobs": [
+    "talk"
+   ],
+   "url": "https://huggingface.co/handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf",
+   "licence": "mit",
+   "q4": {
+    "value": 0.47,
+    "text": "0.47 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/gigaam-multilingual-v2-e2e-rnnt.json"
+   },
+   "q8": {
+    "value": 0.83,
+    "text": "0.83 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/gigaam-multilingual-v2-e2e-rnnt.json"
+   },
+   "dutch_error": {
+    "value": 4.58,
+    "text": "4.58%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/gigaam-multilingual-v2-e2e-rnnt.json"
+   },
+   "english_error": {
+    "value": 4.52,
+    "text": "4.52%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/gigaam-multilingual-v2-e2e-rnnt.json"
+   },
+   "mixed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "running": {
+    "value": 1.06,
+    "text": "1.06 GB",
+    "label": "calculated",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/gigaam-multilingual-v2-e2e-rnnt.json",
+    "note": "Q8 file 0.83 + 0.235 scratch, borrowed from Cohere's 306 s run"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not checked for a Mac"
+   },
+   "fits_8gb": "yes",
+   "verdict": "Lowest Dutch error under 1 GB. Worth a slot if Nano and Ultra both disappoint.",
+   "pick": null
+  },
+  {
+   "id": "whisper-small",
+   "name": "Whisper small",
+   "jobs": [
+    "talk"
+   ],
+   "url": "https://huggingface.co/openai/whisper-small",
+   "licence": "apache-2.0",
+   "q4": {
+    "value": 0.17,
+    "text": "0.17 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/whisper-small.json"
+   },
+   "q8": {
+    "value": 0.27,
+    "text": "0.27 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/whisper-small.json"
+   },
+   "dutch_error": {
+    "value": 18.48,
+    "text": "18.48%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/whisper-small.json"
+   },
+   "english_error": {
+    "value": 6.51,
+    "text": "6.51%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/whisper-small.json"
+   },
+   "mixed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "running": {
+    "value": 0.51,
+    "text": "0.51 GB",
+    "label": "calculated",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/whisper-small.json",
+    "note": "Q8 file 0.27 + 0.235 scratch, borrowed from Cohere's 306 s run"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not checked for a Mac"
+   },
+   "fits_8gb": "yes",
+   "verdict": "Tiny, but one Dutch word in five or six is wrong.",
+   "pick": null
+  },
+  {
+   "id": "nemotron-labs-unified-asr-0.6b",
+   "name": "Nemotron Labs Unified 0.6B",
+   "jobs": [
+    "live"
+   ],
+   "url": "https://huggingface.co/handy-computer/nemotron-labs-unified-asr-0.6b-gguf/tree/b4e9896606dea32ab54d35ad8751e54864fb1af2",
+   "licence": "OpenMDW 1.1",
+   "q4": {
+    "value": 0.49,
+    "text": "0.49 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/nemotron-labs-unified-asr-0.6b.json"
+   },
+   "q8": {
+    "value": 0.74,
+    "text": "0.74 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/nemotron-labs-unified-asr-0.6b.json"
+   },
+   "dutch_error": {
+    "value": 7.75,
+    "text": "7.75%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/nemotron-labs-unified-asr-0.6b.json"
+   },
+   "english_error": {
+    "value": 4.74,
+    "text": "4.74%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/nemotron-labs-unified-asr-0.6b.json"
+   },
+   "mixed": {
+    "value": 5.4,
+    "text": "5.4%",
+    "label": "measured",
+    "source": "https://arxiv.org/abs/2609.35645",
+    "note": "German with English, computer-made speech, for its parent Parakeet v3"
+   },
+   "running": {
+    "value": 0.97,
+    "text": "0.97 GB",
+    "label": "calculated",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/nemotron-labs-unified-asr-0.6b.json",
+    "note": "Q8 file 0.74 + 0.235 scratch, borrowed from Cohere's 306 s run"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No live speed published for a Mac"
+   },
+   "fits_8gb": "yes",
+   "verdict": "The only small live model with a good Dutch result.",
+   "pick": {
+    "live": "Default"
+   }
+  },
+  {
+   "id": "voxtral-mini-4b-realtime-2602",
+   "name": "Voxtral Realtime 4B",
+   "jobs": [
+    "live"
+   ],
+   "url": "https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602",
+   "licence": "apache-2.0",
+   "q4": {
+    "value": 2.83,
+    "text": "2.83 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/voxtral-mini-4b-realtime-2602.json"
+   },
+   "q8": {
+    "value": 4.73,
+    "text": "4.73 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/voxtral-mini-4b-realtime-2602.json"
+   },
+   "dutch_error": {
+    "value": 6.09,
+    "text": "6.09%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/voxtral-mini-4b-realtime-2602.json"
+   },
+   "english_error": {
+    "value": 6.27,
+    "text": "6.27%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/voxtral-mini-4b-realtime-2602.json"
+   },
+   "mixed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "No source found"
+   },
+   "running": {
+    "value": 4.97,
+    "text": "4.97 GB",
+    "label": "calculated",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/voxtral-mini-4b-realtime-2602.json",
+    "note": "Q8 file 4.73 + 0.235 scratch, borrowed from Cohere's 306 s run"
+   },
+   "speed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Only M4 Max figures"
+   },
+   "fits_8gb": "no",
+   "verdict": "Too large for 8 GB, even at Q4.",
+   "pick": null
+  },
+  {
+   "id": "nemotron-3-diarization",
+   "name": "Nemotron 3 Diarization",
+   "jobs": [
+    "live"
+   ],
+   "url": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/docs/models/Nemotron-3-Diarization.md",
+   "licence": "OpenMDW 1.1",
+   "q4": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Not listed here"
+   },
+   "q8": {
+    "value": 0.11,
+    "text": "0.11 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/Nemotron-3-Diarization.json"
+   },
+   "dutch_error": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Tells voices apart, writes no text"
+   },
+   "english_error": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Tells voices apart, writes no text"
+   },
+   "mixed": {
+    "value": null,
+    "text": "Unknown",
+    "label": "unknown",
+    "source": null,
+    "note": "Tells voices apart, writes no text"
+   },
+   "running": {
+    "value": 0.26,
+    "text": "0.26 GB",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/docs/models/Nemotron-3-Diarization.md",
+    "note": "Peak on an M4 Max, Metal, Q8, 92 s clip"
+   },
+   "speed": {
+    "value": 0.021,
+    "text": "2% of real time",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/docs/models/Nemotron-3-Diarization.md",
+    "note": "M4 Max, Metal, 1.06 s delay"
+   },
+   "fits_8gb": "yes",
+   "verdict": "Tells up to 8 voices apart, live or recorded.",
+   "pick": {
+    "live": "Default for voices"
+   }
+  },
+  {
+   "id": "cohere-transcribe-2.0",
+   "name": "Cohere Transcribe 2.0 2B",
+   "jobs": [
+    "after"
+   ],
+   "url": "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/tree/c5ee570b152bafdede71a08da15a10526d889209",
+   "licence": "apache-2.0",
+   "q4": {
+    "value": 1.4,
+    "text": "1.40 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/cohere-transcribe-2.0.json"
+   },
+   "q8": {
+    "value": 2.35,
+    "text": "2.35 GB",
+    "label": "measured",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/cohere-transcribe-2.0.json"
+   },
+   "dutch_error": {
+    "value": 4.48,
+    "text": "4.48%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/cohere-transcribe-2.0.json"
+   },
+   "english_error": {
+    "value": 3.27,
+    "text": "3.27%",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/catalog/cohere-transcribe-2.0.json"
+   },
+   "mixed": {
+    "value": 7.05,
+    "text": "7.05%",
+    "label": "claimed",
+    "source": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0",
+    "note": "8 languages mixed with English, not named"
+   },
+   "running": {
+    "value": 1.64,
+    "text": "1.64 GB",
+    "label": "calculated",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/docs/models/cohere-v2.md#memory",
+    "note": "Q4 file 1.40 + 0.235 scratch. Measured on the CPU: 1.47 to 1.78 GB"
+   },
+   "speed": {
+    "value": 2.27,
+    "text": "2.27 s for 35 s of speech",
+    "label": "claimed",
+    "source": "https://github.com/handy-computer/transcribe.cpp/blob/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/docs/models/cohere-transcribe-2.0.md",
+    "note": "M1 with 8 GB, Metal, Q4"
+   },
+   "fits_8gb": "yes",
+   "verdict": "Run it at Q4 once the live models are unloaded.",
+   "pick": {
+    "after": "Default"
+   }
+  }
+ ],
+ "budget": [
+  {
+   "setup": "Tab alone",
+   "gb": 1.56,
+   "contents": "Qwen3 1.7B Base Q4 with a 2,048-token context and one adapter",
+   "result": "fits",
+   "label": "calculated"
+  },
+  {
+   "setup": "Talk alone, built-in clean style",
+   "gb": 0.76,
+   "contents": "Cohere Nano Q8",
+   "result": "fits",
+   "label": "calculated"
+  },
+  {
+   "setup": "Talk alone, text model cleans up",
+   "gb": 2.32,
+   "contents": "Cohere Nano Q8 + Qwen3 1.7B Base Q4",
+   "result": "fits",
+   "label": "calculated"
+  },
+  {
+   "setup": "Tab and Talk",
+   "gb": 2.66,
+   "contents": "As above, plus a second 1,024-token context and adapter",
+   "result": "fits",
+   "label": "calculated"
+  },
+  {
+   "setup": "Call, live text and voices, two sources sharing weights",
+   "gb": 1.47,
+   "contents": "Nemotron Unified Q8 + diarization",
+   "result": "fits",
+   "label": "calculated"
+  },
+  {
+   "setup": "Call, live text and voices, weights loaded twice",
+   "gb": 2.21,
+   "contents": "The same, if sharing fails",
+   "result": "fits",
+   "label": "calculated"
+  },
+  {
+   "setup": "Call plus running notes, sharing weights",
+   "gb": 2.98,
+   "contents": "Adds Qwen3.5 2B Q4",
+   "result": "tight",
+   "label": "calculated"
+  },
+  {
+   "setup": "Call plus running notes, weights loaded twice",
+   "gb": 3.72,
+   "contents": "Adds Qwen3.5 2B Q4",
+   "result": "does not fit",
+   "label": "calculated"
+  },
+  {
+   "setup": "Call plus Tab, sharing weights",
+   "gb": 3.03,
+   "contents": "Adds the Tab model",
+   "result": "tight",
+   "label": "calculated"
+  },
+  {
+   "setup": "Call plus Tab, weights loaded twice",
+   "gb": 3.77,
+   "contents": "Adds the Tab model",
+   "result": "does not fit",
+   "label": "calculated"
+  },
+  {
+   "setup": "Second pass after a Call",
+   "gb": 1.64,
+   "contents": "Cohere 2B Q4, live models unloaded",
+   "result": "fits",
+   "label": "calculated"
+  },
+  {
+   "setup": "Learning your style",
+   "gb": 3.06,
+   "contents": "Qwen3 1.7B 4-bit, everything else unloaded",
+   "result": "tight",
+   "label": "measured"
+  }
+ ]
+}
