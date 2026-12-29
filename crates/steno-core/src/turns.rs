@@ -2,241 +2,201 @@
 
 use std::collections::VecDeque;
 
-use crate::transcript::{SpeakerId, Transcript, Turn, Word};
+pub use crate::voices::MOST_VOICES;
+use crate::{
+    SAMPLE_RATE,
+    transcript::{Activity, SourceId, SpeakerId, Token, Turn, TurnChange, TurnId, Update},
+    voices::{NotHeardYet, Person, Voices},
+};
 
-/// How many Speakers the voices model can tell apart.
-pub const MOST_SPEAKERS: usize = 8;
-const FRAMES_PER_SECOND: f64 = 100.0;
+const SECOND: u64 = SAMPLE_RATE as u64;
 /// A word ends where the next one starts, also after a silence, so a longer one says nothing about who spoke.
-const LONGEST_WORD: f64 = 0.6;
+const LONGEST_WORD: u64 = SECOND * 6 / 10;
 /// How far around a word to look for a voice when nobody seems to speak during it, and in which steps.
-const SEARCH: f64 = 1.5;
-const SEARCH_STEP: f64 = 0.25;
-/// How sure the voices model has to be that somebody talks.
-const VOICE: f32 = 0.3;
-/// Seconds between saying a word and the moment that the words model gives for it.
-const LATENESS: f64 = 0.15;
-/// The words model gives a word at most this many seconds after it heard it. Older voices can be forgotten.
-const LONGEST_DELAY: f64 = 5.0;
+const SEARCH: u64 = SECOND * 3 / 2;
+const SEARCH_STEP: usize = SAMPLE_RATE as usize / 4;
+/// Time between saying a word and the moment that the words model gives for it.
+const LATENESS: u64 = SECOND * 15 / 100;
+/// The words model gives a word at most this long after it heard it. Older voices can be forgotten.
+const LONGEST_DELAY: u64 = SECOND * 5;
 
-/// How sure the voices model is that each Speaker talks, from 0 to 1, during one frame.
-type VoiceFrame = [f32; MOST_SPEAKERS];
-
-/// A Speaker's voice during some time. A model that gives a score for every 10 ms makes one of these per score, and a
-/// model that only says who talked from when to when makes one per stretch, with level 1.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Voice {
-    /// Has to be below [`MOST_SPEAKERS`]. Others are ignored.
-    pub speaker: SpeakerId,
-    /// Seconds from the start of the recording, precise to 10 ms.
-    pub start: f64,
-    pub end: f64,
-    /// How sure the model is, from 0 to 1.
-    pub level: f32,
-}
-
-/// A word or a part of one, as the words model gives it. A space or "▁" at the start begins a new word.
-#[derive(Debug, Clone, PartialEq)]
-pub struct WordPiece {
-    pub text: String,
-    /// Seconds since the words model last started afresh.
-    pub start: f64,
-    pub end: f64,
-}
-
-/// Makes the Raw Transcript of one recording while it goes on. Both models hear the same audio, each at its own pace. A
-/// word waits until the voices around it are known, so the pieces in which everything arrives don't change the turns.
-#[derive(Debug, Default)]
+/// Makes the Raw Transcript of one Source while it goes on. Both models hear the same audio, each at its own pace. A word
+/// waits until the voices around it are known, so the pieces in which everything arrives don't change the turns.
+///
+/// Every method returns what changed, for [`Transcript::apply`](crate::transcript::Transcript::apply).
+#[derive(Debug)]
 pub struct Turns {
+    source: SourceId,
     is_one_person: bool,
-    transcript: Transcript,
     /// Words that aren't in a turn yet.
-    waiting: VecDeque<WaitingWord>,
-    /// Whether the last waiting word can still get more pieces.
+    waiting: VecDeque<Word>,
+    /// Whether the last waiting word can still get more tokens.
     is_open: bool,
-    /// Seconds of audio that the words model has heard, and when it last started afresh.
-    words_heard: f64,
-    restarted_at: f64,
-    /// The voices that a word can still need, and how many frames came before them.
-    voices: VecDeque<VoiceFrame>,
-    forgotten: usize,
-    /// The number of frames, from the start of the recording, in which no voice can still be added.
-    voices_known: usize,
+    /// Until when the words model has heard the recording.
+    words_heard: u64,
+    voices: Voices,
+    /// Everybody who said something. Their place in this list is their Speaker number.
+    speakers: Vec<Person>,
+    /// The turn that can still grow, and whose it is.
+    turn: Option<(TurnId, Person)>,
+    turn_count: u32,
 }
 
 #[derive(Debug)]
-struct WaitingWord {
-    word: Word,
+struct Word {
+    text: String,
+    start: u64,
+    end: u64,
     /// Known early for the last word before a long silence, so that the voices during the silence can be forgotten.
-    speaker: Option<SpeakerId>,
+    person: Option<Person>,
 }
 
 impl Turns {
-    /// For a Call with several people. It needs [`hear_voices`](Self::hear_voices) too.
-    pub fn new() -> Self {
-        Self::default()
+    /// For a Source with several people. It needs [`hear_voices`](Self::hear_voices) too.
+    pub fn new(source: SourceId) -> Self {
+        Self {
+            source,
+            is_one_person: false,
+            waiting: VecDeque::new(),
+            is_open: false,
+            words_heard: 0,
+            voices: Voices::default(),
+            speakers: Vec::new(),
+            turn: None,
+            turn_count: 0,
+        }
     }
 
-    /// Gives every word to the first Speaker, without a voices model.
-    pub fn one_person() -> Self {
-        Self { is_one_person: true, ..Self::default() }
+    /// For a Source with one person. It gives them every word, without a voices model.
+    pub fn one_person(source: SourceId) -> Self {
+        Self { is_one_person: true, ..Self::new(source) }
     }
 
-    /// Adds what the words model heard, also when that is nothing. `until` is how much of the recording it has heard now,
-    /// in seconds.
-    pub fn hear_words(&mut self, pieces: &[WordPiece], until: f64) {
-        for piece in pieces {
-            let text = piece.text.replace('▁', " ");
-            let (start, end) = (self.restarted_at + piece.start, self.restarted_at + piece.end);
+    /// Adds what the words model heard, also when that is nothing. `until` is the moment until which it has listened.
+    pub fn hear_words(&mut self, tokens: &[Token], until: u64) -> Update {
+        for Token { text, start, end } in tokens {
+            let text = text.replace('▁', " ");
             match self.waiting.back_mut() {
-                Some(WaitingWord { word, .. }) if self.is_open && !text.starts_with(' ') => {
+                Some(word) if self.is_open && !text.starts_with(' ') => {
                     word.text += &text;
                     // A full stop can come long after its word, and says nothing about when the word ended.
-                    if start < word.end + LONGEST_WORD {
-                        word.end = end;
+                    if *start < word.end + LONGEST_WORD {
+                        word.end = *end;
                     }
                 }
                 _ => {
-                    let word = Word { text: text.trim().to_owned(), start, end };
-                    self.waiting.push_back(WaitingWord { word, speaker: None });
+                    self.waiting.push_back(Word {
+                        text: text.trim().to_owned(),
+                        start: *start,
+                        end: *end,
+                        person: None,
+                    });
                     self.is_open = true;
                 }
             }
         }
         self.words_heard = until;
-        self.settle(false);
+        self.settle(false)
     }
 
-    /// Adds what the voices model heard, also when that is nobody. `until` is the moment, in seconds, before which it will
-    /// not add any more voices. While somebody talks and the model gives that only afterwards, it is the moment they began.
-    pub fn hear_voices(&mut self, voices: &[Voice], until: f64) {
-        self.voices_known = nearest_frame(until);
-        let end = voices.iter().map(|voice| nearest_frame(voice.end)).fold(self.voices_known, usize::max);
-        let count = end.saturating_sub(self.forgotten).max(self.voices.len());
-        self.voices.resize(count, [0.0; MOST_SPEAKERS]);
-        for voice in voices {
-            let [start, end] = [voice.start, voice.end].map(|at| nearest_frame(at).saturating_sub(self.forgotten));
-            for frame in self.voices.iter_mut().take(end).skip(start) {
-                if let Some(level) = frame.get_mut(voice.speaker.0 as usize) {
-                    *level = level.max(voice.level);
-                }
-            }
-        }
-        self.settle(false);
+    /// Adds what the voices model heard, also when that is nobody. `until` is the moment before which it will not add any
+    /// more. While somebody talks and the model gives that only afterwards, it is the moment they began.
+    pub fn hear_voices(&mut self, activity: &[Activity], until: u64) -> Update {
+        self.voices.hear(activity, until);
+        self.settle(false)
     }
 
-    /// Call this after the words model gave its last words and started afresh. Its times then count from here.
-    pub fn restart_words(&mut self) {
+    /// Call this after the words model gave its last words and started afresh. What comes next is then a new word.
+    pub fn restart_words(&mut self) -> Update {
         self.is_open = false;
-        self.restarted_at = self.words_heard;
-        self.settle(false);
+        self.settle(false)
     }
 
-    /// Everything heard so far.
-    pub fn transcript(&self) -> &Transcript {
-        &self.transcript
+    /// Call this when the voices model started afresh, and give it the audio from the moment `from` once more. It numbers
+    /// people differently now, so each voice becomes the Speaker who talked at the same moments before, or a new one when
+    /// there is nobody like that. Only people who talk in the audio that both runs heard can be matched, and only the last
+    /// minute of that counts. Words wait until the new run has caught up.
+    pub fn restart_voices(&mut self, from: u64) {
+        self.voices.restart(from);
     }
 
-    /// Gives the words that still wait to a Speaker, when both models have heard everything.
-    pub fn finish(mut self) -> Transcript {
+    /// Finishes the last turn, when both models have heard everything.
+    pub fn finish(mut self) -> Update {
         self.is_open = false;
-        self.settle(true);
-        self.transcript
+        let mut update = self.settle(true);
+        update.changes.extend(self.turn.map(|(id, _)| TurnChange::Finished(id)));
+        update
     }
 
     /// Moves the words whose Speaker is known into turns, and forgets the voices that no word needs any more.
-    fn settle(&mut self, is_final: bool) {
-        while let Some(WaitingWord { word, speaker }) = self.waiting.front() {
+    fn settle(&mut self, is_final: bool) -> Update {
+        let mut changes = Vec::new();
+        while let Some(word) = self.waiting.front() {
             let is_open = self.is_open && self.waiting.len() == 1;
             if is_open && self.words_heard < word.end + LONGEST_WORD + LONGEST_DELAY {
                 break;
             }
-            let Some(speaker) = speaker.or_else(|| self.speaker_of(word, is_final)) else { break };
+            let person = match word.person {
+                Some(person) => person,
+                None => match self.person_of(word, is_final) {
+                    Ok(person) => person,
+                    Err(NotHeardYet) => break,
+                },
+            };
             if is_open {
-                self.waiting[0].speaker = Some(speaker);
+                self.waiting[0].person = Some(person);
                 break;
             }
-            if let Some(WaitingWord { word, .. }) = self.waiting.pop_front() {
-                self.add(word, speaker);
+            if let Some(word) = self.waiting.pop_front() {
+                self.add(word, person, &mut changes);
             }
         }
-        let pending: Vec<&str> =
-            self.waiting.iter().map(|w| w.word.text.as_str()).filter(|text| !text.is_empty()).collect();
-        self.transcript.pending = pending.join(" ");
-        self.forget_voices();
+
+        let next_word = self.words_heard.saturating_sub(LONGEST_DELAY);
+        let undecided = self.waiting.front().filter(|word| word.person.is_none());
+        let oldest = undecided.map_or(next_word, |word| word.start.min(next_word));
+        self.voices.forget_before(oldest.saturating_sub(LATENESS + SEARCH));
+
+        let pending: Vec<&str> = self.waiting.iter().map(|w| w.text.as_str()).filter(|text| !text.is_empty()).collect();
+        Update { changes, pending: pending.join(" ") }
     }
 
-    fn add(&mut self, word: Word, speaker: SpeakerId) {
-        if word.text.is_empty() {
+    fn add(&mut self, word: Word, person: Person, changes: &mut Vec<TurnChange>) {
+        let Word { text, start, end, .. } = word;
+        if text.is_empty() {
             return;
         }
-        let id = self.transcript.turns.len() as u32;
-        match self.transcript.turns.last_mut() {
-            Some(turn) if turn.speaker == speaker => {
-                turn.text.push(' ');
-                turn.text += &word.text;
-                turn.end = word.end;
+        match self.turn {
+            Some((id, last)) if last == person => {
+                changes.push(TurnChange::Grew { id, end, text: format!(" {text}") });
+                return;
             }
-            _ => self.transcript.turns.push(Turn { id, speaker, start: word.start, end: word.end, text: word.text }),
+            Some((id, _)) => changes.push(TurnChange::Finished(id)),
+            None => {}
         }
+        let number = self.speakers.iter().position(|known| *known == person).unwrap_or_else(|| {
+            self.speakers.push(person);
+            self.speakers.len() - 1
+        });
+        let speaker = SpeakerId { source: self.source, number: number as u32 };
+        let id = TurnId { source: self.source, number: self.turn_count };
+        changes.push(TurnChange::Started(Turn { id, speaker, start, end, text }));
+        self.turn = Some((id, person));
+        self.turn_count += 1;
     }
 
-    fn forget_voices(&mut self) {
-        let next_word = self.words_heard - LONGEST_DELAY;
-        let oldest = match self.waiting.front() {
-            Some(WaitingWord { word, speaker: None }) => next_word.min(word.start),
-            _ => next_word,
-        };
-        let count = frame(oldest - LATENESS - SEARCH).saturating_sub(self.forgotten).min(self.voices.len());
-        self.voices.drain(..count);
-        self.forgotten += count;
-    }
-
-    /// Who talks most during a word, or else the nearest voice around it, or else whoever spoke last. Nothing when the
-    /// voices to decide that are still to come.
-    fn speaker_of(&self, word: &Word, is_final: bool) -> Option<SpeakerId> {
-        if self.is_one_person {
-            return Some(SpeakerId(0));
-        }
-        let start = word.start - LATENESS;
-        let end = word.end.min(word.start + LONGEST_WORD) - LATENESS;
-        let mut margin = 0.0;
-        while margin <= SEARCH {
-            let first = frame(start - margin);
-            let last = frame(end + margin).max(first + 1);
-            if !is_final && last > self.voices_known {
-                return None;
-            }
-            if let Some(speaker) = self.loudest(first, last) {
-                return Some(speaker);
-            }
-            margin += SEARCH_STEP;
-        }
-        Some(self.transcript.turns.last().map_or(SpeakerId(0), |turn| turn.speaker))
-    }
-
-    fn loudest(&self, first: usize, last: usize) -> Option<SpeakerId> {
-        let last = last.saturating_sub(self.forgotten).min(self.voices.len());
-        let first = first.saturating_sub(self.forgotten).min(last);
-        let (mut totals, mut peak) = ([0.0; MOST_SPEAKERS], 0.0_f32);
-        for voices in self.voices.range(first..last) {
-            for (total, voice) in totals.iter_mut().zip(voices) {
-                *total += voice;
-                peak = peak.max(*voice);
+    /// Who talks most during a word, or else the nearest voice around it, or else whoever spoke last.
+    fn person_of(&self, word: &Word, is_final: bool) -> Result<Person, NotHeardYet> {
+        if !self.is_one_person {
+            let end = word.end.min(word.start + LONGEST_WORD);
+            for margin in (0..=SEARCH).step_by(SEARCH_STEP) {
+                let start = word.start.saturating_sub(LATENESS + margin);
+                let end = (end + margin).saturating_sub(LATENESS);
+                if let Some(person) = self.voices.loudest(start, end, is_final)? {
+                    return Ok(person);
+                }
             }
         }
-        // Reversed, because `max_by` takes the last of equals and the first Speaker should win.
-        let loudest = (0..MOST_SPEAKERS).rev().max_by(|a, b| totals[*a].total_cmp(&totals[*b]))?;
-        (peak > VOICE).then_some(SpeakerId(loudest as u32))
+        Ok(self.turn.map_or(0, |(_, person)| person))
     }
-}
-
-/// The frame that starts nearest to this moment. Rounding down would put 0.29 in frame 28.
-fn nearest_frame(seconds: f64) -> usize {
-    (seconds * FRAMES_PER_SECOND).round() as usize
-}
-
-/// The frame at this moment. Moments before the recording are the first frame.
-fn frame(seconds: f64) -> usize {
-    (seconds * FRAMES_PER_SECOND) as usize
 }

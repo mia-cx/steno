@@ -5,6 +5,7 @@ pub mod pause;
 mod sound;
 pub mod transcript;
 pub mod turns;
+mod voices;
 pub mod word_lists;
 
 /// Every speech model hears mono audio at this rate, as `f32` samples from -1 to 1.
