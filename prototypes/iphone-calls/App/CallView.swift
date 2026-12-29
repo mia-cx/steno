@@ -3,13 +3,31 @@ import SwiftUI
 
 struct CallView: View {
     @Bindable var recorder: Recorder
+    @State private var showsWords = false
+    @State private var showsRaw = false
 
     var body: some View {
         NavigationStack {
-            TranscriptView(transcript: recorder.transcript, isRecording: recorder.phase == .recording, isJustMe: recorder.isJustMe)
+            TranscriptView(transcript: recorder.transcript, isRecording: recorder.phase == .recording, isJustMe: recorder.isJustMe, cleaning: showsRaw ? nil : recorder.cleaning)
                 .navigationTitle("Steno")
                 .toolbar {
-                    if recorder.phase == .idle { languageMenu }
+                    if recorder.phase == .idle {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Words", systemImage: "character.book.closed") { showsWords = true }
+                        }
+                        ToolbarItem(placement: .topBarTrailing) { languageMenu }
+                    }
+                }
+                .sheet(isPresented: $showsWords) { WordListsView(lists: $recorder.lists) }
+                .safeAreaInset(edge: .top) {
+                    if !recorder.transcript.lines.isEmpty {
+                        Picker("Transcript", selection: $showsRaw) {
+                            Text("Cleaned").tag(false)
+                            Text("Raw").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal)
+                    }
                 }
                 .safeAreaInset(edge: .bottom) { controls.padding().background(.bar) }
         }
@@ -103,6 +121,7 @@ private struct TranscriptView: View {
     let transcript: Transcript
     let isRecording: Bool
     let isJustMe: Bool
+    let cleaning: Cleaning?
     /// The first words have no Speaker yet, so they show with the first one.
     private var shownLines: [Line] {
         guard transcript.lines.isEmpty, !transcript.pending.isEmpty else { return transcript.lines }
@@ -111,9 +130,10 @@ private struct TranscriptView: View {
 
     /// The newest words show with whoever spoke last, until it's clear whose they are.
     private func text(of line: Line) -> Text {
-        guard line.id == shownLines.last?.id, !transcript.pending.isEmpty else { return Text(line.text) }
+        let text = cleaning?.text(of: line) ?? line.text
+        guard line.id == shownLines.last?.id, !transcript.pending.isEmpty else { return Text(text) }
         let pending = Text(transcript.pending).foregroundStyle(.secondary)
-        return line.text.isEmpty ? pending : Text("\(Text(line.text)) \(pending)")
+        return text.isEmpty ? pending : Text("\(Text(text)) \(pending)")
     }
 
     private static let colors: [Color] = [.blue, .orange, .green, .purple, .pink, .teal, .brown, .indigo]

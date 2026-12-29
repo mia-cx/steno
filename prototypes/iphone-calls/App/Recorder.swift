@@ -83,6 +83,16 @@ final class Recorder {
         }
     }
 
+    var lists = Recorder.savedLists() {
+        didSet { try? JSONEncoder().encode(lists).write(to: Self.listsFile) }
+    }
+    private(set) var cleaning: Cleaning?
+
+    private static let listsFile = URL.documentsDirectory.appending(path: "words.json")
+    private static func savedLists() -> WordLists {
+        (try? JSONDecoder().decode(WordLists.self, from: Data(contentsOf: listsFile))) ?? WordLists()
+    }
+
     private let engine = CallEngine()
     private let audio = AVAudioEngine()
     private let folderForModels = URL.applicationSupportDirectory.appending(path: "Models")
@@ -172,6 +182,8 @@ final class Recorder {
         do {
             (transcript, result, samples) = (Transcript(), nil, [])
             (captured, heard, busy, lag) = (0, 0, 0, 0)
+            cleaning?.stop()
+            cleaning = Cleaning(lists: lists, isJustMe: isJustMe)
             startBattery = UIDevice.current.batteryLevel
             folder = URL.documentsDirectory.appending(path: startedAt.formatted(.iso8601).replacingOccurrences(of: ":", with: "-"))
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -219,6 +231,7 @@ final class Recorder {
             let started = Date()
             do {
                 transcript = try await engine.hear(piece.samples)
+                cleaning?.update(transcript)
             } catch {
                 outcome.error = "\(error) after \(Int(heard)) s, \(state)"
                 continue
@@ -241,7 +254,9 @@ final class Recorder {
         if outcome.error == nil {
             do { transcript = try await engine.finish() } catch { outcome.error = "\(error) at the end" }
         }
+        cleaning?.update(transcript, isFinished: true)
         save(outcome)
+        if let cleaning { Task { await saveCleaned(cleaning, transcript, in: folder) } }
     }
 
     func stop() async {
@@ -256,6 +271,18 @@ final class Recorder {
         (input, hearing) = (nil, nil)
         try? AVAudioSession.sharedInstance().setActive(false)
         phase = .idle
+    }
+
+    private func saveCleaned(_ cleaning: Cleaning, _ transcript: Transcript, in folder: URL) async {
+        struct Cleaned: Codable {
+            var report: Cleaning.Report
+            var lines: [Line]
+        }
+        await cleaning.finish()
+        let lines = transcript.lines.map { line in
+            Line(id: line.id, speaker: line.speaker, start: line.start, end: line.end, text: cleaning.text(of: line))
+        }
+        try? JSONEncoder().encode(Cleaned(report: cleaning.report, lines: lines)).write(to: folder.appending(path: "cleaned.json"))
     }
 
     private func sample(_ state: String) -> Sample {

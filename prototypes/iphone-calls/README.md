@@ -2,9 +2,9 @@
 
 A throwaway app for [issue 26](https://github.com/mia-cx/steno/issues/26). It records the people around the phone, writes down what they say and tells the Speakers apart, all on the phone.
 
-- `Core` is the shared part: Nemotron Labs Unified for words and Nemotron 3 Diarization for Speakers, through [FluidAudio](https://github.com/FluidInference/FluidAudio) on the Neural Engine. `check` plays a WAV file through it on the Mac.
+- `Core` is the shared part: Nemotron Labs Unified for words and Nemotron 3 Diarization for Speakers, through [FluidAudio](https://github.com/FluidInference/FluidAudio) on the Neural Engine. `check` plays a WAV file through it on the Mac, and `clean` cleans the transcript that comes out.
 - `App` is the iPhone app. It downloads 0.7 GB of models on first use.
-- Every recording keeps `audio.caf`, `transcript.json` and `report.json` in the app's Documents folder. The report has the delay, memory, battery and heat every 5 seconds, and whether the phone was locked.
+- Every recording keeps `audio.caf`, `transcript.json`, `cleaned.json` and `report.json` in the app's Documents folder. The report has the delay, memory, battery and heat every 5 seconds, and whether the phone was locked.
 
 ## Results on the Mac (29 December 2026, base M4)
 
@@ -36,11 +36,25 @@ The words model drops the first words when the language changes, and sticks the 
 
 ## Names and clean-up
 
-Tried on the Mac, on ten minutes of a podcast that the iPhone recorded. The words model wrote "Sonic 4.5" for "Sonnet 4.5" and "Ivy and Bob" for "IBM Bob".
+The words model wrote "Sonic 4.5" for "Sonnet 4.5" and "Ivy and Bob" for "IBM Bob" in a podcast that the iPhone recorded. The app cleans every turn while people talk, in this order:
 
-- **Dictionary by sound:** a second small model (English only, about 130 MB) listens for the dictionary's words. It fixed "Sonic 4.5" all four times, but also turned "bottleneck" into "Steno". In that recording, a swap was right when it scored at least 4 points better on sound and had the same digits: that kept all 11 right swaps and 2 wrong ones out of 24. The limit was picked on this one recording, so it needs others. It missed "Ivy and Bob".
-- **Clean-up by a small text model:** Apple's own on-device model needs no download. With the whole conversation as context it fixed punctuation and capitals in about a second per turn. It fixed "Sonic" only with the dictionary, and without it once put a word into a good sentence. Qwen3.5 2B did about the same.
-- **Letting those models choose between two versions** failed: both mostly answered "A".
+1. **Corrections** change a word that is always heard wrong.
+2. **The dictionary** fixes a term of several words when one of them was heard right and the others sound like it.
+3. **Apple's own on-device model** fixes other misheard words, punctuation and capitals, and drops hesitations. It knows the dictionary, and needs no download.
+4. **A guard** undoes what the model may not do: adding, leaving out or replacing words that sound different. When it rewrote or translated a piece, that piece stays as it was.
+5. **Text replacements** turn a short phrase into a longer text, with "Just me" only.
+
+Tried on the Mac with `clean`, on ten minutes of that podcast and on two minutes of mixed Dutch and English:
+
+- All changes that were left in the podcast were right: "Sonic", "saunic" and "sauna" became "Sonnet", "Aster" became "Astra", "edding" became "editing". The rules were made with this recording, so they need others.
+- Without the guard the model repeated earlier text, turned "Bob" into "Bobalytics", and translated the Dutch.
+- "Ivy and Bob" stays wrong, until it is a correction.
+- A piece of 25 to 60 words takes about 0.5 seconds, and 1.3 at most.
+
+What didn't work:
+
+- **A second speech model that listens for the dictionary's words** fixed "Sonic 4.5" too, but turned "bottleneck" into "Steno", costs about 130 MB, and knows only English.
+- **Letting a small model choose between two versions** of a sentence: Apple's and Qwen3.5 2B both mostly answered "A".
 
 ## Run it
 
