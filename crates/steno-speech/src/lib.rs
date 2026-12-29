@@ -35,6 +35,8 @@ pub enum Error {
     Download(#[from] ureq::Error),
     #[error("{0}")]
     File(#[from] std::io::Error),
+    #[error("the download was stopped")]
+    Stopped,
     /// The file is deleted, so the next try starts from nothing.
     #[error("{0} arrived damaged")]
     Damaged(&'static str),

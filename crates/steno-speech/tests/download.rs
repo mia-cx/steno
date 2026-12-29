@@ -4,6 +4,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Write},
     net::TcpListener,
+    ops::ControlFlow::{Break, Continue},
 };
 
 use steno_speech::{Error, ModelFile, download};
@@ -42,19 +43,33 @@ fn goes_on_where_a_broken_download_stopped() {
     let folder = tempfile::tempdir().unwrap();
     let file = file(serve(&[7, usize::MAX]), SHA256);
 
-    assert!(download(&file, folder.path(), |_| {}).is_err());
+    assert!(download(&file, folder.path(), |_| Continue(())).is_err());
     assert!(!folder.path().join("model.gguf").exists(), "half a file must not look complete");
 
     let mut seen = Vec::new();
-    let path = download(&file, folder.path(), |bytes| seen.push(bytes)).unwrap();
+    let path = download(&file, folder.path(), |bytes| {
+        seen.push(bytes);
+        Continue(())
+    })
+    .unwrap();
     assert_eq!(fs::read(path).unwrap(), CONTENT);
     assert_eq!((seen.first(), seen.last()), (Some(&7), Some(&(CONTENT.len() as u64))));
 }
 
 #[test]
+fn can_be_stopped_and_goes_on_later() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = file(serve(&[usize::MAX, usize::MAX]), SHA256);
+    let stopped = download(&file, folder.path(), |bytes| if bytes > 0 { Break(()) } else { Continue(()) });
+    assert!(matches!(stopped, Err(Error::Stopped)));
+    // Everything had arrived, so there is nothing left to ask for.
+    assert_eq!(fs::read(download(&file, folder.path(), |_| Break(())).unwrap()).unwrap(), CONTENT);
+}
+
+#[test]
 fn throws_away_a_file_with_the_wrong_hash() {
     let folder = tempfile::tempdir().unwrap();
-    let result = download(&file(serve(&[usize::MAX]), "00"), folder.path(), |_| {});
+    let result = download(&file(serve(&[usize::MAX]), "00"), folder.path(), |_| Continue(()));
     assert!(matches!(result, Err(Error::Damaged("model.gguf"))));
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
 }

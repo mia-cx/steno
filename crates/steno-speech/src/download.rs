@@ -1,6 +1,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
+    ops::ControlFlow,
     path::{Path, PathBuf},
 };
 
@@ -44,9 +45,9 @@ impl ModelFile {
 
 /// Gets a model file into `folder` and returns where it is, at once when it is there already.
 ///
-/// `progress` hears how many bytes there are so far. What a stopped download got stays beside it as `.part`, and the
-/// next try goes on from there. The file gets its own name only when it is complete and its hash is right.
-pub fn download(file: &ModelFile, folder: &Path, mut progress: impl FnMut(u64)) -> Result<PathBuf> {
+/// `progress` hears how many bytes there are so far, and can stop it there. What a stopped download got stays beside it
+/// as `.part`, and the next try goes on from there. The file gets its own name only when it is complete and its hash is right.
+pub fn download(file: &ModelFile, folder: &Path, mut progress: impl FnMut(u64) -> ControlFlow<()>) -> Result<PathBuf> {
     let path = folder.join(file.name);
     if path.exists() {
         return Ok(path);
@@ -69,7 +70,9 @@ pub fn download(file: &ModelFile, folder: &Path, mut progress: impl FnMut(u64)) 
         let mut body = response.body_mut().as_reader();
         let mut buffer = vec![0; 1 << 16];
         loop {
-            progress(have);
+            if progress(have).is_break() {
+                return Err(Error::Stopped);
+            }
             let count = body.read(&mut buffer)?;
             if count == 0 {
                 break;

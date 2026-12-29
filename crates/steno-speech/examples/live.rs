@@ -9,6 +9,7 @@
 //! instead of for people. It gets the models it misses first.
 
 use std::{
+    ops::ControlFlow,
     path::Path,
     process::Command,
     time::{Duration, Instant},
@@ -35,7 +36,10 @@ fn main() -> Result<()> {
     let delay = if has("short") { Delay::Short } else { Delay::Long };
     let samples = read(Path::new(sound))?;
     let get = |file: ModelFile| {
-        let percent = |bytes| eprint!("\r{} {}%", file.name, bytes * 100 / file.bytes);
+        let percent = |bytes| {
+            eprint!("\r{} {}%", file.name, bytes * 100 / file.bytes);
+            ControlFlow::Continue(())
+        };
         download(&file, Path::new(folder), percent)
     };
 
