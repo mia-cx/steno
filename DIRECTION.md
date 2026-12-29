@@ -41,6 +41,7 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - For text models, Steno uses a llama server that already runs on this Mac and starts its own when there is none. It checks that the port really answers as llama. A shared llama service gets asked to load Steno's model. A plain server without that model is left alone, and Steno starts its own beside it. Settings can force either choice or name an OpenAI-compatible server elsewhere.
 - Speech models always run inside Steno.
 - Every Stage has its own setting, such as local transcription with cloud Artifacts.
+- The Models page is one table of supported Hugging Face models. It greys out or hides what doesn't work for a Mode or doesn't fit the Mac, and shows which models can learn the owner's style on it.
 - Local speech and text models run from GGUF files, with many models to choose from. Apple Silicon is supported from the start.
 - Cloud models are reached with the owner's API key, or through a Harness such as Claude Code, Codex or T3 Code.
 - Steno drives a Harness the way T3 Code does: it sends context and prompts to the installed tool and never handles its Claude or ChatGPT login.
