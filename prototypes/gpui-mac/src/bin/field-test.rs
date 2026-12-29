@@ -2,6 +2,16 @@
 //! cursor is, and measures what the overlay does. Start the app with `--selftest overlay` first.
 #[path = "../ax.rs"]
 mod ax;
+#[path = "../clipboard.rs"]
+mod clipboard;
+#[path = "../insert.rs"]
+mod insert;
+#[path = "insert_test.rs"]
+mod insert_test;
+#[path = "../keys.rs"]
+mod keys;
+#[path = "../notices.rs"]
+mod notices;
 
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
@@ -14,6 +24,8 @@ use std::{io::Write, net::UdpSocket, sync::mpsc, time::{Duration, Instant}};
 
 const LOG: &str = "/tmp/steno-prototype.log";
 const STEPS: usize = 240;
+/// Where the insertion test puts its window.
+const SAMPLE_AT: (f64, f64) = (200., 260.);
 
 fn log(line: &str) {
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(LOG) {
@@ -112,6 +124,14 @@ fn positions(mtm: MainThreadMarker) -> bool {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("describe") {
+        println!("{}", insert_test::describe(&std::env::args().nth(2).expect("clipboard name")));
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("insert") {
+        let right = insert_test::run(&std::env::args().nth(2).unwrap_or_default(), MainThreadMarker::new().expect("main thread"));
+        std::process::exit(!right as i32);
+    }
     if std::env::args().nth(1).as_deref() == Some("positions") {
         let right = positions(MainThreadMarker::new().expect("main thread"));
         std::process::exit(!right as i32);
