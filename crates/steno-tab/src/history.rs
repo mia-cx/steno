@@ -110,53 +110,58 @@ pub enum By {
     Suggestion,
 }
 
+/// One change at the cursor.
+#[derive(Debug)]
+pub(crate) struct Change {
+    pub by: By,
+    pub from: Field,
+    pub to: Field,
+    pub deleted: String,
+    pub inserted: String,
+    pub at: Time,
+    /// Whether it may go into the history.
+    pub record: bool,
+}
+
 /// Collects changes into episodes.
 #[derive(Debug, Default)]
 pub(crate) struct History {
     open: Option<Episode>,
-    /// The length of the text before the cursor after the last change. A change somewhere else starts a new edit.
-    cursor: usize,
+    /// The field after the last change. A change that starts from anything else is a new edit.
+    last: Field,
 }
 
 impl History {
-    /// Notes that a field went from `old` to `new`.
-    pub fn record(&mut self, by: By, old: &Field, new: &Field, change: (&str, &str), place: &Place, now: Time) {
-        let (deleted, inserted) = change;
+    pub fn record(&mut self, change: Change, place: &Place) {
+        let Change { by, from, to, deleted, inserted, at, .. } = change;
         let episode = self.open.get_or_insert_with(|| Episode {
-            start: old.text(),
+            start: from.text(),
             end: String::new(),
             edits: Vec::new(),
             place: place.clone(),
             ending: Ending::Idle,
         });
-        let goes_on = by == By::Typed && old.selected.is_empty() && self.cursor == old.before.len();
-        let last = episode.edits.last_mut().filter(|last| goes_on && last.by == By::Typed);
-        match last {
+        let goes_on = by == By::Typed && from.selected.is_empty() && self.last == from;
+        match episode.edits.last_mut().filter(|last| goes_on && last.by == By::Typed) {
             Some(last) if deleted.is_empty() && !last.inserted.is_empty() => {
-                last.inserted += inserted;
-                last.at = now;
+                last.inserted += &inserted;
+                last.at = at;
             }
             Some(last) if inserted.is_empty() && last.inserted.is_empty() => {
-                let backward = new.before.len() < old.before.len();
-                last.deleted.insert_str(if backward { 0 } else { last.deleted.len() }, deleted);
-                last.at = now;
+                let backward = to.before.len() < from.before.len();
+                last.deleted.insert_str(if backward { 0 } else { last.deleted.len() }, &deleted);
+                last.at = at;
             }
-            _ => episode.edits.push(Edit {
-                by,
-                before: tail(&old.before, BEFORE_KEPT).into(),
-                deleted: deleted.into(),
-                inserted: inserted.into(),
-                at: now,
-            }),
+            _ => episode.edits.push(Edit { by, before: tail(&from.before, BEFORE_KEPT).into(), deleted, inserted, at }),
         }
-        episode.end = new.text();
-        self.cursor = new.before.len();
+        episode.end = to.text();
+        self.last = to;
     }
 
     /// Takes in the text that the app read from the same field.
     pub fn read(&mut self, text: String) -> Option<Learned> {
         let episode = self.open.as_mut()?;
-        if text.is_empty() && !episode.end.is_empty() {
+        if text.trim().is_empty() && !episode.end.trim().is_empty() {
             return self.finish(Ending::Cleared);
         }
         episode.end = text;

@@ -2,10 +2,12 @@
 
 use std::time::Duration;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::Time;
 use crate::clean::half_word;
 use crate::field::{Field, Place};
-use crate::history::{By, Ending, History, How, Learned, Passage, passage};
+use crate::history::{By, Change, Ending, History, How, Learned, Passage, passage};
 use crate::text::end_of_word;
 use crate::words::WordModel;
 
@@ -20,6 +22,12 @@ const FEW_WORDS_LEFT: usize = 2;
 const UNDO_TIME: Time = 5.0;
 /// Reading a field fails now and then. After this many times in a row, the field is really gone.
 const FAILED_READS: u32 = 3;
+/// An app shows a key or a suggestion within this many seconds. After that, what it shows is right.
+const SLOWEST_APP: Time = 1.0;
+/// Without keys, more letters than somebody can type since the last read are a paste, or come from the app.
+const LETTERS_PER_SECOND: f64 = 20.0;
+/// Reads don't come at even times, so this many letters are always fine.
+const SPARE_LETTERS: f64 = 2.0;
 
 /// The field that has the cursor, as the app read it.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +36,9 @@ pub struct Focus {
     pub id: String,
     pub place: Place,
     pub field: Field,
+    /// Whether the text holds letters that are still being put together, as for Japanese or an accent. Nothing counts
+    /// until they are done.
+    pub composing: bool,
 }
 
 /// What a key does to the text.
@@ -38,6 +49,7 @@ pub enum Key {
     /// Deletes forward.
     Delete,
     /// Return without Shift or Option, which sends a message in many fields. With one of those, it is `Text("\n")`.
+    /// Read the field right before giving this key: what no read has shown stays out of the history.
     Return,
     /// Anything that can change the text or move the cursor in another way: shortcuts, arrows, the mouse. Steno's own
     /// shortcuts and screenshots don't count.
@@ -68,7 +80,8 @@ pub struct Taken {
     /// Insert this in the field, and don't give it to [`Tab::key`].
     pub text: String,
     pub ask: Option<Question>,
-    /// Only counts once the text is surely in the field. Otherwise drop it, and call [`Tab::write_failed`].
+    /// Only counts once the text is surely in the field. Give the read that shows it to [`Tab::read`] too. If the
+    /// text didn't get there, drop this and call [`Tab::write_failed`].
     pub learned: Learned,
 }
 
@@ -77,15 +90,22 @@ pub struct Taken {
 pub struct Tab {
     /// What suggests the owner's own words, before the model is asked.
     pub words: WordModel,
+    /// Set this when the system gives Steno no keys in this app. Reads then tell what was typed, and [`Tab::key`]
+    /// isn't needed.
+    pub reads_only: bool,
+    /// Holds the field as it has to be after everything in `unseen`.
     focus: Option<Focus>,
+    /// The changes that no read has shown yet, the oldest first.
+    unseen: Vec<Change>,
+    last_read: Time,
     /// The text may have changed in a way that the keys don't tell, so nothing counts until the next read.
     lost: bool,
     failed_reads: u32,
     current: Option<Suggestion>,
     /// Comes after the current one, asked for in advance.
     next: Option<Suggestion>,
-    /// The last suggestion that was taken, with all the text that stood before it.
-    taken: Option<(String, Passage)>,
+    /// The last suggestion that was taken, with the field from before that.
+    taken: Option<(Field, Passage)>,
     history: History,
     last_id: u64,
 }
@@ -112,7 +132,8 @@ impl Suggestion {
 impl Tab {
     /// What to show behind the cursor now.
     pub fn suggestion(&self) -> Option<&str> {
-        self.current.as_ref()?.left(&self.focus.as_ref()?.field).filter(|left| !left.is_empty())
+        let focus = self.focus.as_ref().filter(|focus| !focus.composing)?;
+        self.current.as_ref()?.left(&focus.field).filter(|left| !left.is_empty())
     }
 
     /// Whether the answer to a question is still welcome. If not, don't ask it, or stop the model.
@@ -124,6 +145,9 @@ impl Tab {
     pub fn key(&mut self, key: Key, now: Time) -> Step {
         let mut step = Step::default();
         let Some(focus) = self.focus.as_mut().filter(|_| !self.lost) else { return step };
+        if focus.composing && key != Key::Other {
+            return step;
+        }
         let old = focus.field.clone();
         let sends = focus.place.kind.sends_on_return();
         let (deleted, inserted) = match &key {
@@ -136,58 +160,137 @@ impl Tab {
         if deleted.is_empty() && inserted.is_empty() {
             if key == Key::Return {
                 step.learned.extend(self.history.finish(Ending::Sent));
+                self.unseen.clear();
             }
             self.lost = true;
             self.forget();
             return step;
         }
-        // While reads fail, the cursor may be in a password field.
-        if self.failed_reads == 0 {
-            self.history.record(By::Typed, &old, &focus.field, (&deleted, inserted), &focus.place, now);
-        }
-        if inserted.is_empty() {
-            self.check_undone(now, &mut step);
-            self.ask(now, &mut step);
-        } else {
-            self.taken = None;
-            self.follow(false, now, &mut step);
-        }
+        let change = Change {
+            by: By::Typed,
+            from: old,
+            to: focus.field.clone(),
+            deleted,
+            inserted: inserted.into(),
+            at: now,
+            record: self.failed_reads == 0,
+        };
+        self.react(&change, now, &mut step);
+        self.unseen.push(change);
         step
     }
 
-    /// Takes in the field as it is now. Call it when the cursor may have moved to another field, after
-    /// [`Key::Other`], and a few times per second.
+    /// Takes in the field as it is now. Call it when the field says that it changed, when the cursor may have moved to
+    /// another field, after [`Key::Other`], and a few times per second.
     pub fn read(&mut self, focus: Focus, now: Time) -> Step {
         let mut step = Step::default();
+        let Some(mut old) = self.focus.take_if(|old| old.id == focus.id) else {
+            step = self.leave();
+            // Letters that are half done can't be told from the text that was there already.
+            self.lost = focus.composing;
+            self.failed_reads = 0;
+            self.last_read = now;
+            self.focus = Some(focus);
+            if !self.lost {
+                self.ask(now, &mut step);
+            }
+            return step;
+        };
+        if focus.composing {
+            // The last keys went into these letters, so they come back in the read that shows the result.
+            while let Some(change) = self.unseen.pop_if(|change| change.by == By::Typed) {
+                old.field = change.from;
+            }
+            self.focus = Some(Focus { composing: true, ..old });
+            return step;
+        }
         let failed = std::mem::take(&mut self.failed_reads) > 0;
         let lost = std::mem::take(&mut self.lost);
-        if self.focus.as_ref().is_none_or(|old| old.id != focus.id) {
-            step = self.leave();
-            self.focus = Some(focus);
-            self.ask(now, &mut step);
-            return step;
+        let pause = now - std::mem::replace(&mut self.last_read, now);
+        let mut typed = (self.reads_only || old.composing) && !failed && !lost;
+
+        let mut unseen = std::mem::take(&mut self.unseen);
+        let shown = |change: &Change| change.from == focus.field;
+        let newest = (old.field == focus.field).then_some(unseen.len());
+        if let Some(last) = newest.or_else(|| unseen.iter().rposition(shown)) {
+            let missing = unseen.split_off(last);
+            // Keys that ended where they began may have gone somewhere else.
+            unseen.truncate(unseen.iter().position(shown).unwrap_or(last));
+            self.record(unseen, &old.place, &mut step);
+            if missing.last().is_some_and(|change| !lost && now - change.at <= SLOWEST_APP) {
+                let unsure = missing.iter().any(|change| change.by == By::Typed);
+                self.unseen = missing;
+                self.focus = Some(Focus { composing: false, ..old });
+                // This read says nothing yet about what came in while reads failed.
+                self.failed_reads = u32::from(failed);
+                if unsure && self.current.as_ref().is_some_and(|current| current.text.is_empty()) {
+                    self.ask(now, &mut step);
+                }
+                return step;
+            }
+            typed &= missing.is_empty();
+            self.taken.take_if(|_| missing.iter().any(|change| change.by == By::Suggestion));
+        } else if typed {
+            self.record(unseen, &old.place, &mut step);
+        } else {
+            self.taken.take_if(|_| unseen.iter().any(|change| change.by == By::Suggestion));
         }
+
         step.learned.extend(self.history.finish_if_idle(now));
-        step.learned.extend(self.history.read(focus.field.text()));
-        // An app can be slow to show what was typed, so the keys are right as long as they follow a suggestion.
-        if !lost && self.current.as_ref().is_some_and(|current| !current.text.is_empty()) {
+        let text = focus.field.text();
+        let difference = old.field.difference(&focus.field);
+        let Some((from, deleted, inserted)) = difference else {
+            step.learned.extend(self.history.read(text));
+            let ask = old.field != focus.field || ((failed || old.composing) && self.current.is_none());
+            self.focus = Some(focus);
+            if ask {
+                self.ask(now, &mut step);
+            }
             return step;
+        };
+        // A field that is emptied all at once was sent or cleared, and one letter less is just Backspace.
+        let one_letter = inserted.is_empty() && deleted.graphemes(true).count() == 1;
+        typed &= one_letter || !text.trim().is_empty();
+        typed &= inserted.chars().count() as f64 <= SPARE_LETTERS + pause * LETTERS_PER_SECOND;
+        if !(typed && one_letter) {
+            step.learned.extend(self.history.read(text));
         }
-        let changed = self.focus.as_ref().is_some_and(|old| old.field != focus.field);
+        let change = Change { by: By::Typed, from, to: focus.field.clone(), deleted, inserted, at: now, record: typed };
         self.focus = Some(focus);
-        if lost {
-            self.check_undone(now, &mut step);
+        if let Some(current) = self.current.as_mut().filter(|_| !typed) {
+            current.learned = true;
         }
-        if changed || (failed && self.current.is_none()) {
-            self.ask(now, &mut step);
-        }
+        self.react(&change, now, &mut step);
+        self.record(vec![change], &old.place, &mut step);
         step
+    }
+
+    /// Puts changes in the history, now that a read has shown them.
+    fn record(&mut self, changes: Vec<Change>, place: &Place, step: &mut Step) {
+        for change in changes.into_iter().filter(|change| change.record) {
+            step.learned.extend(self.history.finish_if_idle(change.at));
+            self.history.record(change, place);
+        }
+    }
+
+    /// Goes on with the suggestion or asks for a new one, after a change that isn't Steno's own.
+    fn react(&mut self, change: &Change, now: Time, step: &mut Step) {
+        if !change.deleted.is_empty() {
+            self.check_undone(change, now, step);
+        }
+        if change.inserted.is_empty() {
+            self.ask(now, step);
+        } else {
+            self.taken = None;
+            self.follow(false, now, step);
+        }
     }
 
     /// Notes that the field couldn't be read this time. A question that has no answer yet is dropped, because the last
     /// keys may have gone to a password field.
     pub fn read_failed(&mut self, now: Time) -> Step {
         self.failed_reads += 1;
+        self.unseen.iter_mut().for_each(|change| change.record = false);
         if self.failed_reads >= FAILED_READS || self.current.as_ref().is_some_and(|current| current.text.is_empty()) {
             self.forget();
         }
@@ -195,10 +298,12 @@ impl Tab {
     }
 
     /// Stops following. Call it when the cursor goes to an app or a field that Tab stays out of, or when the owner
-    /// turns Tab off.
+    /// turns Tab off. If the old field can still be read, read it first, because what no read has shown is forgotten.
     pub fn leave(&mut self) -> Step {
         self.forget();
         self.focus = None;
+        self.lost = false;
+        self.unseen.clear();
         self.taken = None;
         Step { ask: None, learned: self.history.finish(Ending::Left).into_iter().collect() }
     }
@@ -221,13 +326,18 @@ impl Tab {
         let (focus, current) = (self.focus.as_mut()?, self.current.as_mut()?);
         current.learned = true;
         let old = focus.field.clone();
-        let deleted = focus.field.insert(&text);
-        if self.failed_reads == 0 {
-            self.history.record(By::Suggestion, &old, &focus.field, (&deleted, &text), &focus.place, now);
-        }
+        self.unseen.push(Change {
+            by: By::Suggestion,
+            deleted: focus.field.insert(&text),
+            inserted: text.clone(),
+            from: old.clone(),
+            to: focus.field.clone(),
+            at: now,
+            record: self.failed_reads == 0,
+        });
         let passage = passage(How::Taken, &old.before, &text, &focus.place, now);
         let learned = Learned::Suggestion(passage.clone());
-        self.taken = Some((old.before, passage));
+        self.taken = Some((old, passage));
         let mut step = Step::default();
         self.follow(true, now, &mut step);
         Some(Taken { text, ask: step.ask, learned })
@@ -235,9 +345,13 @@ impl Tab {
 
     /// Notes that taken text didn't get into the field, or that nobody can tell. Read the field again after this.
     pub fn write_failed(&mut self) {
+        if let Some(failed) = self.unseen.iter().position(|change| change.by == By::Suggestion)
+            && let (Some(focus), Some(change)) = (&mut self.focus, self.unseen.drain(failed..).next())
+        {
+            focus.field = change.from;
+        }
         self.lost = true;
         self.taken = None;
-        self.history = History::default();
         self.forget();
     }
 
@@ -250,6 +364,11 @@ impl Tab {
             else {
                 continue;
             };
+            // The model turned out to repeat the prompt.
+            if text.is_empty() && !suggestion.text.is_empty() {
+                *slot = None;
+                continue;
+            }
             // Text that is on screen can grow, but never changes.
             if text.starts_with(&suggestion.text) {
                 suggestion.text = text.into();
@@ -295,8 +414,10 @@ impl Tab {
         if took && self.next.is_some() {
             self.current = self.next.take();
         } else if took || past.contains(char::is_whitespace) {
-            // Somebody who types a suggestion to its end is still busy with that word.
             self.ask(now, step);
+        } else if !past.is_empty() {
+            // Somebody who types on without a space is still busy with that word, and what comes after it is unknown.
+            self.next = None;
         }
     }
 
@@ -332,13 +453,16 @@ impl Tab {
         self.next = None;
     }
 
-    /// Learns that a suggestion was refused after all, when the text is back to what it was before it.
-    fn check_undone(&mut self, now: Time, step: &mut Step) {
-        let undone = |(before, taken): &mut (String, Passage)| {
-            now - taken.at <= UNDO_TIME && self.focus.as_ref().is_some_and(|focus| focus.field.before == *before)
-        };
-        if let Some((_, taken)) = self.taken.take_if(undone) {
-            step.learned.push(Learned::Suggestion(Passage { how: How::Undone, at: now, ..taken }));
+    /// Learns that a suggestion was refused after all, when a deletion takes all of it away.
+    fn check_undone(&mut self, change: &Change, now: Time, step: &mut Step) {
+        let Some((from, taken)) = &self.taken else { return };
+        let left = change.to.before.strip_suffix(change.inserted.as_str()).unwrap_or(&change.to.before);
+        let gone = from.after == change.to.after && from.before.starts_with(left);
+        // Autocorrect can put it back with the word before it, and a sent message takes everything with it.
+        let back = change.inserted.contains(taken.text.trim());
+        if gone && !back && now - taken.at <= UNDO_TIME && !change.to.text().trim().is_empty() {
+            step.learned.push(Learned::Suggestion(Passage { how: How::Undone, at: now, ..taken.clone() }));
+            self.taken = None;
         }
     }
 }

@@ -4,7 +4,12 @@ use steno_tab::{By, Ending, Episode, Field, Focus, How, Key, Kind, Learned, Pass
 
 fn focus_in(id: &str, kind: Kind, before: &str, after: &str) -> Focus {
     let field = Field { before: before.into(), selected: String::new(), after: after.into() };
-    Focus { id: id.into(), place: Place { app: Some("com.example.Chat".into()), kind, ..Place::default() }, field }
+    Focus {
+        id: id.into(),
+        place: Place { app: Some("com.example.Chat".into()), kind, ..Place::default() },
+        field,
+        composing: false,
+    }
 }
 
 fn focus(before: &str) -> Focus {
@@ -139,6 +144,16 @@ fn asks_for_the_next_suggestion_before_this_one_runs_out() {
 }
 
 #[test]
+fn typing_on_after_a_suggestion_stops_the_question_asked_in_advance() {
+    let (mut tab, _) = tab_with("thank", " you very much", true);
+    let next = tab.take_word(1.0).unwrap().ask.unwrap();
+    tab.key(text(" very much"), 1.1);
+    assert!(tab.wants(next.id));
+    tab.key(text("!"), 1.2);
+    assert!(!tab.wants(next.id));
+}
+
+#[test]
 fn asks_again_when_the_next_suggestion_came_back_empty() {
     let (mut tab, _) = tab_with("thank", " you", true);
     assert!(tab.take_all(1.0).unwrap().ask.is_some());
@@ -182,8 +197,15 @@ fn letters_typed_into_a_field_that_cannot_be_read_never_reach_the_model() {
     let question = tab.key(text("hunter2"), 0.1).ask.unwrap();
     tab.read_failed(0.2);
     assert!(!tab.wants(question.id));
+    assert_eq!(tab.leave().learned, []);
+
     // The same field after all.
-    assert!(tab.read(focus("mia"), 0.6).ask.is_some());
+    let mut tab = Tab::default();
+    tab.read(focus("mia"), 0.0);
+    tab.key(text("hunter2"), 0.1);
+    tab.read_failed(0.2);
+    assert!(tab.read(focus("mia"), 1.6).ask.is_some());
+    assert_eq!(tab.leave().learned, []);
 }
 
 #[test]
@@ -201,6 +223,8 @@ fn after_a_click_nothing_counts_until_the_field_is_read_again() {
     let (mut tab, _) = tab_with("dear team", " and all", true);
     tab.key(text(","), 1.0);
     tab.key(Key::Other, 1.1);
+    tab.read(focus("dear team,"), 1.15);
+    tab.key(Key::Other, 1.16);
     // This could be a password field by now.
     assert_eq!(tab.key(text("hunter2"), 1.2), Step::default());
     let step = tab.leave();
@@ -232,6 +256,7 @@ fn typing_becomes_one_edit_until_the_cursor_goes_elsewhere() {
     tab.read(focus("hel"), 0.0);
     tab.key(text("l"), 0.1);
     tab.key(text("o"), 0.2);
+    tab.read(focus("hello"), 0.3);
     let written = episode(tab.read(focus_in("other", Kind::Text, "different", ""), 1.0));
     assert_eq!((written.start.as_str(), written.end.as_str(), written.ending), ("hel", "hello", Ending::Left));
     assert_eq!(written.edits.len(), 1);
@@ -248,6 +273,7 @@ fn a_taken_suggestion_is_an_edit_of_its_own() {
     let step = Step { ask: None, learned: vec![tab.take_all(0.3).unwrap().learned] };
     assert_eq!(suggestions(&step), [(How::Taken, "pull requ", "est")]);
     tab.key(text("s"), 0.4);
+    tab.read(focus("pull requests"), 0.5);
     let edits = episode(tab.leave()).edits;
     let edits: Vec<_> = edits.iter().map(|edit| (edit.by, edit.inserted.as_str())).collect();
     assert_eq!(edits, [(By::Typed, "u"), (By::Suggestion, "est"), (By::Typed, "s")]);
@@ -271,10 +297,11 @@ fn deleted_text_is_kept() {
     tab.read(focus("Anythiings"), 0.0);
     tab.key(Key::Backspace, 0.1);
     tab.key(Key::Backspace, 0.2);
-    tab.key(text("g"), 0.3);
+    tab.key(text("k"), 0.3);
+    tab.read(focus("Anythiink"), 0.4);
     let edits = episode(tab.leave()).edits;
     let edits: Vec<_> = edits.iter().map(|edit| (edit.deleted.as_str(), edit.inserted.as_str())).collect();
-    assert_eq!(edits, [("gs", ""), ("", "g")]);
+    assert_eq!(edits, [("gs", ""), ("", "k")]);
 }
 
 #[test]
@@ -283,18 +310,21 @@ fn sending_or_clearing_a_message_ends_the_episode_with_its_text() {
     let mut tab = Tab::default();
     tab.read(message("see yo"), 0.0);
     tab.key(text("u"), 0.1);
+    tab.read(message("see you"), 0.2);
     let sent = episode(tab.key(Key::Return, 0.2));
     assert_eq!((sent.end.as_str(), sent.ending), ("see you", Ending::Sent));
 
     tab.read(message("see yo"), 1.0);
     tab.key(text("u"), 1.1);
-    let cleared = episode(tab.read(message(""), 1.2));
+    tab.read(message("see you"), 1.2);
+    let cleared = episode(tab.read(message(""), 1.3));
     assert_eq!((cleared.end.as_str(), cleared.ending), ("see you", Ending::Cleared));
 
     // In a document, Return is just a new line.
     let mut tab = Tab::default();
     tab.read(focus_in("page", Kind::Document, "see you", ""), 0.0);
     assert_eq!(tab.key(Key::Return, 0.1).learned, []);
+    tab.read(focus_in("page", Kind::Document, "see you\n", ""), 0.2);
     assert_eq!(episode(tab.leave()).end, "see you\n");
 }
 
@@ -330,8 +360,16 @@ fn deleting_a_suggestion_right_away_refuses_it() {
     // With a shortcut, such as Option-Backspace.
     let (mut tab, _) = tab_with("hello", " there", true);
     tab.take_word(1.0);
+    tab.read(focus("hello there"), 1.1);
     tab.key(Key::Other, 2.0);
     assert_eq!(suggestions(&tab.read(focus("hello"), 2.1)), [(How::Undone, "hello", " there")]);
+
+    // Moving the cursor back leaves it in the field.
+    let (mut tab, _) = tab_with("hello", " there", true);
+    tab.take_word(1.0);
+    tab.read(focus("hello there"), 1.1);
+    tab.key(Key::Other, 2.0);
+    assert_eq!(suggestions(&tab.read(focus_in("editor", Kind::Text, "hello", " there"), 2.1)), []);
 
     // Typing on means that it stays.
     let (mut tab, _) = tab_with("pull req", "uest", true);
@@ -357,4 +395,242 @@ fn suggests_the_owners_own_phrase_without_asking_the_model() {
     }
     assert_eq!(tab.read(focus("can you open a pull req"), 1.0).ask, None);
     assert_eq!(tab.suggestion(), Some("uest for this"));
+}
+
+#[test]
+fn a_read_that_is_behind_does_not_count_but_a_change_by_the_app_does() {
+    let (mut tab, _) = tab_with("thank", " you", true);
+    tab.key(text(" y"), 1.0);
+    tab.read(focus("thank"), 1.1);
+    assert_eq!(tab.leave().learned, [], "no read showed the last letters");
+
+    // Autocorrect.
+    let (mut tab, _) = tab_with("a form ", "to fill in", true);
+    let step = tab.read(focus("a from "), 1.0);
+    assert_eq!(step.ask.unwrap().before, "a from ");
+    assert_eq!(tab.suggestion(), None);
+
+    // An app that refuses a key is right in the end.
+    let (mut tab, _) = tab_with("thank", " you", true);
+    tab.key(text(" "), 1.0);
+    tab.read(focus("thank"), 1.5);
+    assert_eq!(tab.suggestion(), Some("you"));
+    assert_eq!(tab.read(focus("thank"), 2.5).ask.unwrap().before, "thank");
+}
+
+#[test]
+fn a_question_waits_until_a_read_shows_its_last_letters() {
+    let mut tab = Tab::default();
+    tab.read(focus("mia"), 0.0);
+    let first = tab.key(text("n"), 0.1).ask.unwrap();
+    let again = tab.read(focus("mia"), 0.15).ask.unwrap();
+    assert!(!tab.wants(first.id));
+    assert_eq!(again.before, "mian");
+    assert_eq!(tab.read(focus("mian"), 0.2).ask, None);
+    assert!(tab.wants(again.id));
+}
+
+#[test]
+fn an_edit_ends_where_the_app_changed_the_text() {
+    let mut tab = Tab::default();
+    tab.read(focus("say "), 0.0);
+    tab.key(text("a"), 0.1);
+    tab.read(focus("say a"), 0.2);
+    tab.key(Key::Other, 0.3);
+    tab.read(focus("ask b"), 0.4);
+    tab.key(text("c"), 0.5);
+    tab.read(focus("ask bc"), 0.6);
+    let edits = episode(tab.leave()).edits;
+    let edits: Vec<_> = edits.iter().map(|edit| (edit.before.as_str(), edit.inserted.as_str())).collect();
+    assert_eq!(edits, [("say ", "a"), ("ask b", "c")]);
+}
+
+#[test]
+fn a_failed_write_keeps_what_was_typed_before_it() {
+    let mut tab = Tab::default();
+    tab.read(focus("than"), 0.0);
+    let question = tab.key(text("k"), 0.1).ask.unwrap();
+    tab.answer(question.id, " you", true, 0.2);
+    tab.take_word(0.3);
+    tab.write_failed();
+    assert_eq!(tab.read(focus("thank"), 0.4).learned, []);
+    let written = episode(tab.leave());
+    assert_eq!((written.end.as_str(), written.edits.len()), ("thank", 1));
+}
+
+#[test]
+fn an_answer_that_turns_into_the_prompt_goes_away() {
+    let (mut tab, question) = tab_with("well", " I am not an", false);
+    tab.answer(question.id, "", false, 0.1);
+    assert_eq!(tab.suggestion(), None);
+    assert!(!tab.wants(question.id));
+}
+
+/// Like [`tab_with`], where the system gives no keys.
+fn reads_only(before: &str, answer: &str) -> Tab {
+    let (mut tab, _) = tab_with(before, answer, true);
+    tab.reads_only = true;
+    tab
+}
+
+fn edits(step: Step) -> Vec<(By, String, String, String)> {
+    episode(step).edits.into_iter().map(|edit| (edit.by, edit.before, edit.deleted, edit.inserted)).collect()
+}
+
+#[test]
+fn without_keys_reads_follow_a_suggestion_that_is_typed_along() {
+    let mut tab = reads_only("thank", " you very much");
+    for (before, left) in [("thank y", Some("ou very much")), ("thank you ver", Some("y much"))] {
+        assert_eq!(tab.read(focus(before), 1.0 + before.len() as f64 * 0.1).ask, None);
+        assert_eq!(tab.suggestion(), left);
+    }
+    let step = tab.read(focus("thank you very much"), 3.0);
+    assert_eq!((suggestions(&step), step.ask.clone()), (vec![(How::TypedAlong, "thank", " you very much")], None));
+    assert_eq!(tab.read(focus("thank you very much, "), 3.5).ask.unwrap().before, "thank you very much, ");
+    let typed = (By::Typed, "thank".into(), String::new(), " you very much, ".into());
+    assert_eq!(edits(tab.leave()), [typed]);
+}
+
+#[test]
+fn without_keys_other_text_and_deleting_ask_again() {
+    for before in ["thank n", "than", "thanks for", "Thank"] {
+        let mut tab = reads_only("thank", " you");
+        assert_eq!(tab.read(focus(before), 1.0).ask.unwrap().before, before);
+        assert_eq!(tab.suggestion(), None);
+    }
+    // So does moving the cursor, but nothing was typed.
+    let mut tab = reads_only("thank", " you");
+    let moved = focus_in("editor", Kind::Text, "than", "k");
+    assert_eq!(tab.read(moved, 1.0).ask.unwrap().before, "than");
+    assert_eq!(tab.leave().learned, []);
+}
+
+#[test]
+fn without_keys_deleting_a_taken_suggestion_refuses_it() {
+    let undo = |reads: &[(&str, f64)]| {
+        let mut tab = reads_only("pull req", "uest now");
+        tab.take_word(1.0);
+        let mut undone = 0;
+        for (before, now) in reads {
+            let step = tab.read(focus(before), *now);
+            undone += suggestions(&step).iter().filter(|(how, ..)| *how == How::Undone).count();
+        }
+        undone
+    };
+    assert_eq!(undo(&[("pull request", 1.1), ("pull reque", 1.5), ("pull req", 2.0), ("pull re", 2.1)]), 1);
+    assert_eq!(undo(&[("pull request", 1.1), ("pull ", 2.0)]), 1, "the whole word at once");
+    assert_eq!(undo(&[("pull request", 1.1), ("pull reason", 2.0)]), 1, "and other text already");
+    assert_eq!(undo(&[("pull request", 1.1), ("pull req", 7.0)]), 0, "much later");
+    assert_eq!(undo(&[("pull request", 1.1), ("pull requests", 1.5), ("pull req", 2.0)]), 0, "typed on");
+    assert_eq!(undo(&[("pull request", 1.1), ("Pull request ", 1.5)]), 0, "autocorrect");
+    assert_eq!(undo(&[("pull request", 1.1), ("", 1.5)]), 0, "sent");
+    assert_eq!(undo(&[("pull req", 1.1), ("pull request", 1.2)]), 0, "the app was slow to show it");
+}
+
+#[test]
+fn without_keys_a_taken_suggestion_is_not_taken_for_typing() {
+    let mut tab = reads_only("thank", " you very much");
+    tab.take_word(1.0);
+    // Still the old text, and then the suggestion with more letters behind it.
+    assert_eq!(tab.read(focus("thank"), 1.05).ask, None);
+    assert_eq!(tab.suggestion(), Some(" very much"));
+    tab.read(focus("thank you ve"), 1.4);
+    assert_eq!(tab.suggestion(), Some("ry much"));
+    let taken = (By::Suggestion, "thank".into(), String::new(), " you".into());
+    let typed = (By::Typed, "thank you".into(), String::new(), " ve".into());
+    assert_eq!(edits(tab.leave()), [taken, typed]);
+}
+
+#[test]
+fn without_keys_the_difference_between_two_reads_is_one_edit() {
+    let selected = |before: &str, selected: &str, after: &str| {
+        let mut focus = focus_in("editor", Kind::Text, before, after);
+        focus.field.selected = selected.into();
+        focus
+    };
+    let at = |before: &str, after: &str| selected(before, "", after);
+    let cases = [
+        ("typing in the middle", at("aa", "a"), at("aaa", "a"), ("aa", "", "a")),
+        ("Backspace", at("hello", "!"), at("hel", "!"), ("hello", "lo", "")),
+        ("deleting forward", at("hey", " you"), at("hey", "you"), ("hey", " ", "")),
+        ("typing over a selection", selected("hey ", "there", "!"), at("hey th", "!"), ("hey ", "there", "th")),
+        ("deleting a selection", selected("hey ", "there", "!"), at("hey ", "!"), ("hey ", "there", "")),
+        ("autocorrect", at("teh", ""), at("the ", ""), ("t", "eh", "he ")),
+        ("elsewhere", at("hey", " you"), at("hey you", " all"), ("", "", "")),
+        ("at another place", at("hey", " you"), at("hey you to", ""), ("hey you", "", " to")),
+        ("an emoji", at("hey👨‍👩‍👧", ""), at("hey", ""), ("hey👨‍👩‍👧", "👨‍👩‍👧", "")),
+    ];
+    for (name, first, second, (before, deleted, inserted)) in cases {
+        let mut tab = Tab::default();
+        tab.reads_only = true;
+        tab.read(first, 0.0);
+        tab.read(second, 0.4);
+        let step = tab.leave();
+        let edits = if step.learned.is_empty() { vec![] } else { edits(step) };
+        let expected = (By::Typed, before.to_string(), deleted.to_string(), inserted.to_string());
+        assert_eq!(edits, if name == "elsewhere" { vec![] } else { vec![expected] }, "{name}");
+    }
+}
+
+#[test]
+fn without_keys_only_what_a_person_can_type_counts_as_typed() {
+    let mut tab = Tab::default();
+    tab.reads_only = true;
+    tab.read(focus("a draft from before"), 0.0);
+    assert_eq!(tab.leave().learned, []);
+
+    tab.read(focus("see "), 1.0);
+    tab.read(focus("see https://example.com/a/long/address"), 1.4);
+    tab.read(focus("see https://example.com/a/long/address ok"), 1.8);
+    let written = episode(tab.leave());
+    assert_eq!(written.end, "see https://example.com/a/long/address ok");
+    assert_eq!((written.edits.len(), written.edits[0].inserted.as_str()), (1, " ok"));
+
+    // A message that was sent or cleared, and Backspace down to nothing.
+    let message = |before: &str| focus_in("chat", Kind::Message, before, "");
+    tab.read(message("see yo"), 2.0);
+    tab.read(message("see you"), 2.4);
+    let sent = episode(tab.read(message(""), 2.8));
+    assert_eq!((sent.end.as_str(), sent.ending, sent.edits.len()), ("see you", Ending::Cleared, 1));
+    tab.read(message("o"), 3.2);
+    assert_eq!(tab.read(message(""), 3.6).learned, []);
+}
+
+#[test]
+fn letters_that_are_still_being_put_together_do_not_count() {
+    let composing = |before: &str| Focus { composing: true, ..focus(before) };
+    for reads_only in [true, false] {
+        let (mut tab, _) = tab_with("see you at the caf", "é tomorrow", true);
+        tab.reads_only = reads_only;
+        if !reads_only {
+            tab.key(text("´"), 0.9);
+        }
+        assert_eq!(tab.read(composing("see you at the caf´"), 1.0), Step::default());
+        assert_eq!(tab.suggestion(), None);
+        assert_eq!(tab.take_word(1.1), None);
+        tab.key(text("e"), 1.2);
+        tab.read(focus("see you at the café"), 1.3);
+        // The first half of the accent, as a key, already differs from the suggestion.
+        assert_eq!(tab.suggestion(), reads_only.then_some(" tomorrow"));
+        let typed = (By::Typed, "see you at the caf".into(), String::new(), "é".into());
+        assert_eq!(edits(tab.leave()), [typed]);
+    }
+
+    // Starting halfway, nobody can tell what was there already.
+    let mut tab = Tab::default();
+    tab.reads_only = true;
+    assert_eq!(tab.read(composing("とうky"), 0.0), Step::default());
+    assert!(tab.read(focus("東京です"), 0.5).ask.is_some());
+    assert_eq!(tab.leave().learned, []);
+}
+
+#[test]
+fn without_keys_text_that_came_while_reads_failed_is_not_recorded() {
+    let mut tab = Tab::default();
+    tab.reads_only = true;
+    tab.read(focus("mia"), 0.0);
+    tab.read_failed(0.4);
+    let question = tab.read(focus("miahunter2"), 0.8).ask.unwrap();
+    assert_eq!(tab.leave().learned, []);
+    assert!(!tab.wants(question.id));
 }

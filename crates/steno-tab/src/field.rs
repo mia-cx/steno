@@ -55,6 +55,35 @@ impl Field {
     }
 }
 
+impl Field {
+    /// What happened at the cursor to get from this field to `new`, as the field right before that, the text that went
+    /// away and the text that came in. `None` when only the cursor moved, or when the text changed somewhere else.
+    pub(crate) fn difference(&self, new: &Self) -> Option<(Self, String, String)> {
+        let text = self.text();
+        if text == new.text() {
+            return None;
+        }
+        // Typing leaves the cursor behind the new text, so everything after the cursor was there already.
+        let old = text.strip_suffix(new.after.as_str())?;
+        // A selection was replaced as a whole, also when the new text starts with the same letters.
+        let replaced = !self.selected.is_empty() && !new.before.starts_with(old);
+        let kept = common_start(if replaced { &self.before } else { old }, &new.before);
+        let (deleted, inserted) = (&old[kept..], &new.before[kept..]);
+        if deleted.is_empty() && inserted.is_empty() {
+            return None;
+        }
+        let backspace = inserted.is_empty() && new.before.len() < self.before.len();
+        let (before, selected) = if backspace { (old, "") } else { (&old[..kept], deleted) };
+        let from = Self { before: before.into(), selected: selected.into(), after: new.after.clone() };
+        Some((from, deleted.into(), inserted.into()))
+    }
+}
+
+/// How many bytes two texts have in common at the start.
+fn common_start(left: &str, right: &str) -> usize {
+    left.chars().zip(right.chars()).take_while(|(left, right)| left == right).map(|(left, _)| left.len_utf8()).sum()
+}
+
 /// Where somebody is writing.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {

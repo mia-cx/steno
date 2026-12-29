@@ -22,8 +22,9 @@ pub enum Style {
 /// Cleans everything the model wrote so far. Empty means there is nothing worth showing.
 ///
 /// `words` are the dictionary's words that start with [`Question::half_word`](crate::Question::half_word). Small
-/// models misspell the rest of a word, and put a space before it. The list tells that apart from a new word.
-pub fn clean(raw: &str, before: &str, words: &[String], style: Style) -> String {
+/// models misspell the rest of a word, and put a space before it. The list tells that apart from a new word, but only
+/// once the model `finished`, or went on after that word. Until then this gives nothing.
+pub fn clean(raw: &str, finished: bool, before: &str, words: &[String], style: Style) -> String {
     let text = raw.trim_start_matches(['\n', '\r']);
     let text = text.strip_prefix(MARK).unwrap_or(text);
     if is_not_writing(text) {
@@ -33,8 +34,13 @@ pub fn clean(raw: &str, before: &str, words: &[String], style: Style) -> String 
     let end = ["\n", "\r", "<|", "<eos>", "<end_of_turn>"].iter().filter_map(|stop| text.find(stop)).min();
     let text = &text[..end.unwrap_or(text.len())];
 
-    if let Some(finished) = half_word(before).and_then(|half| finish_word(half, text, words)) {
-        return first_words(&finished).to_string();
+    if let Some(half) = half_word(before).filter(|_| !words.is_empty()) {
+        if !finished && end.is_none() && text.trim_start().chars().all(char::is_alphabetic) {
+            return String::new();
+        }
+        if let Some(whole) = finish_word(half, text, words) {
+            return first_words(&whole).to_string();
+        }
     }
     let text = first_words(text);
     if before.ends_with(char::is_whitespace) {

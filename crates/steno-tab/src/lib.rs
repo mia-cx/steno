@@ -3,9 +3,11 @@
 //! [`Tab`] follows one text field. Keys and what the app reads from the field go in. The suggestion to show, questions
 //! for a text model and things to learn come out:
 //!
-//! 1. The app gives every key to [`Tab::key`], and reads the field again a few times per second for [`Tab::read`].
+//! 1. The app gives every key to [`Tab::key`], and reads the field a few times per second for [`Tab::read`]. Where the
+//!    system gives no keys, it sets [`Tab::reads_only`], and also reads whenever the field says that it changed.
 //! 2. When there is a [`Question`], the app waits [`PAUSE`], reads the field once more, and goes on if
-//!    [`Tab::wants`] still says yes. It builds the text for the model with [`prompt`].
+//!    [`Tab::wants`] still says yes. It builds the text for the model with [`prompt`]. That read may not be skipped:
+//!    it keeps letters typed into a password field away from the model.
 //! 3. While the answer streams in, each longer version goes through [`clean`] into [`Tab::answer`].
 //! 4. [`Tab::suggestion`] is what to show now. [`Tab::take_word`] and [`Tab::take_all`] give the text to insert.
 //! 5. If the owner allows learning, the app stores everything [`Learned`], and gives its passages to [`Tab::words`].

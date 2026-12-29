@@ -26,7 +26,7 @@ fn keeps_one_short_line_with_the_right_space_before_it() {
         (Style::Chat, "so", "I am writing to you", " I am writing to you"),
     ];
     for (style, before, raw, expected) in cases {
-        assert_eq!(clean(raw, before, &[], style), expected, "{before:?} + {raw:?}");
+        assert_eq!(clean(raw, true, before, &[], style), expected, "{before:?} + {raw:?}");
     }
 }
 
@@ -53,7 +53,7 @@ fn drops_a_repeated_prompt_and_markup() {
         "<code>\\n</code>",
         "```html",
     ] {
-        assert_eq!(clean(raw, "a", &[], Style::Base), "", "{raw:?}");
+        assert_eq!(clean(raw, true, "a", &[], Style::Base), "", "{raw:?}");
     }
 }
 
@@ -79,6 +79,16 @@ fn finishes_half_a_word_with_a_word_from_the_dictionary() {
     ];
     for (before, dictionary, raw, expected) in cases {
         let words: Vec<String> = dictionary.iter().map(|word| word.to_string()).collect();
-        assert_eq!(clean(raw, before, &words, Style::Base), expected, "{before:?} + {raw:?}");
+        assert_eq!(clean(raw, true, before, &words, Style::Base), expected, "{before:?} + {raw:?}");
     }
+}
+
+#[test]
+fn waits_with_half_a_word_until_the_model_is_past_it() {
+    let words = ["thanks".to_string(), "thankful".to_string()];
+    let shown = |raw, finished| clean(raw, finished, "thank", &words, Style::Base);
+    assert_eq!(shown(" s", false), "");
+    assert_eq!(shown(" so much", false), " so much");
+    assert_eq!(shown("s for", false), "s for");
+    assert_eq!(shown("s", true), "s");
 }
