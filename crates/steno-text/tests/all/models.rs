@@ -73,7 +73,7 @@ async fn a_stop_closes_the_connection() {
         let mut reply = openai(&server.url).ask(chat("Hi"));
         assert!(matches!(soon(reply.next()).await, Some(Event::Text(_))));
         if stopped {
-            soon(reply.stop()).await
+            soon(reply.stop()).await.unwrap()
         } else {
             drop(reply)
         }

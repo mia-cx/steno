@@ -148,12 +148,11 @@ impl Codex {
         self.process.send(refusal).await;
     }
 
-    pub async fn close(mut self) {
-        if let Some((thread, turn)) = self.turn.take() {
-            let params = json!({ "threadId": thread, "turnId": turn });
-            self.process.send(json!({ "id": 0, "method": "turn/interrupt", "params": params })).await;
-        }
-        self.process.close().await;
+    pub async fn close(self) {
+        let interrupt = self.turn.map(|(thread, turn)| {
+            json!({ "id": 0, "method": "turn/interrupt", "params": { "threadId": thread, "turnId": turn } })
+        });
+        self.process.close(interrupt).await;
     }
 }
 

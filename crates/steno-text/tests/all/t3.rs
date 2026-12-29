@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use serde_json::{Value, json};
 use steno_text::{Error, Event, Mode, T3, T3Model, T3Task, T3Thread};
@@ -95,13 +98,19 @@ async fn a_thread_reports_asks_and_finishes() {
 
 #[tokio::test]
 async fn a_thread_continues_with_only_what_is_new_and_stops() {
-    let server = t3(|tool, arguments| match tool {
+    // Ends a little after it was told to stop, as an agent does.
+    let looks = AtomicUsize::new(0);
+    let server = t3(move |tool, arguments| match tool {
         "t3_thread_read" if arguments["limit"] == 1 => json!({ "items": [message(7, "r1", "completed", "Old")] }),
         "t3_thread_read" => {
             json!({ "thread": {}, "items": [message(9, "r2", "completed", "New")], "hasMore": arguments["afterPosition"] == 7 })
         }
         "t3_thread_send" => json!({ "threadId": "t1", "runId": "r2" }),
-        "t3_thread_wait" => json!({ "status": "running" }),
+        "t3_thread_interrupt" => {
+            looks.fetch_add(1, Ordering::Relaxed);
+            json!({ "status": "interrupt_requested" })
+        }
+        "t3_thread_wait" => json!({ "status": if looks.load(Ordering::Relaxed) < 2 { "running" } else { "interrupted" } }),
         _ => json!({}),
     })
     .await;
@@ -110,9 +119,39 @@ async fn a_thread_continues_with_only_what_is_new_and_stops() {
     assert!(matches!(soon(reply.next()).await, Some(Event::Started(_))));
     let Some(Event::Text(text)) = soon(reply.next()).await else { panic!("no text") };
     assert_eq!(text, "New");
-    soon(reply.stop()).await;
-    assert_eq!(calls(&server, "t3_thread_interrupt"), [json!({ "threadId": "t1", "runId": "r2" })]);
+    soon(reply.stop()).await.unwrap();
+    // Not before T3 Code said that the turn ended.
+    assert_eq!(calls(&server, "t3_thread_interrupt"), [(); 2].map(|()| json!({ "threadId": "t1", "runId": "r2" })));
     assert!(calls(&server, "t3_thread_read").iter().any(|read| read["afterPosition"] == 7));
+}
+
+/// Proves that a stop which T3 Code can't confirm isn't reported as one.
+#[tokio::test]
+async fn an_unconfirmed_stop_is_reported() {
+    let stopping = AtomicUsize::new(0);
+    let server = t3(move |tool, _| match tool {
+        "t3_thread_launch" => json!({ "threadId": "t1", "runId": "r1" }),
+        "t3_thread_interrupt" => {
+            stopping.store(1, Ordering::Relaxed);
+            Value::Null
+        }
+        "t3_thread_wait" if stopping.load(Ordering::Relaxed) == 1 => Value::Null,
+        "t3_thread_wait" => json!({ "status": "running" }),
+        _ => json!({ "thread": {}, "items": [] }),
+    })
+    .await;
+    let mut reply = T3::new(&server.url, "token").unwrap().ask(new_thread());
+    assert!(matches!(soon(reply.next()).await, Some(Event::Started(_))));
+    assert!(matches!(soon(reply.stop()).await, Err(Error::MayStillRun)));
+
+    // The same when Steno loses sight of the agent by itself.
+    let blind = t3(|tool, _| match tool {
+        "t3_thread_launch" => json!({ "threadId": "t1", "runId": "r1" }),
+        _ => Value::Null,
+    })
+    .await;
+    let reply = T3::new(&blind.url, "token").unwrap().ask(new_thread());
+    assert!(matches!(failure(reply).await, Error::MayStillRun));
 }
 
 #[tokio::test]

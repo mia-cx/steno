@@ -104,13 +104,10 @@ impl Claude {
         self.process.send(json!({ "type": "control_response", "response": response })).await;
     }
 
-    pub async fn close(mut self) {
-        if !self.done {
-            let request = json!({ "subtype": "interrupt" });
-            let _ =
-                self.process.send(json!({ "type": "control_request", "request_id": "stop", "request": request })).await;
-        }
-        self.process.close().await;
+    pub async fn close(self) {
+        let interrupt =
+            json!({ "type": "control_request", "request_id": "stop", "request": { "subtype": "interrupt" } });
+        self.process.close((!self.done).then_some(interrupt)).await;
     }
 }
 

@@ -42,7 +42,7 @@ async fn llama() {
     let mut long = model.ask(plain(4000));
     assert!(matches!(long.next().await, Some(Event::Text(_))));
     let start = Instant::now();
-    long.stop().await;
+    long.stop().await.unwrap();
     println!("stop: {:?}", start.elapsed());
     println!("after a stop: {}", timed(model.ask(plain(8))).await);
 }

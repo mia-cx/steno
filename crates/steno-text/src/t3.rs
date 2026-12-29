@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use reqwest::Client;
 use serde_json::{Value, json};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use crate::{
     CLIENT_NAME, Error, Event, Reply,
@@ -15,8 +15,11 @@ const NAME: &str = "T3 Code";
 const PROTOCOL: &str = "2025-06-18";
 /// How long T3 Code waits for the end of a turn before Steno looks at what was written meanwhile.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
 /// Longest wait for one answer of T3 Code itself.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How long an agent gets to end after a stop.
+const STOPPING: Duration = Duration::from_secs(30);
 
 /// A running T3 Code, through its MCP server.
 ///
@@ -116,12 +119,15 @@ impl T3 {
                 let session = t3.connect().await?;
                 let mut turn = session.begin(task).await?;
                 link.send(Event::Started(turn.thread.clone()));
-                let result = stop.or(turn.follow(&mut link)).await;
-                if matches!(result, Err(Error::Stopped)) {
-                    let turn = json!({ "threadId": turn.thread, "runId": turn.run });
-                    let _ = session.call("t3_thread_interrupt", turn).await;
+                match stop.or(turn.follow(&mut link)).await {
+                    Err(Error::Stopped) => match timeout(STOPPING, turn.stop()).await {
+                        Ok(Ok(())) => Err(Error::Stopped),
+                        _ => Err(Error::MayStillRun),
+                    },
+                    // Losing sight of the agent doesn't end it.
+                    Err(_) if !turn.ended => Err(Error::MayStillRun),
+                    result => result,
                 }
-                result
             };
             let result = result.await;
             (link, result)
@@ -196,7 +202,7 @@ impl Session<'_> {
                 if let Some(T3Model { provider, model }) = model {
                     thread["modelSelection"] = json!({ "instanceId": provider, "model": model });
                 }
-                self.call("t3_thread_launch", thread).await?
+                self.call("t3_thread_launch", thread).await.map_err(unsure)?
             }
             T3Thread::Continue(thread) => {
                 let newest = self.call("t3_thread_read", json!({ "threadId": thread, "limit": 1 })).await?;
@@ -204,11 +210,11 @@ impl Session<'_> {
                     position = newest["position"].clone();
                 }
                 let message = json!({ "threadId": thread, "message": task.prompt, "mode": "queue" });
-                self.call("t3_thread_send", message).await?
+                self.call("t3_thread_send", message).await.map_err(unsure)?
             }
         };
         let thread = text(&begun["threadId"]).into();
-        Ok(Turn { session: self, thread, run: begun["runId"].clone(), position })
+        Ok(Turn { session: self, thread, run: begun["runId"].clone(), position, ended: false })
     }
 }
 
@@ -219,6 +225,8 @@ struct Turn<'a> {
     run: Value,
     /// The last item that was passed on.
     position: Value,
+    /// Whether T3 Code said that it is over.
+    ended: bool,
 }
 
 impl Turn<'_> {
@@ -226,10 +234,8 @@ impl Turn<'_> {
         let mut questions = Questions::default();
         let mut approval = false;
         loop {
-            let wait =
-                json!({ "threadId": self.thread, "runId": self.run, "timeoutMs": LOOK_EVERY.as_millis() as u64 });
-            let state = tokio::select! {
-                state = self.session.call("t3_thread_wait", wait) => state?,
+            let status = tokio::select! {
+                status = self.wait() => status?,
                 answer = link.answered() => {
                     if let Some((request, answers)) = questions.answer(answer) {
                         let answer = json!({ "threadId": self.thread, "action": "respond", "requestId": request, "answers": answers });
@@ -238,12 +244,12 @@ impl Turn<'_> {
                     continue;
                 }
             };
-            let ended = !["preparing", "queued", "starting", "running", "waiting"].contains(&text(&state["status"]));
-            let thread = self.read(ended, link).await?;
-            match text(&state["status"]) {
+            self.ended = has_ended(&status);
+            let thread = self.read(link).await?;
+            match status.as_str() {
                 "completed" => return Ok(false),
                 "failed" => return Err(Error::Failed(NAME)),
-                _ if ended => return Err(Error::Stopped),
+                _ if self.ended => return Err(Error::Stopped),
                 _ => {}
             }
 
@@ -263,18 +269,38 @@ impl Turn<'_> {
             }
             approval = needs_approval;
             // A wait can come back at once.
-            sleep(Duration::from_millis(200)).await;
+            sleep(LOOK_AGAIN).await;
+        }
+    }
+
+    /// Waits a while for the end, and returns the status.
+    async fn wait(&self) -> Result<String, Error> {
+        let wait = json!({ "threadId": self.thread, "runId": self.run, "timeoutMs": LOOK_EVERY.as_millis() as u64 });
+        Ok(text(&self.session.call("t3_thread_wait", wait).await?["status"]).into())
+    }
+
+    /// Stops the agent, or takes the message back when it still waits its turn. T3 Code answers before that is done, so
+    /// this waits for the end itself.
+    async fn stop(&self) -> Result<(), Error> {
+        loop {
+            // Fails when the turn just ended, which the status then tells.
+            let turn = json!({ "threadId": self.thread, "runId": self.run });
+            let _ = self.session.call("t3_thread_interrupt", turn).await;
+            if has_ended(&self.wait().await?) {
+                return Ok(());
+            }
+            sleep(LOOK_AGAIN).await;
         }
     }
 
     /// Passes on the messages that are finished, in order, and returns the state of the thread.
-    async fn read(&mut self, ended: bool, link: &mut Link) -> Result<Value, Error> {
+    async fn read(&mut self, link: &mut Link) -> Result<Value, Error> {
         loop {
             let page = json!({ "threadId": self.thread, "afterPosition": self.position, "limit": 100 });
             let page = self.session.call("t3_thread_read", page).await?;
             for item in list(&page["items"]) {
                 if item["type"] == "assistant_message" && item["runId"] == self.run {
-                    if !ended && item["status"] != "completed" {
+                    if !self.ended && item["status"] != "completed" {
                         return Ok(page["thread"].clone());
                     }
                     link.new_message();
@@ -310,6 +336,18 @@ impl Mode {
             Self::Auto => "auto",
             Self::FullAccess => "full-access",
         }
+    }
+}
+
+fn has_ended(status: &str) -> bool {
+    ["completed", "failed", "interrupted", "cancelled", "rolled_back", "idle"].contains(&status)
+}
+
+/// Without a clear answer to a message, T3 Code can have started on it all the same.
+fn unsure(error: Error) -> Error {
+    match error {
+        Error::BrokenOff | Error::Silent | Error::Garbled => Error::MayStillRun,
+        error => error,
     }
 }
 

@@ -69,10 +69,17 @@ impl Reply {
         let _ = self.answers.send((question.into(), text.into()));
     }
 
-    /// Stops the work. When this returns, nothing of it runs any more.
-    pub async fn stop(self) {
+    /// Stops the work. When this returns, nothing of it runs any more. Only T3 Code can fail to confirm that, and then
+    /// it is [`Error::MayStillRun`].
+    pub async fn stop(mut self) -> Result<(), Error> {
         drop(self.stop);
         let _ = self.work.await;
+        while let Some(event) = self.events.recv().await {
+            if let Event::End(Err(Error::MayStillRun)) = event {
+                return Err(Error::MayStillRun);
+            }
+        }
+        Ok(())
     }
 
     /// Runs `work`, which says at the end whether the answer was cut off. It gets the sign to stop, and has to clean up

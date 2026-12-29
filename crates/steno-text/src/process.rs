@@ -59,10 +59,17 @@ impl Process {
         }
     }
 
-    /// Lets the tool end by itself, and then ends whatever is left of it.
-    pub async fn close(mut self) {
-        self.input = None;
-        let _ = timeout(GOODBYE, async { while let Ok(Some(_)) = self.output.next_line().await {} }).await;
+    /// Lets the tool end by itself, after a last message, and then ends whatever is left of it.
+    pub async fn close(mut self, last: Option<Value>) {
+        // One limit for all of it: a tool that no longer reads would hold up the last message for ever.
+        let goodbye = async {
+            if let Some(last) = last {
+                self.send(last).await;
+            }
+            self.input = None;
+            while let Ok(Some(_)) = self.output.next_line().await {}
+        };
+        let _ = timeout(GOODBYE, goodbye).await;
         self.kill();
         let _ = self.child.wait().await;
     }

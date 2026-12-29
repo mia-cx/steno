@@ -32,8 +32,12 @@ pub enum Error {
     NoStart,
     #[error("the download is not the file it should be")]
     WrongDownload,
+    #[error("the project and the drafts folder can't be inside each other")]
+    NestedFolders,
     #[error("stopped")]
     Stopped,
+    #[error("T3 Code didn't say that the work ended, so it may still run there")]
+    MayStillRun,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
