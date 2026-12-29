@@ -9,10 +9,7 @@ use objc2_app_kit::{
     NSPasteboardWriting,
 };
 use objc2_foundation::{NSArray, NSData, NSObject, NSString};
-use std::{
-    cell::Cell,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, time::Instant};
 
 /// Clipboard managers that follow nspasteboard.org skip contents with these marks.
 const TEMPORARY: [&str; 2] = ["org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"];
@@ -34,19 +31,11 @@ fn read(board: &NSPasteboard) -> Option<Contents> {
 
 type Writing = Retained<ProtocolObject<dyn NSPasteboardWriting>>;
 
-/// Replaces what is on the clipboard. macOS refuses about one in a thousand writes for no reason, and then takes the
-/// same one a moment later. Giving up at once would lose what the owner copied.
-fn write(board: &NSPasteboard, items: impl Fn() -> Vec<Writing>) -> bool {
-    const TRIES: usize = 10;
-    const PAUSE: Duration = Duration::from_millis(10);
-    (0..TRIES).any(|tried| {
-        if tried > 0 {
-            std::thread::sleep(PAUSE);
-        }
-        board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
-        let items = items();
-        items.is_empty() || board.writeObjects(&NSArray::from_retained_slice(&items))
-    })
+/// Replaces what is on the clipboard, and gives its new change count. macOS refuses the items only when another program
+/// took the clipboard in between. That is a newer copy then, so it stays.
+fn write(board: &NSPasteboard, items: Vec<Writing>) -> (isize, bool) {
+    let count = board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+    (count, items.is_empty() || board.writeObjects(&NSArray::from_retained_slice(&items)))
 }
 
 fn copy(formats: &Vec<(Retained<NSString>, Retained<NSData>)>) -> Writing {
@@ -97,15 +86,13 @@ impl Loan {
         let promise: Retained<Promise> = unsafe { msg_send![super(promise), init] };
         // SAFETY: a constant of AppKit.
         let kinds = NSArray::from_slice(&[unsafe { NSPasteboardTypeString }]);
-        let is_offered = write(&board, || {
-            let item = NSPasteboardItem::new();
-            item.setDataProvider_forTypes(ProtocolObject::from_ref(&*promise), &kinds);
-            for mark in TEMPORARY {
-                item.setString_forType(&NSString::from_str(""), &NSString::from_str(mark));
-            }
-            vec![ProtocolObject::from_retained(item)]
-        });
-        let loan = Self { count: board.changeCount(), board, old, promise };
+        let item = NSPasteboardItem::new();
+        item.setDataProvider_forTypes(ProtocolObject::from_ref(&*promise), &kinds);
+        for mark in TEMPORARY {
+            item.setString_forType(&NSString::from_str(""), &NSString::from_str(mark));
+        }
+        let (count, is_offered) = write(&board, vec![ProtocolObject::from_retained(item)]);
+        let loan = Self { board, old, count, promise };
         if !is_offered {
             loan.give_back();
             return None;
@@ -121,7 +108,7 @@ impl Loan {
     /// Puts the old contents back, unless somebody copied something new meanwhile.
     pub fn give_back(self) {
         if self.board.changeCount() == self.count {
-            write(&self.board, || self.old.iter().map(copy).collect());
+            write(&self.board, self.old.iter().map(copy).collect());
         }
     }
 }

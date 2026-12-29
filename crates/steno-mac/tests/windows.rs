@@ -290,7 +290,10 @@ fn hands() -> Hands {
 }
 
 fn set_scene(paste: impl Fn(&NSPasteboard) -> bool + 'static) -> Retained<NSPasteboard> {
-    let board = NSPasteboard::pasteboardWithUniqueName();
+    // macOS has names of its own for this, but it gives the same one to two processes now and then.
+    static NUMBER: AtomicUsize = AtomicUsize::new(0);
+    let name = format!("cx.mia.steno.test.{}.{}", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed));
+    let board = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
     let scene = Scene {
         front: Some(own_app()),
         board: board.clone(),
@@ -319,24 +322,15 @@ fn pastes_into(field: &Retained<Field>) -> impl Fn(&NSPasteboard) -> bool + 'sta
 type Item<'a> = Vec<(&'a str, &'a [u8])>;
 
 fn fill(board: &NSPasteboard, items: &[Item]) {
-    let write = || {
-        let items = items.iter().map(|formats| {
-            let item = NSPasteboardItem::new();
-            for (kind, bytes) in formats {
-                item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(kind));
-            }
-            ProtocolObject::from_retained(item)
-        });
-        board.clearContents();
-        items.len() == 0 || board.writeObjects(&NSArray::from_retained_slice(&items.collect::<Vec<_>>()))
-    };
-    // macOS refuses a write now and then for no reason.
-    let is_filled = (0..10).any(|_| {
-        write() || {
-            std::thread::sleep(Duration::from_millis(10));
-            false
+    let items = items.iter().map(|formats| {
+        let item = NSPasteboardItem::new();
+        for (kind, bytes) in formats {
+            item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(kind));
         }
+        ProtocolObject::from_retained(item)
     });
+    board.clearContents();
+    let is_filled = items.len() == 0 || board.writeObjects(&NSArray::from_retained_slice(&items.collect::<Vec<_>>()));
     assert!(is_filled, "test clipboard");
 }
 
