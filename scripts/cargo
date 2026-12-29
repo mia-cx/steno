@@ -14,7 +14,7 @@ export CARGO_HOME="$BUILD_DIR/cargo" CARGO_TARGET_DIR="$BUILD_DIR/target" CARGO_
 free() { df -g "$BUILD_DIR" | awk 'END { print $4 }'; }
 # Every choice of crates gets its own copy of a dependency, so unused ones pile up. Cargo makes them again when needed.
 for minutes in 120 60 30; do
-  (( $(free) < LEAST_FREE_GIB + 2 )) || break
+  (( $(free) < LEAST_FREE_GIB )) || break
   lockf -k "$BUILD_DIR/build.lock" find "$CARGO_TARGET_DIR" -type d -path '*/build/*/*' -prune \
     -mmin "+$minutes" -exec /bin/rm -rf {} +
 done
