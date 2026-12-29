@@ -12,9 +12,18 @@ pub fn says_the_same(a: &str, b: &str) -> bool {
 /// Whether two texts share at least half of the words of the shorter one.
 pub fn is_about_the_same(a: &str, b: &str) -> bool {
     let (a, b) = (words(a), words(b));
+    shared(&a, &b) * 2 >= a.len().min(b.len())
+}
+
+/// For finding the most alike of several texts: whether the words are equal, and else how many two texts share.
+pub fn likeness(a: &str, b: &str) -> (bool, usize) {
+    let (a, b) = (words(a), words(b));
+    (a == b, shared(&a, &b))
+}
+
+fn shared(a: &[String], b: &[String]) -> usize {
     let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    let shared = short.iter().filter(|word| long.iter().any(|other| is_alike(word, other))).count();
-    shared * 2 >= short.len()
+    short.iter().filter(|word| long.iter().any(|other| is_alike(word, other))).count()
 }
 
 pub fn words(text: &str) -> Vec<String> {
