@@ -217,7 +217,7 @@ fn show(panel: &NSWindow, bar: Option<&Bar>) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{METER, line};
 
     #[test]
     fn with_reduced_motion_the_meter_changes_without_moving() {
