@@ -11,10 +11,10 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use steno_core::transcript::{SourceId, Token};
 
-use crate::{Heard, Settings};
+use crate::{Beginning, Heard, Settings};
 
 /// Goes up with every change to the messages.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// Every attempt at a stream or a recording has its own number, the `run`. After a crash the same job gets a new one, and
 /// answers to an older one don't count.
@@ -22,13 +22,11 @@ pub const VERSION: u32 = 2;
 pub enum ToHelper {
     Load(PathBuf),
     Unload(PathBuf),
-    /// The audio starts at `from` and the words at `words_from`, see [`Listener::start`](crate::Listener::start).
     Start {
         run: u64,
         source: SourceId,
         settings: Settings,
-        from: u64,
-        words_from: u64,
+        from: Beginning,
     },
     /// A whole recording of this many samples. They follow as `Audio`, and `Finish` starts the work.
     Transcribe {

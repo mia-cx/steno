@@ -8,7 +8,7 @@ use steno_core::{
     turns::Turns,
 };
 
-use crate::{Delay, LiveSpeakers, LiveVoice, LiveWords, Result, Words};
+use crate::{Delay, LiveSpeakers, LiveVoice, LiveWords, Result, Words, words::WARM_UP};
 
 /// How to listen to one Source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,12 +58,12 @@ impl Heard {
             updates.push(match words {
                 Words::Heard(tokens) => {
                     let until = match self.words.get(index + 1) {
-                        Some(Words::StartedAfresh(at)) => *at,
+                        Some(Words::StartedAfresh { at, .. }) => *at,
                         _ => self.words_until,
                     };
                     turns.hear_words(tokens, until)
                 }
-                Words::StartedAfresh(at) => turns.restart_words(*at),
+                Words::StartedAfresh { at, .. } => turns.restart_words(*at),
             });
         }
         updates.push(turns.hear_voices(&self.activity, self.voices_until));
@@ -73,7 +73,7 @@ impl Heard {
     pub fn tokens(&self) -> impl Iterator<Item = &Token> {
         self.words.iter().flat_map(|words| match words {
             Words::Heard(tokens) => &tokens[..],
-            Words::StartedAfresh(_) => &[],
+            Words::StartedAfresh { .. } => &[],
         })
     }
 }
@@ -91,7 +91,18 @@ pub struct Listener {
     waiting: Vec<f32>,
     heard: u64,
     /// Where the models began, until that is reported.
-    began: Option<(u64, u64)>,
+    began: Option<Beginning>,
+}
+
+/// Where to begin with a stream. Both models can hear audio again from before the first words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Beginning {
+    /// The first audio, to recognise the Speakers.
+    pub audio: u64,
+    /// The first audio for the words model.
+    pub words_heard: u64,
+    /// The first words to give.
+    pub words: u64,
 }
 
 enum Models {
@@ -100,16 +111,26 @@ enum Models {
 }
 
 impl Listener {
-    /// The first audio that it hears is at `from`. It writes down the words from `words_from` on, and uses what comes
-    /// before only to recognise the Speakers.
-    pub fn start(source: SourceId, settings: &Settings, from: u64, words_from: u64) -> Result<Self> {
+    pub fn start(source: SourceId, settings: &Settings, from: Beginning) -> Result<Self> {
         let company = match &settings.company {
             Company::Alone { voice } => Models::Alone(LiveVoice::load(voice)?, Pauses::default()),
-            Company::Several { speakers } => Models::Several(LiveSpeakers::load(speakers, from)?),
+            Company::Several { speakers } => Models::Several(LiveSpeakers::load(speakers, from.audio)?),
+        };
+        let warm_up = match company {
+            Models::Alone(..) => 0,
+            Models::Several(_) => WARM_UP,
         };
         let language = settings.language.as_deref();
-        let words = LiveWords::load(&settings.words, settings.delay, language, &settings.terms, from, words_from)?;
-        Ok(Self { source, words, company, waiting: Vec::new(), heard: from, began: Some((from, words_from)) })
+        let words = LiveWords::load(
+            &settings.words,
+            settings.delay,
+            language,
+            &settings.terms,
+            warm_up,
+            from.words_heard,
+            from.words,
+        )?;
+        Ok(Self { source, words, company, waiting: Vec::new(), heard: from.audio, began: Some(from) })
     }
 
     pub fn hear(&mut self, samples: &[f32]) -> Result<Heard> {
@@ -177,9 +198,9 @@ impl Listener {
 
     fn report(&mut self, Found { mut words, activity }: Found) -> Heard {
         let mut voices_from = None;
-        if let Some((from, words_from)) = self.began.take() {
-            words.insert(0, Words::StartedAfresh(words_from));
-            voices_from = matches!(self.company, Models::Several(_)).then_some(from);
+        if let Some(from) = self.began.take() {
+            words.insert(0, Words::StartedAfresh { at: from.words, heard_from: from.words_heard });
+            voices_from = matches!(self.company, Models::Several(_)).then_some(from.audio);
         }
         let voices_until = match &self.company {
             Models::Several(speakers) => speakers.known_until(),

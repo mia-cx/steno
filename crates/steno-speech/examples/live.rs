@@ -21,7 +21,7 @@ use steno_core::{
     transcript::{SourceId, Transcript, Turn},
     turns::Turns,
 };
-use steno_speech::{Company, Delay, Listener, ModelFile, Settings, download};
+use steno_speech::{Beginning, Company, Delay, Listener, ModelFile, Settings, download};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -52,9 +52,10 @@ fn main() -> Result<()> {
     let settings = Settings { words, delay, language: language.map(Into::into), terms: Vec::new(), company };
 
     let start = Instant::now();
-    let mut listener = Listener::start(SourceId(0), &settings, 0, 0)?;
+    let start_of_sound = Beginning { audio: 0, words_heard: 0, words: 0 };
+    let mut listener = Listener::start(SourceId(0), &settings, start_of_sound)?;
     let loaded = start.elapsed();
-    let mut second = has("two").then(|| Listener::start(SourceId(1), &settings, 0, 0)).transpose()?;
+    let mut second = has("two").then(|| Listener::start(SourceId(1), &settings, start_of_sound)).transpose()?;
 
     let before = Cost::now()?;
     let mut transcript = Transcript::default();

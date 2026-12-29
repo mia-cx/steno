@@ -19,9 +19,10 @@ use steno_core::{
 };
 
 use crate::{
-    Company, Heard, Settings, Words,
+    Beginning, Company, Heard, Settings, Words,
     message::{self, FromHelper, ToHelper, VERSION},
     sound::Sound,
+    words::WARM_UP,
 };
 
 const SECOND: u64 = SAMPLE_RATE as u64;
@@ -496,7 +497,7 @@ impl<O: FnMut(JobId, SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Eve
                 let Some(live) = self.streams.get_mut(&job) else { return };
                 let heard = live.take(heard);
                 if let Some(sound) = locked(&self.sounds).get_mut(&job) {
-                    sound.forget_before(live.speakers_from());
+                    sound.forget_before(live.begin_at());
                 }
                 self.crashes = 0;
                 Event::Heard { job, heard }
@@ -596,7 +597,9 @@ struct Live {
     heard: u64,
     /// When this helper last answered, or else when it got something to do.
     last_sign: Instant,
+    /// Where the words model last started afresh, and from where it heard the audio then.
     resume_from: u64,
+    words_heard_from: u64,
     /// Where the words should start afresh, and up to which of those moments this helper was told so.
     afresh: Vec<u64>,
     told_afresh: Option<u64>,
@@ -619,12 +622,17 @@ impl Live {
             heard: from,
             last_sign: Instant::now(),
             resume_from: from,
+            words_heard_from: from,
             afresh: Vec::new(),
             told_afresh: None,
             told_finish: false,
             told_until: from,
             crashes: 0,
         };
+        // After the app itself stopped, only the moment is known. With several people the model had heard more by then.
+        if let Company::Several { .. } = live.settings.company {
+            live.words_heard_from = from.saturating_sub(WARM_UP).max(earliest);
+        }
         live.start_over();
         live
     }
@@ -648,15 +656,17 @@ impl Live {
     /// Gets ready for a new helper.
     fn start_over(&mut self) {
         (self.run, self.told_afresh, self.told_finish) = (None, None, false);
-        self.began = self.speakers_from();
+        self.began = self.begin_at();
         (self.sent, self.heard) = (self.began, self.began);
     }
 
-    /// Where a new helper has to begin so that it recognises everybody.
-    fn speakers_from(&self) -> u64 {
+    /// Where a new helper has to begin, so that it recognises everybody and hears the same words again.
+    fn begin_at(&self) -> u64 {
         match self.settings.company {
-            Company::Alone { .. } => self.resume_from,
-            Company::Several { .. } => self.resume_from.saturating_sub(RECOGNISE).max(self.earliest),
+            Company::Alone { .. } => self.words_heard_from,
+            Company::Several { .. } => {
+                self.resume_from.saturating_sub(RECOGNISE).max(self.earliest).min(self.words_heard_from)
+            }
         }
     }
 
@@ -674,8 +684,9 @@ impl Live {
         let Some(run) = self.run else {
             *runs += 1;
             self.run = Some(*runs);
-            let (settings, from, words_from) = (self.settings.clone(), self.began, self.resume_from);
-            return Ok(Some(ToHelper::Start { run: *runs, source: self.source, settings, from, words_from }));
+            let from = Beginning { audio: self.began, words_heard: self.words_heard_from, words: self.resume_from };
+            let (run, source, settings) = (*runs, self.source, self.settings.clone());
+            return Ok(Some(ToHelper::Start { run, source, settings, from }));
         };
         let afresh = self.afresh.iter().copied().find(|moment| self.told_afresh.is_none_or(|told| *moment > told));
         if afresh == Some(self.sent) {
@@ -716,8 +727,8 @@ impl Live {
         }
         heard.heard_until = self.told_until;
         for words in &heard.words {
-            if let Words::StartedAfresh(at) = words {
-                self.resume_from = *at;
+            if let Words::StartedAfresh { at, heard_from } = words {
+                (self.resume_from, self.words_heard_from) = (*at, *heard_from);
             }
         }
         self.afresh.retain(|moment| *moment > self.resume_from);

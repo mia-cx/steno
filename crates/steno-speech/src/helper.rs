@@ -62,11 +62,11 @@ pub fn serve(mut input: impl Read, mut output: impl Write + Send + 'static) -> i
                 });
             }
             ToHelper::Unload(model) => drop(models.lock().unwrap().remove(&model)),
-            ToHelper::Start { run, source, settings, from, words_from } => {
+            ToHelper::Start { run, source, settings, from } => {
                 let (work, waiting) = channel();
                 runs.insert(run, work);
                 thread::spawn(move || {
-                    match Listener::start(source, &settings, from, words_from) {
+                    match Listener::start(source, &settings, from) {
                         Ok(listener) => listen(run, listener, waiting, &out),
                         Err(error) => send(&out, &FromHelper::Failed { run, reason: error.to_string() }),
                     };

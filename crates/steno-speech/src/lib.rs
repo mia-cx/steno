@@ -19,7 +19,7 @@ mod words;
 pub use client::{Client, Event, Helper, JobId};
 pub use download::{ModelFile, download};
 pub use helper::serve;
-pub use listener::{Company, Heard, Listener, Settings};
+pub use listener::{Beginning, Company, Heard, Listener, Settings};
 pub use recording::RecordingModel;
 pub use speakers::LiveSpeakers;
 pub use voice::LiveVoice;

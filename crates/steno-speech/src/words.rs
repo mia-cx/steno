@@ -33,9 +33,10 @@ impl Delay {
 pub enum Words {
     /// New and final.
     Heard(Vec<Token>),
-    /// It started afresh and hears the audio from this moment on. A crashed one does that at an earlier moment, and gives
-    /// the words since then again.
-    StartedAfresh(u64),
+    /// It started afresh and gives the words from `at` on. A crashed one does that at an earlier moment, and gives the
+    /// words since then again. It hears the audio from `heard_from` on, which can be before that, and only gives the same
+    /// words again when it hears the same audio.
+    StartedAfresh { at: u64, heard_from: u64 },
 }
 
 self_cell!(
@@ -52,29 +53,34 @@ const SECOND: u64 = SAMPLE_RATE as u64;
 const REFRESH: u64 = 120 * SECOND;
 /// It waits until nobody said anything for this long, and settles for less and less,
 const GAP: u64 = SECOND;
-/// down to nothing after this long.
+/// down to this, so that no word is cut in two,
+const LEAST_GAP: u64 = SECOND * 4 / 10;
+/// after this long.
 const LONGEST: u64 = 180 * SECOND;
-/// About one in five fresh starts hears nothing for up to a minute when people are further away, and that shows at once.
+/// About one in seven fresh starts hears nothing for up to a minute when people are further away, and that shows at once.
 /// So a new stream first hears this much from before its start again, and only takes over when it finds the same words.
 /// The numbers are in `docs/research/speech-on-the-mac.md`.
-const WARM_UP: u64 = 12 * SECOND;
+pub(crate) const WARM_UP: u64 = 12 * SECOND;
 /// With fewer words than this in the warm-up it proves nothing.
 const PROOF: usize = 5;
-/// Time until the next try after a new stream that heard nothing.
+/// Time until the next try after a new stream that proved nothing.
 const RETRY: u64 = 10 * SECOND;
+/// In a long silence there is nothing to prove, so then a new stream takes over anyway, before memory grows too much.
+const UNPROVEN: u64 = 600 * SECOND;
 
 /// Turns live audio into words, with Nemotron Labs Unified.
 pub struct LiveWords {
     path: PathBuf,
     options: RunOptions,
     delay: Delay,
+    warm_up: u64,
     run: Run,
     resume_from: u64,
     refresh_at: u64,
     heard: u64,
-    /// The newest audio, which a fresh start hears again, and where the words in it start.
+    /// The newest audio, which a fresh start hears again, and what was said in it.
     recent: Vec<f32>,
-    said: Vec<u64>,
+    said: Vec<Token>,
     /// Where the last token started, or else the last fresh start.
     last: u64,
 }
@@ -84,27 +90,29 @@ impl LiveWords {
     /// finds out by itself, also when it changes. `terms` are names and words to recognise, for models that take them
     /// live.
     ///
-    /// The first words are at `words_from`. The first audio is at [`first_audio`](Self::first_audio), before that when
-    /// there is any from `audio_from` on.
+    /// The first audio is at `heard_from`, and the first words that it gives are at `words_from`. When it starts afresh by
+    /// itself, it hears `warm_up` again: [`WARM_UP`] for people further away, and nothing for one person near the
+    /// microphone.
     pub fn load(
         model: &Path,
         delay: Delay,
         language: Option<&str>,
         terms: &[String],
-        audio_from: u64,
+        warm_up: u64,
+        heard_from: u64,
         words_from: u64,
     ) -> Result<Self> {
         let options =
             RunOptions { language: language.map(Into::into), vocabulary: terms.to_vec(), ..Default::default() };
-        let began = words_from.saturating_sub(WARM_UP).max(audio_from);
         Ok(Self {
             path: model.into(),
-            run: Run::start(load(model, Backend::Auto)?, &options, delay, began)?,
+            run: Run::start(load(model, Backend::Auto)?, &options, delay, heard_from)?,
             options,
             delay,
+            warm_up,
             resume_from: words_from,
             refresh_at: words_from + REFRESH,
-            heard: began,
+            heard: heard_from,
             recent: Vec::new(),
             said: Vec::new(),
             last: words_from,
@@ -133,12 +141,13 @@ impl LiveWords {
         let silent_from = self.last.max(written.saturating_sub(2 * GAP));
         let silence = written.saturating_sub(silent_from);
         let patience = (self.resume_from + LONGEST).saturating_sub(written).min(LONGEST - REFRESH);
-        if written > self.refresh_at && silence > GAP * patience / (LONGEST - REFRESH) {
+        let needed = LEAST_GAP + (GAP - LEAST_GAP) * patience / (LONGEST - REFRESH);
+        if written > self.refresh_at && silence > needed {
             // The model has written down everything before this silence. What comes after its middle is for the new
             // stream, so that a word which just began isn't cut in two.
             words.extend(self.refresh(silent_from.midpoint(written))?);
         }
-        self.keep_from(silent_from.saturating_sub(WARM_UP));
+        self.keep_from(silent_from.saturating_sub(self.warm_up));
         Ok(words)
     }
 
@@ -156,14 +165,15 @@ impl LiveWords {
 
     /// Lets a new stream take over at `moment`, if it hears what this one heard before that.
     fn refresh(&mut self, moment: u64) -> Result<Vec<Words>> {
-        self.keep_from(moment.saturating_sub(WARM_UP));
+        self.keep_from(moment.saturating_sub(self.warm_up));
         let began = self.heard - self.recent.len() as u64;
         // One loaded model hears one stream, and the old one goes on until the new one has proved itself.
         let mut run = Run::start(load(&self.path, Backend::Auto)?, &self.options, self.delay, began)?;
         let tokens = run.hear(&self.recent)?;
-        let expected = self.said.iter().filter(|start| **start < moment).count();
-        let found = tokens.iter().filter(|token| starts_word(token) && token.start < moment).count();
-        if found < PROOF || found * 10 < expected * 7 {
+        let (expected, found) = (spoken_before(&self.said, moment), spoken_before(&tokens, moment));
+        let same = in_common(&expected, &found);
+        let is_proven = self.warm_up == 0 || (same >= PROOF && same * 10 >= expected.len() * 7);
+        if !is_proven && moment < self.resume_from + UNPROVEN {
             self.refresh_at = self.known_until() + RETRY;
             return Ok(Vec::new());
         }
@@ -173,14 +183,14 @@ impl LiveWords {
 
     fn started_afresh(&mut self, moment: u64) -> Words {
         (self.resume_from, self.refresh_at, self.last) = (moment, moment + REFRESH, moment);
-        Words::StartedAfresh(moment)
+        Words::StartedAfresh { at: moment, heard_from: self.run.began }
     }
 
     /// Leaves out what comes from the warm-up.
     fn give(&mut self, mut tokens: Vec<Token>) -> Words {
         tokens.retain(|token| token.start >= self.resume_from);
         self.last = tokens.last().map_or(self.last, |token| token.start);
-        self.said.extend(tokens.iter().filter(|token| starts_word(token)).map(|token| token.start));
+        self.said.extend_from_slice(&tokens);
         Words::Heard(tokens)
     }
 
@@ -188,12 +198,29 @@ impl LiveWords {
     fn keep_from(&mut self, moment: u64) {
         let first = self.heard - self.recent.len() as u64;
         self.recent.drain(..(moment.saturating_sub(first) as usize).min(self.recent.len()));
-        self.said.retain(|start| *start >= moment);
+        self.said.retain(|token| token.start >= moment);
     }
 }
 
-fn starts_word(token: &Token) -> bool {
-    token.text.starts_with(' ')
+/// The words that start before this moment, without what often differs between two streams: capitals and punctuation.
+fn spoken_before(tokens: &[Token], moment: u64) -> Vec<String> {
+    let text: String = tokens.iter().filter(|token| token.start < moment).map(|token| token.text.as_str()).collect();
+    let plain = |word: &str| word.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    text.split_whitespace().map(plain).filter(|word: &String| !word.is_empty()).collect()
+}
+
+/// How many words both have, in the same order.
+fn in_common(one: &[String], other: &[String]) -> usize {
+    // The answer for every beginning of `other`, with one more word of `one` each time.
+    let mut best = vec![0; other.len() + 1];
+    for word in one {
+        let mut before = 0;
+        for (index, candidate) in other.iter().enumerate() {
+            let here = if word == candidate { before + 1 } else { best[index].max(best[index + 1]) };
+            before = std::mem::replace(&mut best[index + 1], here);
+        }
+    }
+    best[other.len()]
 }
 
 /// One stream of the library, which counts time and tokens from its own start.
@@ -253,4 +280,33 @@ fn listen(model: &Model, run: &RunOptions, delay: Delay) -> Result<Listening> {
     });
     let options = StreamOptions { family: Some(family), ..Default::default() };
     Ok(Listening::try_new(MutBorrow::new(model.session()?), |session| session.borrow_mut().stream(run, &options))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tokens(text: &str) -> Vec<Token> {
+        let token = |(index, word): (usize, &str)| Token {
+            text: format!(" {word}"),
+            start: index as u64 * SECOND,
+            end: (index as u64 + 1) * SECOND,
+        };
+        text.split(' ').enumerate().map(token).collect()
+    }
+
+    /// A new stream that hears other words, as many as the old one, must not take over.
+    #[test]
+    fn a_new_stream_is_compared_by_its_words() {
+        let old = spoken_before(&tokens("We need to move the deadline by two weeks."), 100 * SECOND);
+        for (new, same) in [
+            ("we need to move the deadline, by two weeks", 9),
+            ("Need to move that deadline by two more weeks", 7),
+            ("I think he said it was fine already today", 0),
+            ("weeks two by deadline the move to need we", 1),
+        ] {
+            assert_eq!(in_common(&old, &spoken_before(&tokens(new), 100 * SECOND)), same, "{new}");
+        }
+        assert_eq!(spoken_before(&tokens("one two three four"), 2 * SECOND), ["one", "two"]);
+    }
 }

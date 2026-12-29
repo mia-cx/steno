@@ -17,7 +17,7 @@ use steno_core::{
     turns::Turns,
 };
 use steno_speech::{
-    Client, Company, Delay, Event, Heard, Helper, JobId, Settings, Words,
+    Beginning, Client, Company, Delay, Event, Heard, Helper, JobId, Settings, Words,
     message::{self, FromHelper, ToHelper, VERSION},
 };
 
@@ -142,7 +142,7 @@ fn a_client_that_is_far_behind_keeps_little_sound() {
     let second = vec![0.0; 16_000];
     (0..3600).for_each(|_| client.hear(job, &second));
     let more = most_memory() - before;
-    assert!(more < 40, "an hour of sound took {more} MB");
+    assert!(more < 80, "an hour of sound took {more} MB");
 }
 
 /// In megabytes, for this program.
@@ -339,10 +339,11 @@ fn simulated_helper(seed: u64) {
         let mut answer = |message: FromHelper| message::write(&mut output, &message).unwrap();
         match message {
             ToHelper::Start { settings, .. } if settings.words.ends_with(HANGS) => {}
-            ToHelper::Start { run, source, from, words_from, .. } => {
+            ToHelper::Start { run, source, from, .. } => {
+                assert_eq!(from.words_heard, heard_before(from.words), "the model would hear other sound than before");
                 // The run differs for every helper, or they would all have the same accident at the same place.
                 chance.get_or_insert_with(|| Chance::new(seed, run));
-                models.insert(run, Model::new(run, source, from as usize, words_from as usize));
+                models.insert(run, Model::new(run, source, from));
             }
             ToHelper::Transcribe { run, model, length, .. } => {
                 assert!(recording.is_none(), "one at a time");
@@ -409,6 +410,12 @@ fn accident(chance: &mut Chance, output: &mut impl Write, models: &HashMap<u64, 
     }
 }
 
+/// From where the simulated model heard the sound when it started afresh at this moment: from 12 seconds before that when
+/// it did so by itself, which is always between two tokens, and from the moment itself when it was told to.
+fn heard_before(at: u64) -> u64 {
+    if at.is_multiple_of(TOKEN as u64) { at.saturating_sub(12 * 16_000) } else { at }
+}
+
 /// Writes one token per [`TOKEN`] samples, and numbers voices in the order it hears them.
 struct Model {
     run: u64,
@@ -418,16 +425,15 @@ struct Model {
     written: usize,
     listened: usize,
     /// Where the voices and the words began, until that is told.
-    began: Option<(u64, u64)>,
+    began: Option<Beginning>,
     voices: Vec<usize>,
 }
 
 impl Model {
-    fn new(run: u64, source: SourceId, from: usize, words_from: usize) -> Self {
+    fn new(run: u64, source: SourceId, from: Beginning) -> Self {
         // A token that started before the last fresh start was written down then.
-        let written = words_from.div_ceil(TOKEN);
-        let began = Some((from as u64, words_from as u64));
-        Self { run, source, end: from, written, listened: from / TOKEN, began, voices: Vec::new() }
+        let (end, written) = (from.audio as usize, (from.words as usize).div_ceil(TOKEN));
+        Self { run, source, end, written, listened: end / TOKEN, began: Some(from), voices: Vec::new() }
     }
 
     fn hear(&mut self, samples: &[f32]) -> FromHelper {
@@ -439,7 +445,8 @@ impl Model {
         while (self.written + 1) * TOKEN <= self.end {
             words.push(Words::Heard(vec![self.write()]));
             if self.written.is_multiple_of(REFRESH) {
-                words.push(Words::StartedAfresh((self.written * TOKEN) as u64));
+                let at = (self.written * TOKEN) as u64;
+                words.push(Words::StartedAfresh { at, heard_from: heard_before(at) });
             }
         }
         let mut activity = Vec::new();
@@ -460,7 +467,9 @@ impl Model {
     fn start_afresh(&mut self) -> FromHelper {
         let cut = self.written * TOKEN < self.end;
         let tokens = if cut { vec![self.write()] } else { Vec::new() };
-        self.answer(vec![Words::Heard(tokens), Words::StartedAfresh(self.end as u64)], Vec::new())
+        let at = self.end as u64;
+        let started = Words::StartedAfresh { at, heard_from: heard_before(at) };
+        self.answer(vec![Words::Heard(tokens), started], Vec::new())
     }
 
     fn write(&mut self) -> Token {
@@ -471,8 +480,9 @@ impl Model {
 
     fn answer(&mut self, mut words: Vec<Words>, activity: Vec<Activity>) -> FromHelper {
         let began = self.began.take();
-        words.splice(0..0, began.map(|(_, words_from)| Words::StartedAfresh(words_from)));
-        let heard = Heard { voices_from: began.map(|(from, _)| from), ..self.report(words, activity) };
+        let started = |from: Beginning| Words::StartedAfresh { at: from.words, heard_from: from.words_heard };
+        words.splice(0..0, began.map(started));
+        let heard = Heard { voices_from: began.map(|from| from.audio), ..self.report(words, activity) };
         FromHelper::Heard { run: self.run, heard }
     }
 

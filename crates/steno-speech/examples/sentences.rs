@@ -16,7 +16,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let [model, how, language] = &arguments[..] else { return Err("sentences <model> <how> <language>".into()) };
     let model = Path::new(model);
-    let live = |delay| LiveWords::load(model, delay, Some(language), &[], 0, 0);
+    let live = |delay| LiveWords::load(model, delay, Some(language), &[], 0, 0, 0);
     let mut whole = (how == "whole").then(|| RecordingModel::load(model)).transpose()?;
     let mut live = match how.as_str() {
         "long" => Some(live(Delay::Long)?),
@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let tokens = words.into_iter().flat_map(|words| match words {
             Words::Heard(tokens) => tokens,
-            Words::StartedAfresh(_) => Vec::new(),
+            Words::StartedAfresh { .. } => Vec::new(),
         });
         let text: String = tokens.map(|token| token.text).collect();
         let (seconds, took) = (samples.len() as f64 / f64::from(SAMPLE_RATE), start.elapsed().as_secs_f64());
