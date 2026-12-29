@@ -115,7 +115,7 @@ async fn a_shared_service_is_asked_to_load_the_model() {
 fn fake_llama(folder: &Path) -> Tools {
     let program = env::current_exe().unwrap();
     let play = format!(
-        "echo $$ > pid; echo \"$@\" > args\nfor arg; do [ \"$last\" = --port ] && export PORT=$arg; last=$arg; done\n\
+        "echo $$ > pid; env > env; echo \"$@\" > args\nfor arg; do [ \"$last\" = --port ] && export PORT=$arg; last=$arg; done\n\
          exec '{}' --ignored --exact llama::plays_llama",
         program.display()
     );
@@ -182,8 +182,27 @@ async fn an_own_server_stops_when_steno_crashes() {
     gone(&folder.path().join("pid")).await;
 }
 
+/// Proves that the owner's settings for a llama server of their own don't change Steno's.
 #[tokio::test]
-#[ignore = "a part in the test above"]
+async fn an_own_server_has_its_own_settings() {
+    let folder = tempfile::tempdir().unwrap();
+    fake_llama(folder.path());
+    let mut steno = play("llama::plays_steno_that_crashes");
+    steno
+        .env("FOLDER", folder.path())
+        .env("LLAMA_ARG_N_PARALLEL", "4")
+        .env("LLAMA_ARG_HOST", "0.0.0.0")
+        .output()
+        .unwrap();
+    gone(&folder.path().join("pid")).await;
+    let env = fs::read_to_string(folder.path().join("env")).unwrap();
+    assert!(env.contains("LLAMA_API_KEY=") && !env.contains("LLAMA_ARG_"));
+    let args = fs::read_to_string(folder.path().join("args")).unwrap();
+    assert!(args.contains("--parallel 2 --kv-unified"));
+}
+
+#[tokio::test]
+#[ignore = "a part in the tests above"]
 async fn plays_steno_that_crashes() {
     let folder = env::var("FOLDER").unwrap();
     let tools = Tools::new(format!("{folder}:/usr/bin:/bin"));

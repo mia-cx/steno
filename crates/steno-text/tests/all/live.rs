@@ -38,6 +38,15 @@ async fn llama() {
     let answer: Value = serde_json::from_str(answer.split_once(" | ").unwrap().1).unwrap();
     assert!(["who", "what", "when"].iter().all(|field| answer[field].is_string()));
 
+    // Tab doesn't wait for Notes.
+    let mut notes = model.ask(plain(400));
+    assert!(matches!(notes.next().await, Some(Event::Text(_))));
+    println!("beside a long one: {}", timed(model.ask(plain(8))).await);
+    let start = Instant::now();
+    notes.finish().await.unwrap();
+    println!("the long one took {:?} more", start.elapsed());
+    assert!(start.elapsed().as_millis() > 100, "they didn't run at the same time");
+
     // A long answer that is stopped has to make room for the next one at once.
     let mut long = model.ask(plain(4000));
     assert!(matches!(long.next().await, Some(Event::Text(_))));

@@ -1,5 +1,5 @@
 use std::{
-    fs, io,
+    env, fs, io,
     net::TcpListener,
     path::{Path, PathBuf},
     process::Stdio,
@@ -156,9 +156,14 @@ impl Llama {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", GUARD, "sh"]).arg(program).arg("--model").arg(&self.model);
         command.args(["--host", "127.0.0.1", "--port", &port, "--ctx-size", &self.context.to_string()]);
-        command.args(["--offline", "--no-webui"]);
+        // Two requests at a time, so that Tab doesn't wait for Notes. They share one memory, and each can use all of it.
+        command.args(["--parallel", "2", "--kv-unified", "--offline", "--no-webui"]);
         if let Some(adapter) = &self.adapter {
             command.arg("--lora").arg(adapter).arg("--lora-init-without-apply");
+        }
+        // Settings that the owner made for a server of their own.
+        for (name, _) in env::vars_os().filter(|(name, _)| name.as_encoded_bytes().starts_with(b"LLAMA_ARG_")) {
+            command.env_remove(name);
         }
         // In the environment, because everybody can see arguments. Output can hold prompts, so it goes nowhere.
         command.env("LLAMA_API_KEY", &key).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -264,7 +269,7 @@ async fn download(folder: &Path) -> Result<PathBuf, Error> {
     if program.exists() {
         return Ok(program);
     }
-    let here = (std::env::consts::OS, std::env::consts::ARCH);
+    let here = (env::consts::OS, env::consts::ARCH);
     let release = RELEASES.iter().find(|(system, chip, ..)| (*system, *chip) == here);
     let (_, _, name, hash) = release.ok_or(Error::NotInstalled("llama-server"))?;
     let url =
@@ -301,7 +306,7 @@ mod tests {
     /// Proves that a tampered or broken download never ends up on the disk.
     #[test]
     fn a_wrong_download_is_refused() {
-        let folder = std::env::temp_dir().join(format!("steno-text-{}", std::process::id()));
+        let folder = env::temp_dir().join(format!("steno-text-{}", std::process::id()));
         assert!(matches!(unpack(b"not it", RELEASES[0].3, &folder), Err(Error::WrongDownload)));
         assert!(!folder.exists());
     }
