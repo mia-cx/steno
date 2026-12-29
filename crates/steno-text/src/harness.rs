@@ -28,7 +28,8 @@ pub struct Task {
     pub prompt: String,
     /// The folder it reads. Continuing a conversation needs the same one again.
     pub project: PathBuf,
-    /// The only folder it writes in. Neither folder may be inside the other, or the project becomes writable too.
+    /// The only folder it writes in. Neither folder may be inside the other, because then the project is writable too.
+    /// That is [`Error::NestedFolders`], and the tool doesn't start.
     pub drafts: PathBuf,
     /// The tool's own default when empty.
     pub model: Option<String>,
@@ -58,6 +59,9 @@ impl Harness {
                 // The tools compare real paths, and `/tmp` isn't one on a Mac.
                 task.project = task.project.canonicalize()?;
                 task.drafts = task.drafts.canonicalize()?;
+                if task.drafts.starts_with(&task.project) || task.project.starts_with(&task.drafts) {
+                    return Err(Error::NestedFolders);
+                }
                 match tool {
                     Tool::Claude => {
                         let mut claude = Claude::start(&program, &tools, &task)?;

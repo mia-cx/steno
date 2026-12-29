@@ -1,8 +1,9 @@
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
 use serde_json::{Value, json};
 use steno_text::{Error, Event, Harness, Reply, Task};
 use tempfile::TempDir;
+use tokio::time::sleep;
 
 use crate::fake::{failure, gone, script, skip_text, soon};
 
@@ -112,11 +113,65 @@ async fn nothing_is_left_after_a_stop() {
         }
     })
     .await;
-    soon(reply.stop()).await;
+    soon(reply.stop()).await.unwrap();
     for process in ["tool", "child"] {
         let id = fs::read_to_string(folder.path().join(process)).unwrap();
         assert!(!crate::fake::runs(id.trim()), "{process} still runs");
     }
+}
+
+/// Proves that a stop doesn't wait for a tool that no longer reads what it is told.
+#[tokio::test]
+async fn a_tool_that_stopped_reading_is_stopped_too() {
+    let folder = folders();
+    let tools = script(folder.path(), "claude", STUBBORN);
+    // More than a pipe holds.
+    let task = Task { prompt: "x".repeat(1 << 20), ..task(folder.path(), None) };
+    let reply = Harness::claude(&tools).unwrap().ask(task);
+    soon(async {
+        while !folder.path().join("tool").exists() {
+            sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await;
+    // Until the pipe is full.
+    sleep(Duration::from_millis(300)).await;
+    soon(reply.stop()).await.unwrap();
+    for process in ["tool", "child"] {
+        let id = fs::read_to_string(folder.path().join(process)).unwrap();
+        assert!(!crate::fake::runs(id.trim()), "{process} still runs");
+    }
+}
+
+/// Proves that a mistake in the app can't make the project writable.
+#[tokio::test]
+async fn nested_folders_are_refused_before_the_tool_starts() {
+    let folder = folders();
+    let path = |name: &str| folder.path().join(name);
+    fs::create_dir(path("project/drafts")).unwrap();
+    std::os::unix::fs::symlink(path("project/drafts"), path("elsewhere")).unwrap();
+    let tools = script(folder.path(), "claude", "touch started");
+    let tools_too = script(folder.path(), "codex", "touch started");
+    let harnesses = [Harness::claude(&tools).unwrap(), Harness::codex(&tools_too).unwrap()];
+    let cases = [
+        ("project", "project"),
+        ("project", "project/drafts"),
+        ("project/drafts", "project"),
+        ("project", "elsewhere"),
+        ("project", "my drafts/../project/drafts"),
+    ];
+    for harness in &harnesses {
+        for (project, drafts) in cases {
+            let task = Task { project: path(project), drafts: path(drafts), ..task(folder.path(), None) };
+            let error = failure(harness.ask(task)).await;
+            assert!(matches!(error, Error::NestedFolders), "{project} and {drafts}: {error:?}");
+        }
+    }
+    assert!(!path("started").exists());
+    // Names that only look alike are fine.
+    fs::create_dir(path("project 2")).unwrap();
+    let task = Task { drafts: path("project 2"), ..task(folder.path(), None) };
+    assert!(matches!(failure(harnesses[0].ask(task)).await, Error::BrokenOff));
 }
 
 #[tokio::test]
@@ -193,10 +248,10 @@ async fn codex_is_interrupted_and_continues_later() {
             tokio::task::yield_now().await;
         }
         // Until the answer to the last call has been read too.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        sleep(Duration::from_millis(200)).await;
     })
     .await;
-    soon(reply.stop()).await;
+    soon(reply.stop()).await.unwrap();
     let got = kept(folder.path(), "got");
     assert_eq!((&got[3]["method"], &got[3]["params"]["threadId"]), (&json!("thread/resume"), &json!("t1")));
     assert_eq!(got[5]["method"], "turn/interrupt");
