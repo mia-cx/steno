@@ -50,18 +50,40 @@ impl Shortcut {
         }
     }
 
-    /// The number that macOS has for the key. Only for keys that make sense for taking a suggestion.
+    /// The number that macOS has for the key. The shortcut library has the same list and keeps it to itself.
     fn key_code(self) -> Option<u16> {
-        Some(match self.0.key {
-            Code::Tab => 48,
-            Code::Space => 49,
-            Code::Enter => 36,
-            Code::Backquote => 50,
-            Code::ArrowRight => 124,
-            Code::ArrowDown => 125,
-            Code::End => 119,
-            _ => return None,
-        })
+        use Code::*;
+        /// Runs of keys, each from its first number on.
+        const KEYS: [(u16, &[Code]); 16] = [
+            (0, &[KeyA, KeyS, KeyD, KeyF, KeyH, KeyG, KeyZ, KeyX, KeyC, KeyV, IntlBackslash, KeyB, KeyQ, KeyW, KeyE]),
+            (15, &[KeyR, KeyY, KeyT, Digit1, Digit2, Digit3, Digit4, Digit6, Digit5, Equal, Digit9, Digit7, Minus]),
+            (28, &[Digit8, Digit0, BracketRight, KeyO, KeyU, BracketLeft, KeyI, KeyP, Enter, KeyL, KeyJ, Quote, KeyK]),
+            (41, &[Semicolon, Backslash, Comma, Slash, KeyN, KeyM, Period, Tab, Space, Backquote, Backspace]),
+            (53, &[Escape]),
+            (64, &[F17, NumpadDecimal]),
+            (67, &[NumpadMultiply]),
+            (69, &[NumpadAdd, PrintScreen, NumLock]),
+            (75, &[NumpadDivide, NumpadEnter]),
+            (78, &[NumpadSubtract, F18, F19, NumpadEqual, Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5]),
+            (
+                88,
+                &[Numpad6, Numpad7, F20, Numpad8, Numpad9, IntlYen, IntlRo, NumpadComma, F5, F6, F7, F3, F8, F9, Lang2],
+            ),
+            (103, &[F11, Lang1, F13, F16, F14]),
+            (109, &[F10]),
+            (111, &[F12]),
+            (
+                113,
+                &[
+                    F15, Help, Home, PageUp, Delete, F4, End, F2, PageDown, F1, ArrowLeft, ArrowRight, ArrowDown,
+                    ArrowUp,
+                ],
+            ),
+            (114, &[Insert]),
+        ];
+        let find =
+            |(first, keys): &(u16, &[Code])| Some(first + keys.iter().position(|key| *key == self.0.key)? as u16);
+        KEYS.iter().find_map(find)
     }
 }
 
@@ -228,6 +250,48 @@ impl Shortcuts {
         drop(state);
         if was_down {
             (self.on_press)(shortcut, Press::Up);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_has_the_number_that_macos_gives_it() {
+        let code = |key: &str| key.parse::<Shortcut>().unwrap().key_code();
+        // The first and the last of each run, as in Apple's `Events.h`.
+        let known = [
+            ("KeyA", 0),
+            ("KeyE", 14),
+            ("KeyR", 15),
+            ("Minus", 27),
+            ("Digit8", 28),
+            ("KeyK", 40),
+            ("Semicolon", 41),
+            ("Tab", 48),
+            ("Backquote", 50),
+            ("Backspace", 51),
+            ("Escape", 53),
+            ("F17", 64),
+            ("NumpadEnter", 76),
+            ("NumpadSubtract", 78),
+            ("Numpad5", 87),
+            ("Numpad6", 88),
+            ("F9", 101),
+            ("F11", 103),
+            ("F14", 107),
+            ("F10", 109),
+            ("F12", 111),
+            ("F15", 113),
+            ("Delete", 117),
+            ("End", 119),
+            ("ArrowRight", 124),
+            ("ArrowUp", 126),
+        ];
+        for (key, number) in known {
+            assert_eq!(code(key), Some(number), "{key}");
         }
     }
 }

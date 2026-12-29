@@ -1,5 +1,5 @@
 //! Everything that only macOS can do for Steno: other apps' text fields, shortcuts, the clipboard, permissions, the
-//! microphone, both sides of a call and Apple's own language model. It shows nothing itself and logs nothing.
+//! microphone, both sides of a call, Apple's own language model, and Tab's grey text on the screen. It logs nothing.
 //!
 //! Questions to other apps can take a moment, so ask them off the main thread. The clipboard and the keyboard layout
 //! belong to the main thread, and [`Destination::insert`] goes there by itself. That thread has to run its event loop.
