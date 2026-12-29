@@ -97,3 +97,84 @@ fn a_broken_answer_leaves_the_document_as_it_was() {
     assert_eq!(draft.take(&request, r#"{"changes": [{"how": "add", "#, true), Err(Error::Broken));
     assert_eq!(draft.text(), "# Login\n");
 }
+
+/// Every change is about the text that the model saw, also when several are about one line.
+#[test]
+fn changes_to_one_line_keep_their_place_and_order() {
+    let turns = turns(&TALK);
+    let (mut draft, notes) = (Draft::new("a plan"), Notes::default());
+    let request = draft.next(&call(&turns[..1]), &notes).unwrap();
+    draft.take(&request, "# Plan\nThursday in the library\nBring cake", false).unwrap();
+    let request = draft.next(&call(&turns), &notes).unwrap();
+    let answer = changes(json!([
+        { "how": "replace", "line": 3, "text": "" },
+        { "how": "add", "line": 3, "text": "Bring tea" },
+        { "how": "add", "line": 1, "text": "First" },
+        { "how": "replace", "line": 2, "text": "Friday in the park" },
+        { "how": "add", "line": 1, "text": "Second" },
+        { "how": "add", "line": 3, "text": "Thursday in the library" },
+    ]));
+    draft.take(&request, &answer, false).unwrap();
+    let expected = "# Plan\nFirst\nSecond\nFriday in the park\nBring tea\nThursday in the library\n";
+    assert_eq!(draft.text(), expected);
+}
+
+#[test]
+fn a_line_that_the_owner_wrote_or_deleted_twice_stays_that_way() {
+    let turns = turns(&TALK);
+    let (mut draft, notes) = (Draft::new("a plan"), Notes::default());
+    let request = draft.next(&call(&turns), &notes).unwrap();
+    draft.take(&request, "## Next\nCall Bo\n## Next\nCall Cy", false).unwrap();
+    // The owner deletes one of two, and adds a copy of another.
+    draft.edit("## Next\nCall Bo\nCall Cy\nCall Bo\n");
+    draft.read_again();
+    let request = draft.next(&call(&turns), &notes).unwrap();
+    let answer = changes(json!([
+        { "how": "replace", "line": 2, "text": "Call Dee" },
+        { "how": "add", "line": 2, "text": "## Next" },
+        { "how": "replace", "line": 4, "text": "" },
+    ]));
+    draft.take(&request, &answer, false).unwrap();
+    assert_eq!(draft.text(), "## Next\nCall Bo\nCall Cy\nCall Bo\n");
+}
+
+#[test]
+fn a_draft_that_the_owner_emptied_stays_empty() {
+    let turns = turns(&TALK);
+    let (mut draft, notes) = (Draft::new("a spec"), Notes::default());
+    // Before anything is written, there is nothing to empty.
+    draft.edit("");
+    let request = draft.next(&call(&turns), &notes).unwrap();
+    draft.take(&request, SPEC, false).unwrap();
+    draft.edit("");
+    draft.read_again();
+    assert!(draft.next(&call(&turns), &notes).is_none());
+    assert_eq!(draft.text(), "");
+    // It goes on once they write something themselves.
+    draft.edit("My own words\n");
+    assert!(draft.next(&call(&turns), &notes).is_some());
+}
+
+/// The model gets the lines that the new part is about, and can only change those.
+#[test]
+fn a_long_document_still_fits_and_only_lines_that_were_shown_can_change() {
+    let texts = ["The green button has to go to the left side."; 3];
+    let turns = turns(&texts);
+    let (mut draft, notes) = (Draft::new("a spec"), Notes::default());
+    let request = draft.next(&call(&turns[..1]), &notes).unwrap();
+    let mut lines: Vec<_> = (0..900).map(|number| format!("- Part {number} is about something else")).collect();
+    lines[700] = "- The green button is on the right side".into();
+    lines[5] = "x".repeat(20_000);
+    draft.take(&request, &lines.join("\n"), false).unwrap();
+    let request = draft.next(&call(&turns), &notes).unwrap();
+    let size = request.system.len() + request.text.len();
+    assert!(size / 3 + request.max_tokens as usize <= 4096, "{size} bytes");
+    assert!(request.text.contains("701| - The green button") && !request.text.contains("900| "));
+    let answer = changes(json!([
+        { "how": "replace", "line": 701, "text": "- The green button is on the left side" },
+        { "how": "replace", "line": 900, "text": "" },
+    ]));
+    draft.take(&request, &answer, false).unwrap();
+    let text = draft.text();
+    assert!(text.contains("left side") && !text.contains("right side") && text.lines().count() == 900);
+}

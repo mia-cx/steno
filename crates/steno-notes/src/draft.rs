@@ -1,11 +1,13 @@
 //! A Markdown document that the owner asked for, made from a Call.
 
+use std::{cmp::Reverse, collections::HashSet};
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
     Call, Error, Notes, Request, Result,
-    call::Reader,
+    call::{NUMBER, Reader},
     notes::{array, object},
     words::words,
 };
@@ -19,14 +21,20 @@ You check a document that was made from a conversation. You get its lines, the n
 - add: text comes after that line.
 The text is Markdown, exactly as it has to stand in the document, in its style. Never write a remark about a change, plans that were dropped, or something that the document says already.";
 
-/// An Artifact in Markdown. The owner can edit it at any moment, and no model changes the lines that they wrote.
+/// The document takes at most one part in this many of the text in a request, and so do the Notes.
+const SHARE: usize = 3;
+
+/// An Artifact in Markdown. The owner can edit it at any moment. No model changes the lines that they wrote, or brings back
+/// what they deleted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Draft {
     /// The owner's words: "a mail to Sam".
     asked: String,
     lines: Vec<Line>,
-    /// What the owner threw away, so that no model brings it back.
+    /// What the owner threw away.
     removed: Vec<String>,
+    /// Whether a model wrote it. An empty document that was written before is one that the owner emptied.
+    is_written: bool,
     reader: Reader,
 }
 
@@ -58,7 +66,13 @@ enum How {
 
 impl Draft {
     pub fn new(asked: &str) -> Self {
-        Self { asked: asked.into(), lines: Vec::new(), removed: Vec::new(), reader: Reader::default() }
+        Self {
+            asked: asked.into(),
+            lines: Vec::new(),
+            removed: Vec::new(),
+            is_written: false,
+            reader: Reader::default(),
+        }
     }
 
     /// The document. Empty until the first answer.
@@ -69,10 +83,15 @@ impl Draft {
     /// Takes over the document as the owner changed it.
     pub fn edit(&mut self, text: &str) {
         let old = std::mem::take(&mut self.lines);
-        let is_from_owner = |text: &str| !old.iter().any(|line| line.text == text && !line.is_from_owner);
+        let count = |text: &str| old.iter().filter(|line| line.text == text).count();
+        let new_count = |of: &str| text.lines().filter(|text| *text == of).count();
+        // When the owner adds a line that is there already, nothing tells the two apart, so both are theirs.
+        let is_from_owner = |text: &str| {
+            new_count(text) > count(text) || old.iter().any(|line| line.is_from_owner && line.text == text)
+        };
         self.lines = text.lines().map(|text| Line { text: text.into(), is_from_owner: is_from_owner(text) }).collect();
-        let is_gone = |line: &Line| !line.text.trim().is_empty() && !self.lines.iter().any(|new| new.text == line.text);
-        self.removed.extend(old.into_iter().filter(is_gone).map(|line| line.text));
+        let is_gone = |line: &&Line| !line.text.trim().is_empty() && new_count(&line.text) < count(&line.text);
+        self.removed.extend(old.iter().filter(is_gone).map(|line| line.text.clone()));
         // Its line numbers would be wrong now.
         self.reader.ask_again();
     }
@@ -83,16 +102,17 @@ impl Draft {
     }
 
     /// What to ask next: first for the document, and then for changes to it from every further part of the transcript.
-    /// `None` when all of it is read.
+    /// `None` when all of it is read, or when the owner emptied the document.
     pub fn next(&self, call: &Call, notes: &Notes) -> Option<Request> {
-        let (asked, language) = (&self.asked, call.language());
-        let notes = notes.show(call.space() / 3);
-        let is_new = self.text().trim().is_empty();
+        let is_new = self.lines.iter().all(Line::is_blank);
+        if is_new && self.is_written {
+            return None;
+        }
+        let (asked, language, share) = (&self.asked, call.language(), call.space() / SHARE);
+        let notes = notes.show(share);
         let system = if is_new { WRITE } else { REVISE };
-        let lines = self.lines.iter().enumerate().filter(|(_, line)| !line.text.trim().is_empty());
-        let numbers: Vec<_> = lines.clone().map(|(index, _)| index + 1).collect();
-        let document: String = lines.map(|(index, line)| format!("{}| {}\n", index + 1, line.text)).collect();
-        let used = system.len() + asked.len() + notes.len() + document.len();
+        let size = self.lines.iter().map(Line::size).sum::<usize>().min(share);
+        let used = system.len() + asked.len() + notes.len() + size;
         let part = self.reader.next(call, call.space().saturating_sub(used))?;
         let part_text = part.show();
         if is_new {
@@ -100,15 +120,40 @@ impl Draft {
                 format!("Notes:\n{notes}\nTranscript:\n{part_text}\nThe document to write, in {language}: {asked}");
             return Some(call.request(&self.reader, system.into(), text, None, part));
         }
+        let lines = self.lines_about(&part_text, share);
+        let document: String = lines.iter().map(|at| format!("{}| {}\n", at + 1, self.lines[*at].text)).collect();
         let text = format!(
             "The document is: {asked}\n\n{document}\nNotes:\n{notes}\nTranscript:\n{part_text}\nReturn the changes, in {language}."
         );
+        // When no line fits, the model can still add something at the end.
+        let numbers = if lines.is_empty() { vec![self.lines.len()] } else { lines.iter().map(|at| at + 1).collect() };
         let change = object(json!({
             "how": { "type": "string", "enum": ["replace", "add"] },
             "line": { "type": "integer", "enum": numbers },
             "text": { "type": "string" },
         }));
-        Some(call.request(&self.reader, system.into(), text, Some(object(json!({ "changes": array(change) }))), part))
+        let schema = object(json!({ "changes": array(change) }));
+        let mut request = call.request(&self.reader, system.into(), text, Some(schema), part);
+        request.lines = lines;
+        Some(request)
+    }
+
+    /// The lines that fit in this many bytes, in order. Those that share the most words with `text` go first.
+    fn lines_about(&self, text: &str, space: usize) -> Vec<usize> {
+        let said: HashSet<_> = words(text).into_iter().collect();
+        let mut lines: Vec<_> = (0..self.lines.len()).filter(|at| !self.lines[*at].is_blank()).collect();
+        lines.sort_by_cached_key(|at| {
+            let words: HashSet<_> = words(&self.lines[*at].text).into_iter().collect();
+            Reverse(words.intersection(&said).count())
+        });
+        let mut size = 0;
+        lines.retain(|at| {
+            let fits = size + self.lines[*at].size() <= space;
+            size += if fits { self.lines[*at].size() } else { 0 };
+            fits
+        });
+        lines.sort_unstable();
+        lines
     }
 
     /// Takes the answer of a model. Nothing changes when it is broken or late. Give an empty one when the model said that
@@ -137,28 +182,47 @@ impl Draft {
                 return Err(Error::Broken);
             }
             self.lines = lines(document).collect();
+            self.is_written = true;
             return Ok(());
         }
-        let mut changes = request.parse::<Changes>(answer)?.changes;
-        // From the end to the start, so that the numbers of the lines stay right.
-        changes.sort_by_key(|change| std::cmp::Reverse(change.line));
-        for Change { how, line, text } in changes {
-            let Some(old) = line.checked_sub(1).and_then(|index| self.lines.get(index)) else { continue };
-            let others = self.lines.iter().enumerate().filter(|(index, _)| how == How::Add || index + 1 != line);
-            let known: Vec<_> =
-                others.map(|(_, line)| &line.text).chain(&self.removed).map(|text| words(text)).collect();
-            let is_new = |line: &Line| words(&line.text).is_empty() || !known.contains(&words(&line.text));
-            let new: Vec<_> = lines(&text).filter(is_new).collect();
-            if new.is_empty() && !text.is_empty() {
-                continue;
+        let changes = request.parse::<Changes>(answer)?.changes;
+        // The first replacement of each line that the model saw. The owner's lines stay.
+        let replacement = |at: usize, line: &Line| {
+            let mut changes = changes.iter().filter(|change| change.how == How::Replace && change.line == at + 1);
+            changes.next().filter(|_| !line.is_from_owner && request.lines.contains(&at))
+        };
+        let stays = self.lines.iter().enumerate().filter(|(at, line)| replacement(*at, line).is_none());
+        let mut known: HashSet<_> =
+            stays.map(|(_, line)| &line.text).chain(&self.removed).map(|text| words(text)).collect();
+        let mut new = |text: &str| -> Vec<Line> {
+            lines(text).filter(|line| words(&line.text).is_empty() || known.insert(words(&line.text))).collect()
+        };
+        let mut result = Vec::new();
+        for (at, line) in self.lines.iter().enumerate() {
+            match replacement(at, line) {
+                None => result.push(line.clone()),
+                Some(change) => {
+                    let new = new(&change.text);
+                    // Nothing new in it, so the line stays.
+                    let is_known = new.is_empty() && !change.text.is_empty();
+                    result.extend(if is_known { vec![line.clone()] } else { new });
+                }
             }
-            match how {
-                How::Replace if !old.is_from_owner => drop(self.lines.splice(line - 1..line, new)),
-                How::Add => drop(self.lines.splice(line..line, new)),
-                How::Replace => {}
-            }
+            let added = changes.iter().filter(|change| change.how == How::Add && change.line == at + 1);
+            added.for_each(|change| result.extend(new(&change.text)));
         }
+        self.lines = result;
         Ok(())
+    }
+}
+
+impl Line {
+    fn is_blank(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+
+    fn size(&self) -> usize {
+        self.text.len() + NUMBER
     }
 }
 

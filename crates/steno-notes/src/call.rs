@@ -21,7 +21,7 @@ const ANSWER: usize = 4;
 /// Longer turns are shown in pieces of about this many bytes, because one person can talk for an hour.
 const PIECE: usize = 1_500;
 /// How many bytes a line takes beside its text, for its number.
-const NUMBER: usize = 6;
+pub(crate) const NUMBER: usize = 6;
 /// How many bytes the app's own words around a part take, at most.
 const FRAME: usize = 200;
 /// How many bytes from before a part are shown with it, so that "yes, let's do that" makes sense.
@@ -61,6 +61,8 @@ pub struct Request {
     pub max_tokens: u32,
     /// The part of the transcript in it. Empty when the model only gets the Notes.
     pub(crate) part: Part,
+    /// The lines of a document that the model gets to see, counted from 0.
+    pub(crate) lines: Vec<usize>,
     spelling: WordLists,
     round: u32,
 }
@@ -114,6 +116,7 @@ impl Call<'_> {
             schema,
             max_tokens: (self.room / ANSWER) as u32,
             part,
+            lines: Vec::new(),
             spelling: WordLists { corrections: terms.map(same).collect(), ..WordLists::default() },
             round: reader.round,
         }
