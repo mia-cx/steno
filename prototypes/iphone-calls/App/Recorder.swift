@@ -116,6 +116,12 @@ final class Recorder {
             MainActor.assumeIsolated { self?.resume() }
         }
         if UserDefaults.standard.bool(forKey: "hasModels") { load() }
+        if let name = UserDefaults.standard.string(forKey: "replay") {
+            let seconds = UserDefaults.standard.double(forKey: "seconds")
+            Task {
+                do { try await replay(name, seconds: seconds) } catch { print("Replay failed: \(error)") }
+            }
+        }
     }
 
     func choose(_ code: String) {
@@ -185,13 +191,7 @@ final class Recorder {
             return
         }
         do {
-            (transcript, result, samples) = (Transcript(), nil, [])
-            (captured, heard, busy, lag) = (0, 0, 0, 0)
-            cleaning?.stop()
-            cleaning = Cleaning(lists: lists, isJustMe: isJustMe)
-            startBattery = UIDevice.current.batteryLevel
-            folder = URL.documentsDirectory.appending(path: startedAt.formatted(.iso8601).replacingOccurrences(of: ":", with: "-"))
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try prepare(folderNamed: startedAt.formatted(.iso8601).replacingOccurrences(of: ":", with: "-"))
             try AVAudioSession.sharedInstance().setCategory(.record, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
             let (pieces, continuation) = AsyncStream.makeStream(of: Piece.self)
@@ -206,6 +206,45 @@ final class Recorder {
             problem = error.localizedDescription
             phase = .idle
         }
+    }
+
+    private func prepare(folderNamed name: String) throws {
+        (transcript, result, samples) = (Transcript(), nil, [])
+        (captured, heard, busy, lag) = (0, 0, 0, 0)
+        cleaning?.stop()
+        cleaning = Cleaning(lists: lists, isJustMe: isJustMe)
+        startBattery = UIDevice.current.batteryLevel
+        folder = URL.documentsDirectory.appending(path: name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    /// Plays an earlier recording through everything after the microphone, as fast as it was recorded. It's for tests from
+    /// the Mac: open the app with `-replay <folder> -seconds <number>`.
+    private func replay(_ name: String, seconds: Double) async throws {
+        let file = try AVAudioFile(forReading: URL.documentsDirectory.appending(path: name).appending(path: "audio.caf"))
+        let count = min(AVAudioFrameCount(file.length), AVAudioFrameCount(seconds * Self.rate))
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count) else { return }
+        try file.read(into: buffer, frameCount: count)
+        guard let channel = buffer.floatChannelData?[0] else { return }
+        let all = Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+
+        startedAt = .now
+        try prepare(folderNamed: "replay")
+        phase = .recording
+        UIApplication.shared.isIdleTimerDisabled = true
+        let (pieces, continuation) = AsyncStream.makeStream(of: Piece.self)
+        input = continuation
+        hearing = Task { await hear(pieces) }
+        let piece = Int(Self.rate / 10)
+        for (index, start) in stride(from: 0, to: all.count, by: piece).enumerated() {
+            let due = startedAt.addingTimeInterval(Double(index + 1) / 10)
+            try await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow)))
+            continuation.yield(Piece(samples: Array(all[start..<min(start + piece, all.count)]), at: .now))
+        }
+        await stop()
+        await cleaning?.finish()
+        UIApplication.shared.isIdleTimerDisabled = false
+        print("Replay done")
     }
 
     /// Goes on after a phone call or Siri.
@@ -269,8 +308,10 @@ final class Recorder {
         // Without the microphone iOS soon stops an app that isn't open, and the last words may still have to come.
         let more = UIApplication.shared.beginBackgroundTask()
         defer { UIApplication.shared.endBackgroundTask(more) }
-        audio.inputNode.removeTap(onBus: 0)
-        audio.stop()
+        if audio.isRunning {
+            audio.inputNode.removeTap(onBus: 0)
+            audio.stop()
+        }
         input?.finish()
         await hearing?.value
         (input, hearing) = (nil, nil)

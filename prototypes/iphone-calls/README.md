@@ -51,12 +51,27 @@ Tried on the Mac with `clean`, on ten minutes of that podcast and on two minutes
 - "Ivy and Bob" stays wrong, until it is a correction.
 - A piece of 25 to 60 words takes about 0.5 seconds, and 1.3 at most.
 
+On the iPhone, with the same two recordings played back through the app:
+
+- "As great as Sonic 4.5 is, and yes, Sonic 4.5 is the model used by Ivy and Bob" came out as "Sonnet 4.5" twice and "IBM Bob", with "Sonnet 4.5" in the dictionary and "Ivy and Bob" as a correction.
+- One change was wrong: "Bobolytics" became "Bob analytics". That word wasn't in the dictionary.
+- A piece took 1.9 seconds on average and 4.0 at most.
+- The models were ready after 52 seconds, right after an update. They then went through those 52 seconds of audio in 3 seconds, and stayed less than a second behind.
+
 What didn't work:
 
 - **A second speech model that listens for the dictionary's words** fixed "Sonic 4.5" too, but turned "bottleneck" into "Steno", costs about 130 MB, and knows only English.
 - **Letting a small model choose between two versions** of a sentence: Apple's and Qwen3.5 2B both mostly answered "A".
 
 ## Run it
+
+To test on the iPhone without its microphone, play an earlier recording back. The result lands in the folder `replay`:
+
+```sh
+xcrun devicectl device process launch --console --device <iPhone> cx.mia.steno.phonetest -- -replay <folder> -seconds 95 -justMe NO
+```
+
+On the Mac:
 
 ```sh
 cd Core && swift build -c release --product check

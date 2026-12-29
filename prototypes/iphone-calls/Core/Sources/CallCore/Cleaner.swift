@@ -60,15 +60,19 @@ public struct Cleaner: Sendable {
         let old = original.split(whereSeparator: \.isWhitespace).map(String.init)
         let new = answer.split(whereSeparator: \.isWhitespace).map(String.init)
         var (result, changes): ([String], [Change]) = ([], [])
-        var (i, j) = (0, 0)
+        var (i, j, isAfterUndone) = (0, 0, false)
         for (nextOld, nextNew) in Self.matches(old.map(Sound.key), new.map(Sound.key)) + [(old.count, new.count)] {
             if i < nextOld || j < nextNew {
                 let (from, to) = (Array(old[i..<nextOld]), Array(new[j..<nextNew]))
                 let isAllowed = allows(from, to, before: result.last)
                 changes.append(Change(from: from.joined(separator: " "), to: to.joined(separator: " "), isAllowed: isAllowed))
                 result += isAllowed ? to : from
+                // The words next to an undone change were written to go with it, so they stay as they were too.
+                if !isAllowed, i > 0 { result[result.count - from.count - 1] = old[i - 1] }
+                isAfterUndone = !isAllowed
             }
-            if nextNew < new.count { result.append(new[nextNew]) }
+            if nextNew < new.count { result.append(isAfterUndone ? old[nextOld] : new[nextNew]) }
+            isAfterUndone = false
             (i, j) = (nextOld + 1, nextNew + 1)
         }
         let undone = changes.filter { !$0.isAllowed }.map { $0.from.split(separator: " ").count }.reduce(0, +)
@@ -79,7 +83,7 @@ public struct Cleaner: Sendable {
     private func allows(_ from: [String], _ to: [String], before: String?) -> Bool {
         let (oldKeys, newKeys) = (from.map(Sound.key), to.map(Sound.key))
         if to.isEmpty { return oldKeys.allSatisfy { Self.hesitations.contains($0) || $0 == before.map(Sound.key) } }
-        let (oldKey, newKey) = (oldKeys.joined(), newKeys.joined())
+        let (oldKey, newKey) = (oldKeys.filter { !Self.hesitations.contains($0) }.joined(), newKeys.joined())
         guard !from.isEmpty else { return false }
         if oldKey == newKey { return true }
         guard oldKey.filter(\.isNumber) == newKey.filter(\.isNumber) else { return false }
