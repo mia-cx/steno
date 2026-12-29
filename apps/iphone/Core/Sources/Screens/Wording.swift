@@ -20,11 +20,11 @@ extension Entry: Identifiable {
 
 extension Memo {
     var whereabouts: String {
-        switch (place, delivery) {
-        case (.elsewhere, _): "Memo"
+        switch (destination, delivery) {
+        case (.otherApp, _): "Memo"
         case (_, .waiting): "Not in Obsidian yet"
         case (_, .sent): "Obsidian didn’t answer"
-        case (_, .done): "In Obsidian"
+        case (_, .delivered): "In Obsidian"
         }
     }
 }

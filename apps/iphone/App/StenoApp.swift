@@ -59,7 +59,7 @@ final class Launch {
                 await desk.stop()
                 return await desk.textOfLastMemo()
             }
-            try await desk.startMemo(to: .elsewhere)
+            try await desk.startMemo(to: .otherApp)
             return nil
         }
     }

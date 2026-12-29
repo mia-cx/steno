@@ -34,7 +34,7 @@ public struct EntryScreen: View {
                 switch current {
                 case .memo(let memo):
                     Text(showsRaw ? memo.raw : memo.cleaned).textSelection(.enabled)
-                    if memo.place != .elsewhere, memo.isFinished, !memo.cleaned.isEmpty { delivery(of: memo) }
+                    if memo.destination != .otherApp, memo.isFinished, !memo.cleaned.isEmpty { delivery(of: memo) }
                 case .call:
                     Turns(lines: lines, showsRaw: showsRaw, text: { Text(showsRaw ? $0.raw : $0.cleaned) }) { line in
                         (renaming, name) = (line, line.name ?? "")
@@ -67,7 +67,7 @@ public struct EntryScreen: View {
         HStack(alignment: .firstTextBaseline) {
             Text(memo.whereabouts).foregroundStyle(.secondary)
             Spacer()
-            if memo.delivery != .done {
+            if memo.delivery != .delivered {
                 Button(memo.delivery == .sent ? "Send Again" : "Send") { Task { await desk.send(memo) } }
             }
         }

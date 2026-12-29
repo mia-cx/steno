@@ -50,7 +50,7 @@ let talk: [(speaker: Int, raw: String, cleaned: String)] = [
 ]
 
 /// A Call in the store, heard by a model that says what is in `talk`.
-func call(in steno: Steno) throws -> UInt32 {
+func call(in steno: Steno) throws -> Int64 {
     let call = try steno.startCall()
     try call.append(samples: [Float](repeating: 0, count: 28 * 16_000))
     try call.stop()
@@ -81,8 +81,8 @@ func call(in steno: Steno) throws -> UInt32 {
     return id
 }
 
-func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery: Delivery, _ place: Place = .newNote) -> Entry {
-    .memo(memo: Memo(id: id, at: at, raw: raw, cleaned: cleaned, place: place, delivery: delivery, isFinished: true))
+func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery: Delivery, _ destination: Destination = .newNote) -> Entry {
+    .memo(memo: Memo(id: id, at: at, raw: raw, cleaned: cleaned, destination: destination, delivery: delivery, isFinished: true))
 }
 
 @MainActor func captureAll(to folder: URL, as variant: String?) async throws {
@@ -104,15 +104,15 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
     let chapter = memo(
         "3", today - 26_000, "",
         "Chapter two starts with the letter. It's raining, the lamp flickers, and Mara reads the first line three times before she understands that it wasn't written to her.",
-        .done, .dailyNote)
+        .delivered, .dailyNote)
     let train = memo(
         "1", today + 52_320, "remember to ask sam about the uh the projector cable",
         "Remember to ask Sam about the projector cable.", .sent)
     let full = desk()
     (full.hasEntries, full.models) = (true, .ready)
     full.entries = [
-        train, memo("2", today + 50_700, "", "Ik heb de sleutel bij de buren gelegd, dus je kunt er gewoon in.", .done), garden, chapter,
-        memo("4", today - 60_000, "", "On my way.", .done, .elsewhere),
+        train, memo("2", today + 50_700, "", "Ik heb de sleutel bij de buren gelegd, dus je kunt er gewoon in.", .delivered), garden, chapter,
+        memo("4", today - 60_000, "", "On my way.", .delivered, .otherApp),
     ]
 
     let lists = WordLists(
@@ -127,7 +127,7 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
     calling.session?.lines = lines
     calling.session?.pending = "and the hose"
     let loading = desk()
-    let waiting = try steno.startMemo(id: "waiting", place: .newNote)!
+    let waiting = try steno.startMemo(id: "waiting", destination: .newNote)!
     loading.session = Session(waiting, startedAt: .now, isRecording: true)
     loading.models = .preparing
     let dictating = desk()
@@ -143,7 +143,7 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
     isFull.problem = .diskFull
 
     let noted = try Steno.open(folder: store.appending(path: "notes").path, keys: Keys())
-    try noted.setPlace(place: .elsewhere)
+    try noted.setDestination(destination: .otherApp)
 
     let banners = VStack(spacing: 12) {
         ForEach([Status.Phase.recording, .paused, .writing, .waiting], id: \.self) { phase in

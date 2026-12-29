@@ -14,7 +14,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use hearing::{Step, Token};
 pub use recording::{Heard, Line, Recording};
-pub use steno::{Call, Delivery, Entry, KeyError, KeyStore, Memo, Pair, Place, Steno, WordLists};
+pub use steno::{Call, Entry, KeyError, KeyStore, Memo, Pair, Steno, WordLists};
+pub use steno_store::{Delivery, Destination};
 
 uniffi::setup_scaffolding!();
 

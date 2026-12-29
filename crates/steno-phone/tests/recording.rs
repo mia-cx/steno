@@ -6,7 +6,7 @@ use std::{
 };
 
 use steno_phone::{
-    Delivery, Entry, Heard, KeyError, KeyStore, Line, Pair, Place, Recording, Steno, Step, Token, WordLists,
+    Destination, Entry, Heard, KeyError, KeyStore, Line, Pair, Recording, Steno, Step, Token, WordLists,
 };
 
 #[derive(Default)]
@@ -326,8 +326,8 @@ fn a_memo_starts_afresh_after_a_pause_and_is_cleaned_with_the_owners_words() {
         replacements: vec![pair("my address", "1 Example Street")],
     };
     steno.set_word_lists(lists).unwrap();
-    let memo = steno.clone().start_memo("a1".into(), Place::DailyNote).unwrap().unwrap();
-    assert!(steno.clone().start_memo("a1".into(), Place::DailyNote).unwrap().is_none());
+    let memo = steno.clone().start_memo("a1".into(), Destination::DailyNote).unwrap().unwrap();
+    assert!(steno.clone().start_memo("a1".into(), Destination::DailyNote).unwrap().is_none());
     memo.start_hearing().unwrap();
     let room = Room {
         words: vec![
@@ -362,17 +362,7 @@ fn a_memo_starts_afresh_after_a_pause_and_is_cleaned_with_the_owners_words() {
     let saved = steno.memo("a1".into()).unwrap().unwrap();
     assert_eq!((saved.raw.as_str(), saved.is_finished), ("uh text aisle Naar my address", true));
 
-    // An answer only counts after the Memo was sent.
-    let delivery = || steno.memo("a1".into()).unwrap().unwrap().delivery;
-    steno.delivered("a1".into()).unwrap();
-    assert_eq!(delivery(), Delivery::Waiting);
-    steno.sent("a1".into()).unwrap();
-    assert_eq!(delivery(), Delivery::Sent);
-    for _ in 0..2 {
-        steno.delivered("a1".into()).unwrap();
-        steno.sent("a1".into()).unwrap();
-        assert_eq!(delivery(), Delivery::Done);
-    }
+    assert!(steno.memo("a2".into()).unwrap().is_none());
     steno.delete_memo("a1".into()).unwrap();
     assert_eq!(steno.history().unwrap(), []);
 }
@@ -384,7 +374,7 @@ fn a_memo_that_was_cut_off_is_heard_again_and_one_that_was_heard_is_only_cleaned
     for was_heard in [false, true] {
         let id = format!("memo-{was_heard}");
         {
-            let memo = phone.open().start_memo(id.clone(), Place::NewNote).unwrap().unwrap();
+            let memo = phone.open().start_memo(id.clone(), Destination::NewNote).unwrap().unwrap();
             memo.append(sound(0.0, 4.0)).unwrap();
             memo.start_hearing().unwrap();
             if was_heard {

@@ -4,15 +4,14 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use serde::{Deserialize, Serialize};
 use steno_core::{
     SAMPLE_RATE,
     transcript::{SpeakerId, Turn, TurnId},
     word_lists,
 };
-use steno_store::{Audio, CallId, CallState, Store};
+use steno_store::{Audio, CallId, CallState, Delivery, Destination, Dictation, StartedMemo, Store};
 
-use crate::{Line, Recording, Result, StenoError, hearing::MIC, lock};
+use crate::{Line, Recording, Result, hearing::MIC, lock};
 
 /// Where the app keeps keys: its Keychain.
 #[uniffi::export(with_foreign)]
@@ -56,28 +55,19 @@ impl steno_store::KeyStore for Keys {
     }
 }
 
-/// Where a Memo goes once it is clean.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
-pub enum Place {
-    /// A new note in Obsidian.
-    #[default]
+#[uniffi::remote(Enum)]
+pub enum Destination {
     NewNote,
-    /// Today's daily note in Obsidian.
     DailyNote,
-    /// The cursor in Obsidian.
     Cursor,
-    /// Nowhere by itself. Shortcuts takes it, to Apple Notes for example, or the owner does.
-    Elsewhere,
+    OtherApp,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+#[uniffi::remote(Enum)]
 pub enum Delivery {
-    /// It still has to go to Obsidian for the first time.
     Waiting,
-    /// It went to Obsidian, which didn't answer yet.
     Sent,
-    /// Obsidian answered, or it didn't have to go there.
-    Done,
+    Delivered,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -86,7 +76,7 @@ pub struct Memo {
     pub at: SystemTime,
     pub raw: String,
     pub cleaned: String,
-    pub place: Place,
+    pub destination: Destination,
     pub delivery: Delivery,
     /// Whether everything is heard and clean.
     pub is_finished: bool,
@@ -94,7 +84,7 @@ pub struct Memo {
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Call {
-    pub id: u32,
+    pub id: i64,
     pub at: SystemTime,
     pub seconds: f64,
     /// Whether everything is heard and clean.
@@ -124,18 +114,8 @@ pub struct WordLists {
     pub replacements: Vec<Pair>,
 }
 
-/// What the store doesn't know about a dictation. It lies in a setting, with the dictation's `app` as its name, because the
-/// store has no room for it yet.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct MemoState {
-    id: String,
-    place: Place,
-    delivery: Delivery,
-    pub is_finished: bool,
-}
-
-const MEMOS: &str = "phone_memos";
-const PLACE: &str = "phone_memo_place";
+/// Where the owner wants new Memos, as the number that the store has for it.
+const DESTINATION: &str = "phone_memo_destination";
 const FIRST_LINES: usize = 3;
 
 /// Everything Steno remembers on this phone, encrypted.
@@ -144,8 +124,6 @@ pub struct Steno {
     pub(crate) store: Mutex<Store>,
     /// What an earlier run of the app didn't finish.
     left: Mutex<Vec<(Audio, Option<String>)>>,
-    /// The store keeps the numbers of its Calls to itself, so a Call has its place in this list as its number.
-    calls: Mutex<Vec<CallId>>,
 }
 
 #[uniffi::export]
@@ -162,13 +140,12 @@ impl Steno {
             }
             left.push((Audio::Call(call.id, MIC), None));
         }
-        let unfinished: Vec<_> = memos(&store)?.into_iter().filter(|memo| !memo.is_finished).collect();
         for dictation in store.dictations(u32::MAX as usize)? {
-            if unfinished.iter().any(|memo| memo.id == dictation.app) {
-                left.push((Audio::Dictation(dictation.id), Some(dictation.app)));
+            if let Some(memo) = dictation.memo.filter(|memo| !memo.is_finished) {
+                left.push((Audio::Dictation(dictation.id), Some(memo.id)));
             }
         }
-        Ok(Arc::new(Self { store: Mutex::new(store), left: Mutex::new(left), calls: Mutex::default() }))
+        Ok(Arc::new(Self { store: Mutex::new(store), left: Mutex::new(left) }))
     }
 
     /// The Memos and Calls that an earlier run of the app left behind, for the models to finish. It gives them once.
@@ -178,16 +155,12 @@ impl Steno {
     }
 
     /// `None` when there is a Memo with this name already, because a link can come twice.
-    pub fn start_memo(self: Arc<Self>, id: String, place: Place) -> Result<Option<Arc<Recording>>> {
+    pub fn start_memo(self: Arc<Self>, id: String, destination: Destination) -> Result<Option<Arc<Recording>>> {
         let store = lock(&self.store);
-        let mut all = memos(&store)?;
-        if all.iter().any(|memo| memo.id == id) {
+        let StartedMemo::New(dictation) = store.start_memo(&id, destination, SystemTime::now())? else {
             return Ok(None);
-        }
-        let delivery = if place == Place::Elsewhere { Delivery::Done } else { Delivery::Waiting };
-        all.push(MemoState { id: id.clone(), place, delivery, is_finished: false });
-        store.set_setting(MEMOS, &all)?;
-        let audio = Audio::Dictation(store.start_dictation(&id, SystemTime::now())?);
+        };
+        let audio = Audio::Dictation(dictation);
         let recorder = store.record(audio)?;
         drop(store);
         Ok(Some(Recording::new(self, audio, Some(id), Some(recorder))))
@@ -205,12 +178,9 @@ impl Steno {
     /// Every Memo and Call, the newest first.
     pub fn history(&self) -> Result<Vec<Entry>> {
         let store = lock(&self.store);
-        let states = memos(&store)?;
         let mut entries = Vec::new();
         for dictation in store.dictations(u32::MAX as usize)? {
-            if let Some(state) = states.iter().find(|state| state.id == dictation.app) {
-                entries.push((dictation.at, Entry::Memo { memo: memo_from(dictation, state) }));
-            }
+            entries.extend(memo_from(dictation).map(|memo| (memo.at, Entry::Memo { memo })));
         }
         let lists = store.word_lists()?;
         for call in store.calls()? {
@@ -221,7 +191,7 @@ impl Steno {
             let mut first_lines = lines(&store, call.id, &lists)?;
             first_lines.truncate(FIRST_LINES);
             let call = Call {
-                id: self.number_of(call.id),
+                id: call.id.0,
                 at: call.started_at,
                 seconds: end.duration_since(call.started_at).unwrap_or(Duration::ZERO).as_secs_f64(),
                 is_finished: matches!(call.state, CallState::Complete(_)),
@@ -233,65 +203,49 @@ impl Steno {
         Ok(entries.into_iter().map(|(_, entry)| entry).collect())
     }
 
+    /// `None` when it doesn't exist, or not any more.
     pub fn memo(&self, id: String) -> Result<Option<Memo>> {
-        let store = lock(&self.store);
-        let state = memos(&store)?.into_iter().find(|memo| memo.id == id);
-        let dictation = store.dictations(u32::MAX as usize)?.into_iter().find(|dictation| dictation.app == id);
-        Ok(state.zip(dictation).map(|(state, dictation)| memo_from(dictation, &state)))
+        match lock(&self.store).memo(&id) {
+            Err(steno_store::Error::NotFound) => Ok(None),
+            dictation => Ok(memo_from(dictation?)),
+        }
     }
 
     /// The whole transcript of a Call.
-    pub fn call_lines(&self, call: u32) -> Result<Vec<Line>> {
+    pub fn call_lines(&self, call: i64) -> Result<Vec<Line>> {
         let store = lock(&self.store);
-        lines(&store, self.call_at(call)?, &store.word_lists()?)
+        lines(&store, CallId(call), &store.word_lists()?)
     }
 
-    pub fn name_speaker(&self, call: u32, speaker: u32, name: String) -> Result<()> {
+    pub fn name_speaker(&self, call: i64, speaker: u32, name: String) -> Result<()> {
         let speaker = SpeakerId { source: MIC, number: speaker };
-        Ok(lock(&self.store).name_speaker(self.call_at(call)?, speaker, name.trim())?)
+        Ok(lock(&self.store).name_speaker(CallId(call), speaker, name.trim())?)
     }
 
     pub fn delete_memo(&self, id: String) -> Result<()> {
         let mut store = lock(&self.store);
-        if let Some(dictation) = store.dictations(u32::MAX as usize)?.into_iter().find(|dictation| dictation.app == id)
-        {
-            store.delete_dictation(dictation.id)?;
-        }
-        let mut memos = memos(&store)?;
-        memos.retain(|memo| memo.id != id);
-        Ok(store.set_setting(MEMOS, &memos)?)
+        let memo = store.memo(&id)?;
+        Ok(store.delete_dictation(memo.id)?)
     }
 
-    pub fn delete_call(&self, call: u32) -> Result<()> {
-        let call = self.call_at(call)?;
-        Ok(lock(&self.store).delete_call(call)?)
+    pub fn delete_call(&self, call: i64) -> Result<()> {
+        Ok(lock(&self.store).delete_call(CallId(call))?)
     }
 
-    /// Call this when a Memo goes to Obsidian. The answer can come later than anybody waits, so [`Delivery::Done`] stays.
-    pub fn sent(&self, id: String) -> Result<()> {
-        change_memo(&lock(&self.store), &id, |memo| {
-            if memo.delivery == Delivery::Waiting {
-                memo.delivery = Delivery::Sent;
-            }
-        })
-    }
-
-    /// Call this when Obsidian answers. Any website can open that link too, so it only counts for a Memo that was sent.
-    pub fn delivered(&self, id: String) -> Result<()> {
-        change_memo(&lock(&self.store), &id, |memo| {
-            if memo.delivery == Delivery::Sent {
-                memo.delivery = Delivery::Done;
-            }
-        })
+    /// Takes a Memo one step further, when it goes to Obsidian and when Obsidian answers. Every other step changes nothing.
+    pub fn set_delivery(&self, id: String, delivery: Delivery) -> Result<()> {
+        Ok(lock(&self.store).set_delivery(&id, delivery)?)
     }
 
     /// Where new Memos go.
-    pub fn place(&self) -> Result<Place> {
-        Ok(lock(&self.store).setting(PLACE)?.unwrap_or_default())
+    pub fn destination(&self) -> Result<Destination> {
+        let number: Option<i64> = lock(&self.store).setting(DESTINATION)?;
+        let all = [Destination::NewNote, Destination::DailyNote, Destination::Cursor, Destination::OtherApp];
+        Ok(all.into_iter().find(|known| number == Some(*known as i64)).unwrap_or(Destination::NewNote))
     }
 
-    pub fn set_place(&self, place: Place) -> Result<()> {
-        Ok(lock(&self.store).set_setting(PLACE, &place)?)
+    pub fn set_destination(&self, destination: Destination) -> Result<()> {
+        Ok(lock(&self.store).set_setting(DESTINATION, &(destination as i64))?)
     }
 
     pub fn word_lists(&self) -> Result<WordLists> {
@@ -311,53 +265,14 @@ impl Steno {
 
     /// Removes what has been here for long enough. Call it once in a while.
     pub fn clear_old(&self) -> Result<()> {
-        let mut store = lock(&self.store);
-        store.clear(SystemTime::now())?;
-        let left = store.dictations(u32::MAX as usize)?;
-        let mut memos = memos(&store)?;
-        memos.retain(|memo| left.iter().any(|dictation| dictation.app == memo.id));
-        Ok(store.set_setting(MEMOS, &memos)?)
+        Ok(lock(&self.store).clear(SystemTime::now())?)
     }
 }
 
-impl Steno {
-    pub(crate) fn number_of(&self, call: CallId) -> u32 {
-        let mut calls = lock(&self.calls);
-        let known = calls.iter().position(|known| *known == call);
-        known.unwrap_or_else(|| {
-            calls.push(call);
-            calls.len() - 1
-        }) as u32
-    }
-
-    fn call_at(&self, number: u32) -> Result<CallId> {
-        lock(&self.calls).get(number as usize).copied().ok_or(StenoError::NotFound)
-    }
-}
-
-fn memos(store: &Store) -> Result<Vec<MemoState>> {
-    Ok(store.setting(MEMOS)?.unwrap_or_default())
-}
-
-pub(crate) fn change_memo(store: &Store, id: &str, change: impl FnOnce(&mut MemoState)) -> Result<()> {
-    let mut all = memos(store)?;
-    if let Some(memo) = all.iter_mut().find(|memo| memo.id == id) {
-        change(memo);
-        store.set_setting(MEMOS, &all)?;
-    }
-    Ok(())
-}
-
-fn memo_from(dictation: steno_store::Dictation, state: &MemoState) -> Memo {
-    Memo {
-        id: dictation.app,
-        at: dictation.at,
-        raw: dictation.raw,
-        cleaned: dictation.cleaned,
-        place: state.place,
-        delivery: state.delivery,
-        is_finished: state.is_finished,
-    }
+/// `None` for a dictation that isn't a Memo.
+fn memo_from(Dictation { at, raw, cleaned, memo, .. }: Dictation) -> Option<Memo> {
+    let steno_store::Memo { id, destination, delivery, is_finished } = memo?;
+    Some(Memo { id, at, raw, cleaned, destination, delivery, is_finished })
 }
 
 /// A Memo keeps its text and not its turns.

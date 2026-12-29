@@ -91,10 +91,10 @@ public final class Desk {
 
     public var isRecording: Bool { session?.isRecording ?? false }
 
-    /// Starts the microphone at once. The models catch up when they are ready. `place` is where the owner wants all Memos
-    /// when it is `nil`. Does nothing when there is a Memo with this name already.
-    public func startMemo(id: String = UUID().uuidString, to place: Place? = nil) async throws {
-        try await start { [steno] in try steno.startMemo(id: id, place: place ?? steno.place()) }
+    /// Starts the microphone at once. The models catch up when they are ready. Without a `destination` the Memo
+    /// goes where the owner wants them all. Does nothing when there is a Memo with this name already.
+    public func startMemo(id: String = UUID().uuidString, to destination: Destination? = nil) async throws {
+        try await start { [steno] in try steno.startMemo(id: id, destination: destination ?? steno.destination()) }
     }
 
     public func startCall() async throws {
@@ -338,10 +338,10 @@ public final class Desk {
         switch link {
         case .memo(let id): try? await startMemo(id: id, to: .cursor)
         case .delivered(let id):
-            try? await away { [steno] in try steno.delivered(id: id) }
+            try? await away { [steno] in try steno.setDelivery(id: id, delivery: .delivered) }
             await refresh()
             // The owner started this one in Obsidian, and wants to write on there.
-            if let memo = memo(id), memo.place == .cursor, memo.delivery == .done, let app = URL(string: "obsidian://") {
+            if let memo = memo(id), memo.destination == .cursor, memo.delivery == .delivered, let app = URL(string: "obsidian://") {
                 _ = await phone?.open(app)
             } else {
                 await deliverNext()
@@ -371,7 +371,7 @@ public final class Desk {
     public func send(_ memo: Memo) async {
         guard let link = memo.link else { return }
         // First, because the answer can come before `open` returns.
-        try? await away { [steno] in try steno.sent(id: memo.id) }
+        try? await away { [steno] in try steno.setDelivery(id: memo.id, delivery: .sent) }
         if await phone?.open(link) == false { problem = .noObsidian }
         await refresh()
         if session?.isFinished == true { await showStatus() }

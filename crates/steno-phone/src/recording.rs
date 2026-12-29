@@ -83,9 +83,9 @@ impl Recording {
     }
 
     /// `None` for a Memo.
-    pub fn call_id(&self) -> Option<u32> {
+    pub fn call_id(&self) -> Option<i64> {
         match self.audio {
-            Audio::Call(call, _) => Some(self.steno.number_of(call)),
+            Audio::Call(call, _) => Some(call.0),
             Audio::Dictation(_) => None,
         }
     }
@@ -287,7 +287,7 @@ impl Recording {
                 if let Some(turn) = work.cleaning.turns().next() {
                     store.save_dictation(id, &turn.text, &work.cleaning.text(0))?;
                 }
-                crate::steno::change_memo(store, memo.as_deref().unwrap_or_default(), |memo| memo.is_finished = true)?;
+                store.finish_memo(memo.as_deref().unwrap_or_default())?;
             }
         }
         work.is_finished = true;

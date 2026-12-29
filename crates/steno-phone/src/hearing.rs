@@ -76,55 +76,31 @@ struct Sound {
     is_end: bool,
 }
 
-/// Sound that was read before a model needs it. The store finds a place by reading a recording backwards from its end, so
-/// a model that is an hour behind would otherwise read that hour again for every step.
-#[derive(Default)]
-struct Ahead {
-    pieces: Vec<Piece>,
-    /// Whether the recording ends with these.
-    is_end: bool,
-}
-
-/// How many pieces to read ahead: five minutes, or 19 MB.
-const MOST_AHEAD: usize = 300;
-
-impl Ahead {
-    /// Whether these are enough for a whole step. Otherwise there can be more in the store by now.
-    fn has(&self, moment: u64) -> bool {
-        let starts = self.pieces.first().is_some_and(|piece| piece.start <= moment);
-        starts && (self.is_end || self.pieces.last().is_some_and(|last| end_of(last) >= moment + LONGEST_STEP as u64))
-    }
-}
-
 fn end_of(piece: &Piece) -> u64 {
     piece.start + piece.samples.len() as u64
 }
 
 impl Tape<'_> {
-    fn read(&self, ahead: &mut Ahead, from: u64) -> Result<Sound> {
-        if !ahead.has(from) {
-            *ahead = Ahead { pieces: Vec::new(), is_end: self.is_over };
-            if let Some(mut listener) = self.store.listen(self.audio)? {
-                // The sound around a damaged piece is still good, so that one counts as a gap.
-                let good =
-                    listener.pieces_from(from).filter(|piece| !matches!(piece, Err(steno_store::Error::Damaged)));
-                ahead.pieces = good.take(MOST_AHEAD).collect::<steno_store::Result<_>>()?;
-                ahead.is_end &= ahead.pieces.len() < MOST_AHEAD;
-            }
-        }
+    fn read(&self, from: u64) -> Result<Sound> {
         let mut sound = Sound::default();
-        for piece in ahead.pieces.iter().skip_while(|piece| end_of(piece) <= from) {
-            let end = from + sound.samples.len() as u64;
-            if piece.start > end {
-                sound.gap_until = Some(piece.start);
-                return Ok(sound);
+        if let Some(mut listener) = self.store.listen(self.audio)? {
+            for piece in listener.pieces_from(from) {
+                let piece = match piece {
+                    // The sound around a damaged piece is still good, so that one counts as a gap.
+                    Err(steno_store::Error::Damaged) => continue,
+                    piece => piece?,
+                };
+                if piece.start > from + sound.samples.len() as u64 {
+                    sound.gap_until = Some(piece.start);
+                    return Ok(sound);
+                }
+                if sound.samples.len() >= LONGEST_STEP {
+                    return Ok(sound);
+                }
+                sound.samples.extend(piece.samples);
             }
-            if sound.samples.len() >= LONGEST_STEP {
-                return Ok(sound);
-            }
-            sound.samples.extend_from_slice(&piece.samples[(end - piece.start) as usize..]);
         }
-        sound.is_end = ahead.is_end;
+        sound.is_end = self.is_over;
         Ok(sound)
     }
 
@@ -208,14 +184,13 @@ pub struct Hearing {
     turns: Option<Turns>,
     words: Words,
     company: Company,
-    ahead: Ahead,
 }
 
 impl Hearing {
     /// A Memo is short, so it always starts at the beginning.
     pub fn of_memo() -> Self {
         let company = Company::Alone { reader: Reader::at(0), pauses: Pauses::default(), found: VecDeque::new() };
-        Self { turns: Some(Turns::one_person(MIC)), words: Words::starting_at(0, 0), company, ahead: Ahead::default() }
+        Self { turns: Some(Turns::one_person(MIC)), words: Words::starting_at(0, 0), company }
     }
 
     /// Goes on after the stored turns, when there are any.
@@ -230,7 +205,7 @@ impl Hearing {
         let words = Words::starting_at(resume_from.moment, tape.warm_up_for(resume_from.moment)?);
         let parts = VecDeque::from([(0, voices_from)]);
         let company = Company::Several { reader: Reader::at(voices_from), given: 0, frames: 0, parts };
-        Ok(Self { turns: Some(turns), words, company, ahead: Ahead::default() })
+        Ok(Self { turns: Some(turns), words, company })
     }
 
     /// Gives what Swift has to do, and what changed when that is nothing more.
@@ -261,7 +236,7 @@ impl Hearing {
             return Ok(None);
         }
         let next = self.words.reader.next;
-        let (mut sound, mut pause) = (tape.read(&mut self.ahead, next)?, None);
+        let (mut sound, mut pause) = (tape.read(next)?, None);
         if let Company::Alone { reader, found, .. } = &self.company {
             pause = found.front().copied();
             let known = pause.unwrap_or(if reader.is_done { u64::MAX } else { reader.next });
@@ -294,7 +269,7 @@ impl Hearing {
                     if reader.is_done {
                         return Ok(None);
                     }
-                    let mut sound = tape.read(&mut self.ahead, reader.next)?;
+                    let mut sound = tape.read(reader.next)?;
                     sound.samples.truncate(sound.samples.len() / VOICE_STEP * VOICE_STEP);
                     if !sound.samples.is_empty() {
                         reader.next += sound.samples.len() as u64;
@@ -313,7 +288,7 @@ impl Hearing {
                     if reader.is_done {
                         return Ok(None);
                     }
-                    let sound = tape.read(&mut self.ahead, reader.next)?;
+                    let sound = tape.read(reader.next)?;
                     if let (true, Some(gap)) = (sound.samples.is_empty(), sound.gap_until) {
                         reader.next = gap;
                         parts.push_back((*given, gap));

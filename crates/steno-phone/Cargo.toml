@@ -18,7 +18,6 @@ required-features = ["bindings"]
 bindings = ["uniffi/cli"]
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
 steno-core = { path = "../steno-core" }
 steno-store = { path = "../steno-store" }
 thiserror = "2"
