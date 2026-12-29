@@ -101,11 +101,13 @@ The order is: a recording that survives a crash, Talk, the iPhone app, Call, Tab
 - Talk has a dictionary, corrections and text replacements, like Wispr Flow and Hex. The dictionary holds names and terms to recognise. Corrections fix words that Steno keeps getting wrong. Text replacements turn a short phrase into a longer text.
 - Call and Tab also use the dictionary and corrections. Steno asks before it saves a correction it noticed.
 
-## Later, not decided
+## Later
 
-- Paid cloud extras, perhaps pay as you go: syncing the Adapter between devices, hosted models that use it, and training in the cloud.
 - Steno on one device, local and without sync, stays free. That is the current leaning.
-- Hosted models and cloud training would read the owner's text, so end-to-end encryption can cover the sync but not those two.
+- The first paid extra is training Tab's Adapter in the cloud, on Modal. The Adapter comes back to the Mac, and Tab keeps running there. It waits until the training on the Mac has shown that an Adapter makes Tab better ([issue 42](https://github.com/mia-cx/steno/issues/42)).
+- Hosted models that use the owner's Adapter come after that, if at all. They shut down when nobody uses them, and a slow first answer is fine. No GPU stays on.
+- Syncing the Adapter between devices is not decided.
+- Hosted models and cloud training read the owner's text, so end-to-end encryption can cover the sync but not those two.
 
 ## Prior art to borrow from
 
