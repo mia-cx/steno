@@ -1,0 +1,49 @@
+//! Compares how words sound, roughly, by their letters.
+
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+
+/// How alike the consonants of two words have to be, from 0 to 1, to be the same word misheard.
+const ENOUGH: f64 = 0.6;
+
+/// A word without capitals and punctuation.
+pub fn key(word: &str) -> String {
+    word.nfc().flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Whether two keys have the same digits. "4.5" is never "4.6" misheard.
+pub fn same_digits(a: &str, b: &str) -> bool {
+    let digits = |key: &str| key.chars().filter(|c| c.is_numeric()).collect::<String>();
+    digits(a) == digits(b)
+}
+
+/// Whether two keys can be the same word.
+pub fn is_alike(a: &str, b: &str) -> bool {
+    same_digits(a, b) && likeness(&consonants(a), &consonants(b)) >= ENOUGH
+}
+
+/// 1 for the same letters, and less for every letter that has to change.
+pub fn likeness(a: &str, b: &str) -> f64 {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    // Levenshtein distance, one row at a time.
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut corner = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let changed = corner + usize::from(x != y);
+            corner = row[j + 1];
+            row[j + 1] = changed.min(corner + 1).min(row[j] + 1);
+        }
+    }
+    1.0 - row[b.len()] as f64 / a.len().max(b.len()) as f64
+}
+
+/// Vowels are what speech recognition mixes up most, so they don't count, and neither do accents and double letters.
+fn consonants(key: &str) -> String {
+    let mut letters: Vec<char> = key.nfd().filter(|c| !is_combining_mark(*c) && !"aeiouy".contains(*c)).collect();
+    letters.dedup();
+    letters.into_iter().collect()
+}
