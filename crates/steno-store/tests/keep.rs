@@ -12,7 +12,7 @@ fn dictate(store: &Store, on: u64, text: &str) -> Audio {
 
 fn call(store: &mut Store, on: u64, text: &str) -> (CallId, Audio) {
     let id = store.start_call(text, day(on)).unwrap();
-    let mic = store.add_source(id, "Mic").unwrap();
+    let mic = store.add_source(id, common::steady("Mic")).unwrap();
     store.save_heard(id, mic, &turn(mic, 0, 0, 0, text)).unwrap();
     store.record(Audio::Call(id, mic)).unwrap().append(&tone(SECOND, 0.5)).unwrap();
     store.stop_call(id, day(on)).unwrap();
@@ -29,7 +29,7 @@ fn things_go_when_their_time_is_over() {
     let newer = dictate(&store, 10, "giraffe");
     let (past, past_audio) = call(&mut store, 0, "penguin");
     let running = store.start_call("still going", day(0)).unwrap();
-    let running_audio = Audio::Call(running, store.add_source(running, "Mic").unwrap());
+    let running_audio = Audio::Call(running, store.add_source(running, common::steady("Mic")).unwrap());
     store.record(running_audio).unwrap().append(&tone(SECOND, 0.5)).unwrap();
 
     // Exactly 7 days is not longer than 7 days.

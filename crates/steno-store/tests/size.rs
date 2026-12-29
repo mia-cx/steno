@@ -18,7 +18,7 @@ fn two_hours_of_two_sources_stay_small_and_cheap() {
     let store = Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap();
     let call = store.start_call("Plan", day(0)).unwrap();
     let mut recorders = ["Mic", "Teams"].map(|name| {
-        let source = store.add_source(call, name).unwrap();
+        let source = store.add_source(call, common::steady(name)).unwrap();
         store.record(Audio::Call(call, source)).unwrap()
     });
     let second = tone(SECOND, 0.5);

@@ -46,7 +46,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, ffi, functions::Functio
 use serde::{Serialize, de::DeserializeOwned};
 use steno_core::word_lists::WordLists;
 
-pub use calls::{Call, CallId, CallState, Source, Speakers};
+pub use calls::{Call, CallId, CallState, Gap, NewSource, Source, Speakers};
 pub use dictations::{Dictation, DictationId, LearnedId};
 use folder::RecordingLock;
 pub use keep::Keep;
@@ -60,11 +60,12 @@ pub use recording::{Audio, Listener, Piece, Recorder};
 pub use search::Hit;
 
 /// Each one runs once, in order. Never change one that has shipped: add the next.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("schema_1.sql"),
     include_str!("schema_2.sql"),
     include_str!("schema_3.sql"),
     include_str!("schema_4.sql"),
+    include_str!("schema_5.sql"),
 ];
 
 /// No message holds what somebody typed or said.
@@ -280,13 +281,14 @@ mod tests {
 
     /// In here because only this crate can make a database as an earlier version did.
     #[test]
-    fn a_call_from_before_notes_had_a_state_is_still_there() {
+    fn a_call_from_an_earlier_version_is_still_there() {
         let folder = tempfile::tempdir().unwrap();
         let mut db = connect(&folder.path().join("steno.db"), &Key::new()).unwrap();
         MIGRATIONS[..3].iter().for_each(|sql| db.execute_batch(sql).unwrap());
         db.pragma_update(None, "user_version", 3).unwrap();
         db.execute_batch(
             "INSERT INTO calls (title, started_at, mark, utc_offset) VALUES ('Plan', 0, x'00', 0);
+            INSERT INTO sources (call, number, name) VALUES (1, 0, 'Mic'), (1, 1, 'Teams');
             INSERT INTO artifacts (call, name, content) VALUES (1, 'spec.md', x'01');",
         )
         .unwrap();
@@ -295,6 +297,8 @@ mod tests {
         let call = store.calls().unwrap().remove(0);
         assert_eq!((call.title.as_str(), store.notes::<()>(call.id).unwrap()), ("Plan", None));
         assert_eq!(store.artifacts(call.id).unwrap().len(), 1);
+        let sources: Vec<_> = call.sources.iter().map(|source| (source.is_owner, source.is_steady)).collect();
+        assert_eq!(sources, [(true, true), (false, true)]);
         store.save_notes(call.id, &(), &NotesText { summary: "A zebra".into(), ..NotesText::default() }).unwrap();
         assert_eq!(store.search("zebra", 9).unwrap(), [Hit::Notes(call.id)]);
     }

@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use steno_core::{SAMPLE_RATE, transcript};
 
 use crate::{
-    CallId, Error, Result, Store,
+    CallId, Error, Gap, Result, Store,
     key::{Id, hex},
 };
 
@@ -84,18 +84,30 @@ impl Store {
         let transcripts =
             call.sources.iter().map(|source| self.transcript(id, source.id)).collect::<Result<Vec<_>>>()?;
         let turns = transcript::in_order(&transcripts);
-        if !turns.is_empty() {
+        let gaps = self.gaps(id)?;
+        if !turns.is_empty() || !gaps.is_empty() {
             text += "\n## Transcript\n";
         }
         let (speakers, cleaned) = (self.speakers(id)?, self.cleaned(id)?);
-        for turn in turns {
-            let name = speakers.name(turn.speaker).map(str::to_owned).unwrap_or_else(|| {
-                let person = speakers.person(turn.speaker);
-                let source = call.sources.iter().find(|source| source.id == person.source);
-                format!("Speaker {} ({})", person.number + 1, source.map_or("", |source| source.name.as_str()))
-            });
-            let words = cleaned.get(&turn.id).unwrap_or(&turn.text);
-            let _ = write!(text, "\n**{}** ({}): {}\n", one_line(&name), clock(turn.start), one_line(words));
+        let source_name = |id| call.sources.iter().find(|source| source.id == id).map_or("", |source| &source.name);
+        let mut lines: Vec<_> = turns
+            .iter()
+            .map(|turn| {
+                let name = speakers.name(turn.speaker).map(str::to_owned).unwrap_or_else(|| {
+                    let person = speakers.person(turn.speaker);
+                    format!("Speaker {} ({})", person.number + 1, source_name(person.source))
+                });
+                let words = cleaned.get(&turn.id).unwrap_or(&turn.text);
+                (turn.start, format!("**{}** ({}): {}", one_line(&name), clock(turn.start), one_line(words)))
+            })
+            .collect();
+        lines.extend(gaps.into_iter().map(|Gap { source, gap }| {
+            let what = source.map_or("Nothing was recorded".into(), |id| format!("No sound from {}", source_name(id)));
+            (gap.start, format!("*{} between {} and {}.*", one_line(&what), clock(gap.start), clock(gap.end)))
+        }));
+        lines.sort_by_key(|(start, _)| *start);
+        for (_, line) in lines {
+            let _ = write!(text, "\n{line}\n");
         }
 
         let name = format!("{} {}", started_at.strftime("%Y-%m-%d %H.%M"), file_name(title));
