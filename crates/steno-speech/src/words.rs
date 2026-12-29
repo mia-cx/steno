@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use self_cell::{MutBorrow, self_cell};
 use serde::{Deserialize, Serialize};
@@ -52,37 +52,37 @@ const SECOND: u64 = SAMPLE_RATE as u64;
 const REFRESH: u64 = 120 * SECOND;
 /// It waits until nobody said anything for this long, and settles for less and less,
 const GAP: u64 = SECOND;
-/// down to nothing after this long. That is also the most audio to hear again after a crash.
+/// down to nothing after this long.
 const LONGEST: u64 = 180 * SECOND;
-/// A fresh start hears this much from before it again. With 5.6 seconds the model stayed silent for whole sentences of
-/// people further away, and with 12 it lost nothing, see `docs/research/speech-on-the-mac.md`.
+/// About one in seven fresh starts hears nothing for up to a minute when people are further away, and that shows at once.
+/// So a new stream first hears this much from before its start again, and only takes over when it finds the same words.
+/// The numbers are in `docs/research/speech-on-the-mac.md`.
 const WARM_UP: u64 = 12 * SECOND;
-/// How much the model looks back while it listens.
-const LOOKS_BACK_MS: i32 = 5600;
+/// With fewer words than this in the warm-up it proves nothing.
+const PROOF: usize = 5;
+/// Time until the next try after a new stream that heard nothing.
+const RETRY: u64 = 10 * SECOND;
 
 /// Turns live audio into words, with Nemotron Labs Unified.
 pub struct LiveWords {
-    model: Model,
-    run: RunOptions,
+    path: PathBuf,
+    options: RunOptions,
     delay: Delay,
-    listening: Listening,
-    /// Where the audio of `listening` begins. The library counts from there, and we count from the start of the
-    /// recording.
-    began: u64,
-    /// How many of its tokens were taken out.
-    taken: usize,
+    run: Run,
     resume_from: u64,
+    refresh_at: u64,
+    heard: u64,
+    /// The newest audio, which a fresh start hears again, and where the words in it start.
+    recent: Vec<f32>,
+    said: Vec<u64>,
     /// Where the last token started, or else the last fresh start.
     last: u64,
-    heard: u64,
-    /// The newest audio, which a fresh start may need to hear again.
-    recent: Vec<f32>,
 }
 
 impl LiveWords {
-    /// One loaded model hears one stream. A second stream loads the same file again, which shares the memory of the
-    /// weights. Without a `language` the model finds out by itself, also when it changes. `terms` are names and words to
-    /// recognise, for models that take them live.
+    /// A second stream loads the same file again, which shares the memory of the weights. Without a `language` the model
+    /// finds out by itself, also when it changes. `terms` are names and words to recognise, for models that take them
+    /// live.
     ///
     /// The first words are at `words_from`. The first audio is at [`first_audio`](Self::first_audio), before that when
     /// there is any from `audio_from` on.
@@ -94,47 +94,51 @@ impl LiveWords {
         audio_from: u64,
         words_from: u64,
     ) -> Result<Self> {
-        let model = load(model, Backend::Auto)?;
-        let run = RunOptions { language: language.map(Into::into), vocabulary: terms.to_vec(), ..Default::default() };
-        let listening = listen(&model, &run, delay)?;
+        let options =
+            RunOptions { language: language.map(Into::into), vocabulary: terms.to_vec(), ..Default::default() };
         let began = words_from.saturating_sub(WARM_UP).max(audio_from);
-        let (resume_from, last, heard) = (words_from, words_from, began);
-        Ok(Self { model, run, delay, listening, began, taken: 0, resume_from, last, heard, recent: Vec::new() })
+        Ok(Self {
+            path: model.into(),
+            run: Run::start(load(model, Backend::Auto)?, &options, delay, began)?,
+            options,
+            delay,
+            resume_from: words_from,
+            refresh_at: words_from + REFRESH,
+            heard: began,
+            recent: Vec::new(),
+            said: Vec::new(),
+            last: words_from,
+        })
     }
 
     /// Where the audio since the last fresh start begins.
     pub fn first_audio(&self) -> u64 {
-        self.began
+        self.run.began
     }
 
     /// The moment before which no more words come. The model has worked through the audio up to here, in whole chunks.
     pub fn known_until(&self) -> u64 {
         let (chunk, after) = self.delay.steps();
         let (chunk, after) = (samples(chunk.into()), samples(after.into()));
-        self.began + (self.heard - self.began).saturating_sub(after) / chunk * chunk
+        self.run.began + (self.heard - self.run.began).saturating_sub(after) / chunk * chunk
     }
 
     /// Hears more audio, in pieces of any size, and gives what became certain.
     pub fn hear(&mut self, samples: &[f32]) -> Result<Vec<Words>> {
         self.heard += samples.len() as u64;
         self.recent.extend_from_slice(samples);
-        let mut words = vec![Words::Heard(self.feed(samples)?)];
+        let tokens = self.run.hear(samples)?;
+        let mut words = vec![self.give(tokens)];
         let written = self.known_until();
         let silent_from = self.last.max(written.saturating_sub(2 * GAP));
         let silence = written.saturating_sub(silent_from);
-        let age = written.saturating_sub(self.resume_from);
-        if age > REFRESH && silence > GAP * LONGEST.saturating_sub(age) / (LONGEST - REFRESH) {
-            // The model has written down everything before this silence. What comes after its middle is for the fresh
-            // start, so that a word which just began isn't cut in two.
-            let middle = silent_from.midpoint(written);
-            self.keep_from(middle.saturating_sub(WARM_UP));
-            self.listen_from(self.heard - self.recent.len() as u64, middle)?;
-            let again = std::mem::take(&mut self.recent);
-            words.extend([Words::StartedAfresh(middle), Words::Heard(self.feed(&again)?)]);
-            self.recent = again;
-        } else {
-            self.keep_from(silent_from.saturating_sub(WARM_UP));
+        let patience = (self.resume_from + LONGEST).saturating_sub(written).min(LONGEST - REFRESH);
+        if written > self.refresh_at && silence > GAP * patience / (LONGEST - REFRESH) {
+            // The model has written down everything before this silence. What comes after its middle is for the new
+            // stream, so that a word which just began isn't cut in two.
+            words.extend(self.refresh(silent_from.midpoint(written))?);
         }
+        self.keep_from(silent_from.saturating_sub(WARM_UP));
         Ok(words)
     }
 
@@ -143,49 +147,96 @@ impl LiveWords {
     ///
     /// Without it the model drops the first words after a change of language.
     pub fn start_afresh(&mut self) -> Result<Vec<Words>> {
-        self.listening.with_dependent_mut(|_, stream| stream.finalize())?;
-        let tokens = self.take();
-        self.recent.clear();
-        self.listen_from(self.heard, self.heard)?;
-        Ok(vec![Words::Heard(tokens), Words::StartedAfresh(self.heard)])
+        let tokens = self.run.finish()?;
+        let words = self.give(tokens);
+        self.run.start_over(&self.options, self.delay, self.heard)?;
+        self.keep_from(self.heard);
+        Ok(vec![words, self.started_afresh(self.heard)])
     }
 
-    fn feed(&mut self, samples: &[f32]) -> Result<Vec<Token>> {
-        // The library refuses an empty piece.
-        if samples.is_empty() {
+    /// Lets a new stream take over at `moment`, if it hears what this one heard before that.
+    fn refresh(&mut self, moment: u64) -> Result<Vec<Words>> {
+        self.keep_from(moment.saturating_sub(WARM_UP));
+        let began = self.heard - self.recent.len() as u64;
+        // One loaded model hears one stream, and the old one goes on until the new one has proved itself.
+        let mut run = Run::start(load(&self.path, Backend::Auto)?, &self.options, self.delay, began)?;
+        let tokens = run.hear(&self.recent)?;
+        let expected = self.said.iter().filter(|start| **start < moment).count();
+        let found = tokens.iter().filter(|token| starts_word(token) && token.start < moment).count();
+        if found < PROOF || found * 10 < expected * 7 {
+            self.refresh_at = self.known_until() + RETRY;
             return Ok(Vec::new());
         }
-        let changed = self.listening.with_dependent_mut(|_, stream| stream.feed(samples))?.result_changed;
-        Ok(if changed { self.take() } else { Vec::new() })
+        self.run = run;
+        Ok(vec![self.started_afresh(moment), self.give(tokens)])
     }
 
-    fn listen_from(&mut self, audio: u64, words: u64) -> Result<()> {
-        // One model hears one stream, so the old one has to end first.
-        self.listening.with_dependent_mut(|_, stream| stream.reset());
-        self.listening = listen(&self.model, &self.run, self.delay)?;
-        (self.began, self.taken, self.resume_from, self.last) = (audio, 0, words, words);
-        Ok(())
+    fn started_afresh(&mut self, moment: u64) -> Words {
+        (self.resume_from, self.refresh_at, self.last) = (moment, moment + REFRESH, moment);
+        Words::StartedAfresh(moment)
     }
 
-    /// The library gives all tokens since it started listening every time, so this leaves out what was given already.
-    fn take(&mut self) -> Vec<Token> {
-        let all = self.listening.with_dependent(|_, stream| stream.snapshot()).tokens;
-        let new = all.get(self.taken..).unwrap_or_default();
-        let at = |ms| self.began + samples(ms);
-        let tokens: Vec<_> = new
-            .iter()
-            .map(|new| Token { text: new.text.clone(), start: at(new.t0_ms), end: at(new.t1_ms) })
-            .filter(|token| token.start >= self.resume_from)
-            .collect();
-        self.taken = all.len();
+    /// Leaves out what comes from the warm-up.
+    fn give(&mut self, mut tokens: Vec<Token>) -> Words {
+        tokens.retain(|token| token.start >= self.resume_from);
         self.last = tokens.last().map_or(self.last, |token| token.start);
-        tokens
+        self.said.extend(tokens.iter().filter(|token| starts_word(token)).map(|token| token.start));
+        Words::Heard(tokens)
     }
 
     /// Drops audio from before this moment.
     fn keep_from(&mut self, moment: u64) {
         let first = self.heard - self.recent.len() as u64;
         self.recent.drain(..(moment.saturating_sub(first) as usize).min(self.recent.len()));
+        self.said.retain(|start| *start >= moment);
+    }
+}
+
+fn starts_word(token: &Token) -> bool {
+    token.text.starts_with(' ')
+}
+
+/// One stream of the library, which counts time and tokens from its own start.
+struct Run {
+    model: Model,
+    listening: Listening,
+    began: u64,
+    /// How many tokens were taken out.
+    taken: usize,
+}
+
+impl Run {
+    fn start(model: Model, options: &RunOptions, delay: Delay, began: u64) -> Result<Self> {
+        Ok(Self { listening: listen(&model, options, delay)?, model, began, taken: 0 })
+    }
+
+    fn start_over(&mut self, options: &RunOptions, delay: Delay, began: u64) -> Result<()> {
+        // One model hears one stream, so the old one has to end first.
+        self.listening.with_dependent_mut(|_, stream| stream.reset());
+        self.listening = listen(&self.model, options, delay)?;
+        (self.began, self.taken) = (began, 0);
+        Ok(())
+    }
+
+    fn hear(&mut self, samples: &[f32]) -> Result<Vec<Token>> {
+        // The library refuses an empty piece.
+        let changed =
+            !samples.is_empty() && self.listening.with_dependent_mut(|_, stream| stream.feed(samples))?.result_changed;
+        Ok(if changed { self.take() } else { Vec::new() })
+    }
+
+    fn finish(&mut self) -> Result<Vec<Token>> {
+        self.listening.with_dependent_mut(|_, stream| stream.finalize())?;
+        Ok(self.take())
+    }
+
+    /// The library gives all tokens since it started every time, so this leaves out what was given already.
+    fn take(&mut self) -> Vec<Token> {
+        let all = self.listening.with_dependent(|_, stream| stream.snapshot()).tokens;
+        let new = all.get(self.taken..).unwrap_or_default();
+        let at = |ms| self.began + samples(ms);
+        self.taken = all.len();
+        new.iter().map(|new| Token { text: new.text.clone(), start: at(new.t0_ms), end: at(new.t1_ms) }).collect()
     }
 }
 
@@ -196,7 +247,7 @@ pub(crate) fn samples(ms: i64) -> u64 {
 fn listen(model: &Model, run: &RunOptions, delay: Delay) -> Result<Listening> {
     let (chunk, after) = delay.steps();
     let family = StreamExtension::ParakeetBuffered(ParakeetBufferedStreamOptions {
-        left_ms: Some(LOOKS_BACK_MS),
+        left_ms: Some(5600),
         chunk_ms: Some(chunk),
         right_ms: Some(after),
     });
