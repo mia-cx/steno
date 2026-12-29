@@ -8,8 +8,12 @@ import UIKit
 /// recording is never lost when a model stops.
 @MainActor @Observable
 final class Recorder {
-    enum Phase: Equatable {
-        case needsModels, downloading(Double), preparing(since: Date), ready, starting, recording, finishing, failed(String)
+    enum Models: Equatable {
+        case missing, downloading(Double), preparing, ready, failed(String)
+    }
+
+    enum Phase {
+        case idle, starting, recording, finishing
     }
 
     /// What the phone did at one moment of a recording.
@@ -29,9 +33,19 @@ final class Recorder {
         var seconds = 0.0
         var words = 0
         var wordsWhileLocked = 0
+        /// Seconds from the tap until the first audio, until the models started on it, and until they had caught up.
+        var firstAudioAfter: Double?
+        var modelsAfter: Double?
+        var caughtUpAfter: Double?
+        /// The longest delay in seconds after that.
         var mostBehind = 0.0
         var batteryUsed: Float = 0
         var error: String?
+    }
+
+    private struct Piece: Sendable {
+        var samples: [Float]
+        var at: Date
     }
 
     private struct Report: Codable {
@@ -47,9 +61,14 @@ final class Recorder {
     static let languages = ["auto", "en", "nl", "de", "fr", "es", "it", "pt", "pl"]
     private static let rate = 16_000.0
     private static let secondsBetweenSamples = 5.0
-    private static let pause = 0.75
+    /// A delay in seconds that counts as live.
+    private static let live = 1.0
 
-    private(set) var phase = Phase.needsModels
+    private static let openedAt = Date()
+
+    private(set) var phase = Phase.idle
+    private(set) var models = Models.missing
+    private(set) var problem: String?
     private(set) var transcript = Transcript()
     private(set) var result: Result?
     private(set) var startedAt = Date()
@@ -58,87 +77,117 @@ final class Recorder {
 
     /// Whether one person talks, close to the phone.
     var isJustMe = UserDefaults.standard.bool(forKey: "justMe") {
-        didSet { UserDefaults.standard.set(isJustMe, forKey: "justMe") }
+        didSet {
+            UserDefaults.standard.set(isJustMe, forKey: "justMe")
+            if models != .missing { load() }
+        }
     }
 
     private let engine = CallEngine()
     private let audio = AVAudioEngine()
-    private let models = URL.applicationSupportDirectory.appending(path: "Models")
+    private let folderForModels = URL.applicationSupportDirectory.appending(path: "Models")
     private var loadReport = LoadReport()
     private var samples: [Sample] = []
     private var folder = URL.documentsDirectory
-    private var input: AsyncStream<[Float]>.Continuation?
+    private var input: AsyncStream<Piece>.Continuation?
     private var hearing: Task<Void, Never>?
+    private var loading: Task<LoadReport, Error>?
     private var startBattery: Float = 0
     private var captured = 0.0
     private var heard = 0.0
     private var busy = 0.0
 
     init() {
+        _ = Self.openedAt
         UIDevice.current.isBatteryMonitoringEnabled = true
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             guard raw == AVAudioSession.InterruptionType.ended.rawValue else { return }
             MainActor.assumeIsolated { self?.resume() }
         }
-        if UserDefaults.standard.bool(forKey: "hasModels") { Task { await load() } }
+        if UserDefaults.standard.bool(forKey: "hasModels") { load() }
     }
 
     func choose(_ code: String) {
         language = code
         UserDefaults.standard.set(code, forKey: "language")
-        Task { await load() }
+        load()
     }
 
-    func load() async {
-        phase = .preparing(since: .now)
-        UIApplication.shared.isIdleTimerDisabled = true
-        defer { UIApplication.shared.isIdleTimerDisabled = false }
-        do {
-            loadReport = try await engine.load(language: language, directory: models) { step in
+    /// Gets the models ready in the background. A recording can start before that is done.
+    func load() {
+        let before = loading
+        let (language, separatesSpeakers) = (language, !isJustMe)
+        let task = Task {
+            _ = try? await before?.value
+            return try await engine.load(language: language, separatesSpeakers: separatesSpeakers, directory: folderForModels) { step in
                 Task { @MainActor in self.show(step) }
             }
-            UserDefaults.standard.set(true, forKey: "hasModels")
-            phase = .ready
-        } catch {
-            phase = .failed(error.localizedDescription)
         }
+        loading = task
+        models = .preparing
+        Task {
+            do {
+                loadReport = try await task.value
+                saveLoadTime()
+                UserDefaults.standard.set(true, forKey: "hasModels")
+                if loading == task { models = .ready }
+            } catch {
+                if loading == task { models = .failed(error.localizedDescription) }
+            }
+        }
+    }
+
+    /// Keeps how long after the app opened the models were ready.
+    private func saveLoadTime() {
+        struct Load: Codable {
+            var readyAfter: Double
+            var justMe: Bool
+            var report: LoadReport
+        }
+        let load = Load(readyAfter: Date().timeIntervalSince(Self.openedAt), justMe: isJustMe, report: loadReport)
+        try? JSONEncoder().encode(load).write(to: URL.documentsDirectory.appending(path: "load.json"))
     }
 
     private func show(_ step: LoadStep) {
-        switch (step, phase) {
-        case (_, .ready), (_, .failed), (.preparing, .preparing): return
-        case (.downloading(let fraction), _): phase = .downloading(fraction)
-        case (.preparing, _): phase = .preparing(since: .now)
+        switch (step, models) {
+        case (.downloading(let fraction), .preparing), (.downloading(let fraction), .downloading): models = .downloading(fraction)
+        case (.preparing, .downloading): models = .preparing
+        default: return
         }
     }
 
+    /// Starts the microphone at once. The models catch up when they're ready.
     func start() async {
         // A second tap can come in before the first one has started the microphone.
-        guard phase == .ready else { return }
+        guard phase == .idle else { return }
         phase = .starting
+        startedAt = .now
+        problem = nil
         guard await AVAudioApplication.requestRecordPermission() else {
-            phase = .failed("Allow the microphone in Settings > Apps > Steno Test.")
+            problem = "Allow the microphone in Settings > Apps > Steno Test."
+            phase = .idle
             return
         }
         do {
             (transcript, result, samples) = (Transcript(), nil, [])
             (captured, heard, busy, lag) = (0, 0, 0, 0)
-            startedAt = .now
             startBattery = UIDevice.current.batteryLevel
             folder = URL.documentsDirectory.appending(path: startedAt.formatted(.iso8601).replacingOccurrences(of: ":", with: "-"))
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try AVAudioSession.sharedInstance().setCategory(.record, mode: .default)
             try AVAudioSession.sharedInstance().setActive(true)
-            await engine.restart(afterSilence: isJustMe ? Self.pause : nil)
-            let (pieces, continuation) = AsyncStream.makeStream(of: [Float].self)
+            let (pieces, continuation) = AsyncStream.makeStream(of: Piece.self)
             input = continuation
-            try Microphone.start(audio, writingTo: folder.appending(path: "audio.caf"), rate: Self.rate) { continuation.yield($0) }
+            try Microphone.start(audio, writingTo: folder.appending(path: "audio.caf"), rate: Self.rate) {
+                continuation.yield(Piece(samples: $0, at: .now))
+            }
             phase = .recording
             hearing = Task { await hear(pieces) }
         } catch {
             input = nil
-            phase = .failed(error.localizedDescription)
+            problem = error.localizedDescription
+            phase = .idle
         }
     }
 
@@ -149,26 +198,39 @@ final class Recorder {
         try? audio.start()
     }
 
-    private func hear(_ pieces: AsyncStream<[Float]>) async {
+    private func hear(_ pieces: AsyncStream<Piece>) async {
         var outcome = Result()
         var lastSample = -Self.secondsBetweenSamples
+        await engine.begin(onePerson: isJustMe)
+        if loading == nil { load() }
+        do {
+            _ = try await loading?.value
+            outcome.modelsAfter = Date().timeIntervalSince(startedAt)
+        } catch {
+            outcome.error = "\(error) while loading"
+        }
         for await piece in pieces {
-            captured += Double(piece.count) / Self.rate
+            if outcome.firstAudioAfter == nil { outcome.firstAudioAfter = piece.at.timeIntervalSince(startedAt) }
+            captured += Double(piece.samples.count) / Self.rate
+            // The audio is still being saved, so the recording goes on without the models.
             guard outcome.error == nil else { continue }
             let state = Self.phoneState
             let before = transcript.wordCount
             let started = Date()
             do {
-                transcript = try await engine.hear(piece)
+                transcript = try await engine.hear(piece.samples)
             } catch {
-                // The audio is still being saved, so the recording goes on without the models.
                 outcome.error = "\(error) after \(Int(heard)) s, \(state)"
                 continue
             }
             busy += Date().timeIntervalSince(started)
-            heard += Double(piece.count) / Self.rate
-            lag = max(0, Date().timeIntervalSince(startedAt) - heard)
-            outcome.mostBehind = max(outcome.mostBehind, lag)
+            heard += Double(piece.samples.count) / Self.rate
+            lag = Date().timeIntervalSince(piece.at)
+            if outcome.caughtUpAfter != nil {
+                outcome.mostBehind = max(outcome.mostBehind, lag)
+            } else if lag < Self.live {
+                outcome.caughtUpAfter = Date().timeIntervalSince(startedAt)
+            }
             if state == "locked" { outcome.wordsWhileLocked += transcript.wordCount - before }
             if heard - lastSample >= Self.secondsBetweenSamples {
                 lastSample = heard
@@ -184,13 +246,16 @@ final class Recorder {
 
     func stop() async {
         phase = .finishing
+        // Without the microphone iOS soon stops an app that isn't open, and the last words may still have to come.
+        let more = UIApplication.shared.beginBackgroundTask()
+        defer { UIApplication.shared.endBackgroundTask(more) }
         audio.inputNode.removeTap(onBus: 0)
         audio.stop()
         input?.finish()
         await hearing?.value
         (input, hearing) = (nil, nil)
         try? AVAudioSession.sharedInstance().setActive(false)
-        phase = .ready
+        phase = .idle
     }
 
     private func sample(_ state: String) -> Sample {

@@ -10,6 +10,10 @@ public struct Line: Codable, Identifiable, Sendable {
     public let start: Double
     public var end: Double
     public var text: String
+
+    public init(id: Int, speaker: Int, start: Double, end: Double, text: String) {
+        (self.id, self.speaker, self.start, self.end, self.text) = (id, speaker, start, end, text)
+    }
 }
 
 public struct Transcript: Codable, Sendable {
@@ -55,13 +59,18 @@ public actor CallEngine {
     /// How far around a word to look for a voice when nobody seems to speak during it.
     private static let search = 1.5
     private static let voice: Float = 0.3
+    /// Seconds between saying a word and the moment that the words model gives for it.
+    private static let lateness = 0.15
     private static let rate = 16_000.0
     private static let quiet: Float = 0.35
 
-    /// Seconds without a voice after which the words model starts afresh, or nil to never do that.
-    private var pause: Double?
+    /// Seconds without a voice after which the words model starts afresh.
+    private static let pause = 0.75
+    private var isOnePerson = false
 
     private var words: StreamingUnifiedAsrManager?
+    private var loadedLanguage = ""
+    private var report = LoadReport()
     private var speakers: Nemotron3Diarizer?
     private var voices: VadManager?
     private var voiceState = VadStreamState.initial()
@@ -80,40 +89,49 @@ public actor CallEngine {
 
     public init() {}
 
-    /// Set this before a recording starts.
-    public func restart(afterSilence seconds: Double?) { pause = seconds }
+    /// Call this before the first audio of a recording. For one person everything is the first Speaker.
+    public func begin(onePerson: Bool) { isOnePerson = onePerson }
 
-    /// Downloads the models when they aren't in `directory` yet, and loads them. The first load on a device takes long,
-    /// because the system then prepares them for its Neural Engine.
-    public func load(language: String, directory: URL, step: @escaping @Sendable (LoadStep) -> Void) async throws -> LoadReport {
-        var report = LoadReport()
+    /// Loads what isn't loaded yet, and downloads it first when it isn't in `directory`. One person doesn't need the model
+    /// that tells Speakers apart, which takes longest to load. The first load on a device takes long too, because the
+    /// system then prepares the models for its Neural Engine.
+    public func load(
+        language: String, separatesSpeakers: Bool, directory: URL, step: @escaping @Sendable (LoadStep) -> Void
+    ) async throws -> LoadReport {
         let configuration = MLModelConfiguration()
         configuration.computeUnits = .cpuAndNeuralEngine
         let progress: ProgressHandler = { update in
             step(update.fractionCompleted < 1 ? .downloading(update.fractionCompleted) : .preparing)
         }
 
-        let config = UnifiedConfig(family: .nemotronMultilingual(NemotronUnifiedLanguage(rawValue: language) ?? .auto))
         var started = Date()
-        do {
-            words = try await loadWords(config, .int8, configuration, directory, progress)
-            report.wordsPrecision = "int8"
-        } catch let error as URLError {
-            throw error
-        } catch {
-            // Some iPhone chips can't run the small version, see FluidAudio issue 828.
-            words = try await loadWords(config, .fp16, configuration, directory, progress)
-            report.wordsPrecision = "fp16"
+        if words == nil || language != loadedLanguage {
+            let config = UnifiedConfig(family: .nemotronMultilingual(NemotronUnifiedLanguage(rawValue: language) ?? .auto))
+            do {
+                words = try await loadWords(config, .int8, configuration, directory, progress)
+                report.wordsPrecision = "int8"
+            } catch let error as URLError {
+                throw error
+            } catch {
+                // Some iPhone chips can't run the small version, see FluidAudio issue 828.
+                words = try await loadWords(config, .fp16, configuration, directory, progress)
+                report.wordsPrecision = "fp16"
+            }
+            loadedLanguage = language
+            report.wordsSeconds = Date().timeIntervalSince(started)
         }
-        report.wordsSeconds = Date().timeIntervalSince(started)
-
-        started = Date()
-        guard let preset = Nemotron3Config.preset(named: "fast32-split-w8a8") else { throw CocoaError(.featureUnsupported) }
-        let models = try await Nemotron3Models.loadFromHuggingFace(
-            config: preset, cacheDirectory: directory, computeUnits: .cpuAndNeuralEngine, progressHandler: progress)
-        speakers = Nemotron3Diarizer(config: preset, models: models)
-        report.speakersSeconds = Date().timeIntervalSince(started)
-        voices = try await VadManager(config: VadConfig(computeUnits: .cpuAndNeuralEngine), modelDirectory: directory, progressHandler: progress)
+        if voices == nil {
+            voices = try await VadManager(
+                config: VadConfig(computeUnits: .cpuAndNeuralEngine), modelDirectory: directory, progressHandler: progress)
+        }
+        if separatesSpeakers, speakers == nil {
+            started = Date()
+            guard let preset = Nemotron3Config.preset(named: "fast32-split-w8a8") else { throw CocoaError(.featureUnsupported) }
+            let models = try await Nemotron3Models.loadFromHuggingFace(
+                config: preset, cacheDirectory: directory, computeUnits: .cpuAndNeuralEngine, progressHandler: progress)
+            speakers = Nemotron3Diarizer(config: preset, models: models)
+            report.speakersSeconds = Date().timeIntervalSince(started)
+        }
         return report
     }
 
@@ -128,26 +146,30 @@ public actor CallEngine {
 
     /// Hears more of the Call, and returns everything that is known so far.
     public func hear(_ samples: [Float]) async throws -> Transcript {
-        guard let words, let speakers else { throw CocoaError(.featureUnsupported) }
+        guard let words else { throw CocoaError(.featureUnsupported) }
         try await words.appendAudio(Self.buffer(samples))
         try await words.processBufferedAudio()
         collect(await words.consumeTokenTimings())
         heard += Double(samples.count) / Self.rate
         if try await isPause(after: samples) { try await restartWords() }
-        speakers.appendAudio(samples)
-        for chunk in try speakers.processBufferedAudio() { activity += chunk.probabilities }
+        if !isOnePerson {
+            guard let speakers else { throw CocoaError(.featureUnsupported) }
+            speakers.appendAudio(samples)
+            for chunk in try speakers.processBufferedAudio() { activity += chunk.probabilities }
+        }
         assign(final: false)
         return transcript
     }
 
     /// Handles the last seconds, and makes the engine ready for the next Call.
     public func finish() async throws -> Transcript {
-        guard let speakers else { throw CocoaError(.featureUnsupported) }
         try await restartWords()
-        for chunk in try speakers.finishStream() { activity += chunk.probabilities }
+        if !isOnePerson, let speakers {
+            for chunk in try speakers.finishStream() { activity += chunk.probabilities }
+            speakers.reset()
+        }
         assign(final: true)
         let result = transcript
-        speakers.reset()
         (activity, waiting, transcript) = ([], [], Transcript())
         (voiceState, unchecked, silence, hasSpoken) = (.initial(), [], 0, false)
         (heard, restartedAt) = (0, 0)
@@ -156,7 +178,7 @@ public actor CallEngine {
 
     /// Whether everybody has just been quiet for long enough, after somebody spoke.
     private func isPause(after samples: [Float]) async throws -> Bool {
-        guard let pause, let voices else { return false }
+        guard isOnePerson, let voices else { return false }
         unchecked += samples
         while unchecked.count >= VadManager.chunkSize {
             let heard = try await voices.processStreamingChunk(Array(unchecked.prefix(VadManager.chunkSize)), state: voiceState)
@@ -165,7 +187,7 @@ public actor CallEngine {
             silence = heard.probability < Self.quiet ? silence + Double(VadManager.chunkSize) / Self.rate : 0
             hasSpoken = hasSpoken || silence == 0
         }
-        guard hasSpoken, silence >= pause else { return false }
+        guard hasSpoken, silence >= Self.pause else { return false }
         hasSpoken = false
         return true
     }
@@ -197,7 +219,7 @@ public actor CallEngine {
 
     private func assign(final: Bool) {
         let known = Double(activity.count / Self.speakerCount) / Self.framesPerSecond
-        while let word = waiting.first, final || word.start + Self.longestWord <= known {
+        while let word = waiting.first, final || isOnePerson || word.start + Self.longestWord <= known {
             waiting.removeFirst()
             guard !word.text.isEmpty else { continue }
             let speaker = speaker(of: word) ?? transcript.lines.last?.speaker ?? 0
@@ -215,10 +237,11 @@ public actor CallEngine {
 
     /// Who talks most during a word, or else the nearest voice around it.
     private func speaker(of word: Word) -> Int? {
-        let end = min(word.end, word.start + Self.longestWord)
+        let start = word.start - Self.lateness
+        let end = min(word.end, word.start + Self.longestWord) - Self.lateness
         var margin = 0.0
         while margin <= Self.search {
-            if let found = loudest(from: word.start - margin, to: end + margin) { return found }
+            if let found = loudest(from: start - margin, to: end + margin) { return found }
             margin += 0.25
         }
         return nil

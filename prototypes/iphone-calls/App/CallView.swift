@@ -6,10 +6,10 @@ struct CallView: View {
 
     var body: some View {
         NavigationStack {
-            TranscriptView(transcript: recorder.transcript, isRecording: recorder.phase == .recording)
+            TranscriptView(transcript: recorder.transcript, isRecording: recorder.phase == .recording, isJustMe: recorder.isJustMe)
                 .navigationTitle("Steno")
                 .toolbar {
-                    if case .ready = recorder.phase { languageMenu }
+                    if recorder.phase == .idle { languageMenu }
                 }
                 .safeAreaInset(edge: .bottom) { controls.padding().background(.bar) }
         }
@@ -23,43 +23,49 @@ struct CallView: View {
         }
     }
 
-    @ViewBuilder private var controls: some View {
-        switch recorder.phase {
-        case .needsModels:
-            wideButton("Download models (0.7 GB)") { await recorder.load() }
-        case .downloading(let fraction):
-            ProgressView("Downloading models", value: fraction)
-        case .preparing(let since):
-            HStack {
-                ProgressView()
-                Text("Preparing models")
-                Spacer()
-                Text(since, style: .timer).monospacedDigit().foregroundStyle(.secondary)
-            }
-        case .ready:
-            VStack(spacing: 12) {
+    private var controls: some View {
+        VStack(spacing: 12) {
+            if let problem = recorder.problem { Text(problem).frame(maxWidth: .infinity, alignment: .leading) }
+            switch recorder.phase {
+            case .idle:
+                modelStatus
                 if let result = recorder.result { ResultView(result: result) }
                 Toggle("Just me", isOn: $recorder.isJustMe)
                 wideButton("Start recording") { await recorder.start() }
-            }
-        case .starting:
-            ProgressView()
-        case .recording:
-            VStack(spacing: 12) {
+            case .starting:
+                ProgressView()
+            case .recording:
+                modelStatus
                 HStack {
                     Text(recorder.startedAt, style: .timer).monospacedDigit()
                     Spacer()
-                    Text("\(Int(recorder.lag.rounded())) s behind").foregroundStyle(.secondary)
+                    if recorder.models == .ready {
+                        Text("\(Int(recorder.lag.rounded())) s behind").foregroundStyle(.secondary)
+                    }
                 }
                 wideButton("Stop recording", role: .destructive) { await recorder.stop() }
+            case .finishing:
+                ProgressView("Finishing")
             }
-        case .finishing:
-            ProgressView("Finishing")
+        }
+    }
+
+    @ViewBuilder private var modelStatus: some View {
+        switch recorder.models {
+        case .missing:
+            Button("Download models (0.7 GB)") { recorder.load() }
+        case .downloading(let fraction):
+            ProgressView("Downloading models", value: fraction)
+        case .preparing:
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("Preparing models").foregroundStyle(.secondary)
+            }
         case .failed(let message):
-            VStack(spacing: 12) {
-                Text(message).frame(maxWidth: .infinity, alignment: .leading)
-                wideButton("Try again") { await recorder.load() }
-            }
+            Text(message).frame(maxWidth: .infinity, alignment: .leading)
+            Button("Try again") { recorder.load() }
+        case .ready:
+            EmptyView()
         }
     }
 
@@ -77,6 +83,8 @@ private struct ResultView: View {
         Grid(alignment: .leading, verticalSpacing: 6) {
             row("Length", Duration.seconds(result.seconds).formatted(.time(pattern: .minuteSecond)))
             row("Words while locked", "\(result.wordsWhileLocked) of \(result.words)")
+            if let seconds = result.firstAudioAfter { row("Microphone on after", seconds.formatted(.number.precision(.fractionLength(1))) + " s") }
+            if let seconds = result.caughtUpAfter { row("Text live after", seconds.formatted(.number.precision(.fractionLength(1))) + " s") }
             row("Most behind", "\(Int(result.mostBehind.rounded())) s")
             row("Battery used", result.batteryUsed.formatted(.percent.precision(.fractionLength(0))))
         }
@@ -94,20 +102,35 @@ private struct ResultView: View {
 private struct TranscriptView: View {
     let transcript: Transcript
     let isRecording: Bool
+    let isJustMe: Bool
+    /// The first words have no Speaker yet, so they show with the first one.
+    private var shownLines: [Line] {
+        guard transcript.lines.isEmpty, !transcript.pending.isEmpty else { return transcript.lines }
+        return [Line(id: 0, speaker: 0, start: 0, end: 0, text: "")]
+    }
+
+    /// The newest words show with whoever spoke last, until it's clear whose they are.
+    private func text(of line: Line) -> Text {
+        guard line.id == shownLines.last?.id, !transcript.pending.isEmpty else { return Text(line.text) }
+        let pending = Text(transcript.pending).foregroundStyle(.secondary)
+        return line.text.isEmpty ? pending : Text("\(Text(line.text)) \(pending)")
+    }
+
     private static let colors: [Color] = [.blue, .orange, .green, .purple, .pink, .teal, .brown, .indigo]
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                ForEach(transcript.lines) { line in
+                ForEach(shownLines) { line in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Speaker \(line.speaker + 1)")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(Self.colors[line.speaker % Self.colors.count])
-                        Text(line.text).textSelection(.enabled)
+                        if !isJustMe {
+                            Text("Speaker \(line.speaker + 1)")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(Self.colors[line.speaker % Self.colors.count])
+                        }
+                        text(of: line).textSelection(.enabled)
                     }
                 }
-                if !transcript.pending.isEmpty { Text(transcript.pending).foregroundStyle(.secondary) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
