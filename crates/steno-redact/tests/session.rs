@@ -31,6 +31,35 @@ fn a_detail_keeps_its_stand_in_for_the_whole_session() {
 }
 
 #[test]
+fn a_detail_stays_hidden_where_nothing_says_what_it_is() {
+    let cases = [
+        // What was found, a later text, and what a model sees of that.
+        ("wachtwoord: Welkom2026!", "Ja, Welkom2026! dus", "Ja, [password 1] dus"),
+        ("ww Welkom2026, en verder", "typ Welkom2026 in", "typ [password 2] in"),
+        ("password: \"s3cret pass\"", "it was s3cret pass.", "it was [password 2]."),
+        ("password: hunter#two", "so hunter#two again", "so [password 1] again"),
+        ("rekeningnummer 123456789", "dat is 123456789", "dat is [bank account 1]"),
+        ("paspoort NXR01AB23", "NXR01AB23 klopt", "[ID number 1] klopt"),
+        // A part of a longer word or number is something else.
+        ("wachtwoord: Welkom2026", "Welkom20261 en xWelkom2026", "Welkom20261 en xWelkom2026"),
+        // These can be ordinary words and numbers.
+        ("wachtwoord: welkom", "Je bent welkom, zei ze. Welkom!", "Je bent welkom, zei ze. Welkom!"),
+        ("wachtwoord: welkom!", "Van harte welkom!", "Van harte welkom!"),
+        ("pincode: 1234", "We hebben 1234 klanten", "We hebben 1234 klanten"),
+    ];
+    for (first, later, expected) in cases {
+        let mut session = Redactor::default().session();
+        session.hide(first);
+        let hidden = session.hide(later);
+        assert_eq!(hidden, expected, "after {first}");
+        assert_eq!(session.restore(&hidden), later);
+    }
+    // Also in front of where it was found.
+    let hidden = Redactor::default().session().hide("Welkom2026 werkt niet. Het wachtwoord is Welkom2026");
+    assert_eq!(hidden, "[password 1] werkt niet. Het wachtwoord is [password 1]");
+}
+
+#[test]
 fn text_that_looks_like_a_stand_in_is_not_mixed_up_with_one() {
     // The text has it first, so the name gets another number.
     let mut session = everything();
@@ -45,21 +74,43 @@ fn text_that_looks_like_a_stand_in_is_not_mixed_up_with_one() {
         assert_eq!(session.restore(&hidden), text, "{hidden}");
     }
     assert_eq!(session.restore("[person 1]"), "Pieter Jansen");
+
+    // The same goes for the other ways to write one, and a backslash in front of a detail stays.
+    let mut session = everything();
+    let texts = ["[Person 1] en [person  1]", "Pieter Jansen", r"\[person 1\] of \[person 2]", r"C:\Pieter Jansen\"];
+    for text in texts {
+        let hidden = session.hide(text);
+        assert_eq!(session.restore(&hidden), text, "{hidden}");
+    }
 }
 
 #[test]
-fn a_streamed_answer_is_restored_wherever_it_is_split() {
+fn an_answer_is_restored_whole_and_wherever_it_is_split() {
     let mut session = everything();
     session.hide("Pieter Jansen, 06-12345678");
-    let answer = "Bel [person 1] é [op] [phone number 1], niet [person 7] of [per";
-    let expected = "Bel Pieter Jansen é [op] 06-12345678, niet [person 7] of [per";
-    assert_eq!(session.restore(answer), expected);
-    let characters: Vec<_> = answer.chars().collect();
-    for size in 1..characters.len() {
-        let mut stream = AnswerStream::default();
-        let pieces = characters.chunks(size).map(|piece| stream.push(&session, &piece.iter().collect::<String>()));
-        let shown: String = pieces.collect();
-        assert_eq!(shown + &stream.finish(), expected, "pieces of {size}");
+    let cases = [
+        ("Bel [person 1] é [op] [phone number 1], of [per", "Bel Pieter Jansen é [op] 06-12345678, of [per"),
+        // Models write them a little differently.
+        ("[Person 1], [PERSON 1], [Phone Number 1]", "Pieter Jansen, Pieter Jansen, 06-12345678"),
+        ("[ person  1 ], [phone  number 1 ]", "Pieter Jansen, 06-12345678"),
+        (r"\[person 1\] op \[Phone number 1\]", "Pieter Jansen op 06-12345678"),
+        ("[person 1](https://example.com) [[person 1]]", "Pieter Jansen(https://example.com) [Pieter Jansen]"),
+        // The session never made these.
+        (
+            r"[person 7] \[person 7\] [Person 11] [person] [persons 1] person 1",
+            r"[person 7] \[person 7\] [Person 11] [person] [persons 1] person 1",
+        ),
+        (r"a \ b \[x\] \", r"a \ b \[x\] \"),
+    ];
+    for (answer, expected) in cases {
+        assert_eq!(session.restore(answer), expected);
+        let characters: Vec<_> = answer.chars().collect();
+        for size in 1..characters.len() {
+            let mut stream = AnswerStream::default();
+            let pieces = characters.chunks(size).map(|piece| stream.push(&session, &piece.iter().collect::<String>()));
+            let shown: String = pieces.collect();
+            assert_eq!(shown + &stream.finish(), expected, "pieces of {size}");
+        }
     }
     // Other text isn't held back.
     assert_eq!(AnswerStream::default().push(&session, "a [link"), "a [link");
@@ -97,6 +148,13 @@ fn an_hour_of_transcript_takes_less_than_50_ms() {
     // The first time also makes what the patterns and names need.
     let first = time();
     let fastest = (0..5).map(|_| time()).min().unwrap();
-    println!("{} characters: first {first:?}, then {fastest:?}", text.chars().count());
-    assert!(fastest < Duration::from_millis(50), "{fastest:?}");
+    let mut session = redactor.session();
+    for number in 0..200 {
+        session.hide(&format!("wachtwoord: Welkom{number}2026!"));
+    }
+    let start = Instant::now();
+    session.hide(&text);
+    let known = start.elapsed();
+    println!("{} characters: first {first:?}, then {fastest:?}, with 200 known {known:?}", text.chars().count());
+    assert!(fastest.max(known) < Duration::from_millis(50), "{fastest:?}, {known:?}");
 }

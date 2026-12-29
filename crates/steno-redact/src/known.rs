@@ -1,0 +1,66 @@
+//! Finds details again that were found before, where nothing around them says what they are.
+
+use std::{collections::HashMap, sync::LazyLock};
+
+use regex::Regex;
+
+use crate::{
+    Kind,
+    text::{Span, regex},
+};
+
+/// With fewer characters, a text is too often something else.
+const LEAST_CHARACTERS: usize = 6;
+
+/// The details of a session that can't be ordinary words.
+#[derive(Default)]
+pub struct Known {
+    /// By their first word, because there can be hundreds.
+    by_word: HashMap<String, Vec<Detail>>,
+}
+
+struct Detail {
+    /// Quotes, dots and such around it, which don't have to be there the next time.
+    before: String,
+    core: String,
+    behind: String,
+    kind: Kind,
+}
+
+impl Known {
+    /// Remembers a detail when it has a digit or a symbol in it. A password can be "welkom", and then the word has to
+    /// stay in the rest of a conversation.
+    pub fn learn(&mut self, detail: &str, kind: Kind) {
+        let is_odd = |character: char| character.is_numeric() || "!#$%&*+=@^_~".contains(character);
+        let start = detail.find(char::is_alphanumeric).unwrap_or(detail.len());
+        let core = detail[start..].trim_end_matches(|character: char| !character.is_alphanumeric());
+        if !core.contains(is_odd) || core.chars().count() < LEAST_CHARACTERS {
+            return;
+        }
+        let (before, behind) = (&detail[..start], &detail[start + core.len()..]);
+        let word = core.split(|character: char| !character.is_alphanumeric()).next().unwrap_or(core);
+        let same_word = self.by_word.entry(word.to_owned()).or_default();
+        if !same_word.iter().any(|known| (&*known.before, &*known.core, &*known.behind) == (before, core, behind)) {
+            same_word.push(Detail { before: before.into(), core: core.into(), behind: behind.into(), kind });
+        }
+    }
+
+    /// Finds these details in a text, but not inside a longer word or number.
+    pub fn find(&self, text: &str) -> Vec<(Span, Kind)> {
+        static WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"[\p{Alphabetic}\p{N}]+"));
+        if self.by_word.is_empty() {
+            return Vec::new();
+        }
+        let find_at = |start: usize, detail: &Detail| {
+            let rest = text[start..].strip_prefix(&*detail.core)?;
+            if rest.starts_with(char::is_alphanumeric) {
+                return None;
+            }
+            let before = if text[..start].ends_with(&detail.before) { detail.before.len() } else { 0 };
+            let behind = if rest.starts_with(&detail.behind) { detail.behind.len() } else { 0 };
+            Some((start - before..start + detail.core.len() + behind, detail.kind))
+        };
+        let words = WORD.find_iter(text).filter_map(|word| Some((word.start(), self.by_word.get(word.as_str())?)));
+        words.flat_map(|(start, details)| details.iter().filter_map(move |detail| find_at(start, detail))).collect()
+    }
+}

@@ -18,6 +18,7 @@ mod checks;
 mod countries;
 mod dates;
 mod emails;
+mod known;
 mod languages;
 mod names;
 mod numbers;
@@ -26,7 +27,7 @@ mod text;
 
 use std::{
     cmp::Reverse,
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     fmt,
     sync::{Arc, LazyLock},
 };
@@ -34,6 +35,7 @@ use std::{
 use regex::{Captures, Regex};
 
 pub use countries::Country;
+use known::Known;
 use names::People;
 use numbers::Finder;
 use text::{Readable, Span, regex};
@@ -126,6 +128,7 @@ impl Redactor {
         Session {
             redactor: self.clone(),
             people: People::default(),
+            known: Known::default(),
             details: HashMap::new(),
             stand_ins: HashMap::new(),
             counts: HashMap::new(),
@@ -140,18 +143,28 @@ impl Default for Redactor {
     }
 }
 
-/// Everything that looks like a stand-in, also when it was in the text already.
+/// Everything that looks like a stand-in, also when it was in the text already. Models write them a little differently:
+/// with other capitals, more spaces, or as `\[person 1\]` in Markdown. With only a backslash in front, that backslash is
+/// a part of the text around it.
 static STAND_IN: LazyLock<Regex> = LazyLock::new(|| {
-    let labels = Kind::ALL.map(Kind::label).join("|");
-    regex(&format!(r"\[({labels}) \d+\]"))
+    let labels = Kind::ALL.map(Kind::label).join("|").replace(' ', r"\s{1,3}");
+    let inside = format!(r"\s{{0,3}}(?:{labels})\s{{1,3}}\d+\s{{0,3}}");
+    regex(&format!(r"(?i)\\\[{inside}\\\]|\[{inside}\]"))
 });
+
+/// What's the same in every way to write a stand-in, or the start of one.
+fn key(stand_in: &str) -> String {
+    let counts = |character: &char| !character.is_whitespace() && *character != '\\';
+    stand_in.chars().filter(counts).flat_map(char::to_lowercase).collect()
+}
 
 /// The stand-ins of one Call or one request. Only text that's exactly the same gets the same one, because otherwise it
 /// isn't clear what to put back. So "Pieter" and "Pieter Jansen" have two.
 pub struct Session {
     redactor: Redactor,
     people: People,
-    /// The real text for each stand-in.
+    known: Known,
+    /// The real text for the [`key`] of each stand-in.
     details: HashMap<String, String>,
     /// The stand-in for each label and real text.
     stand_ins: HashMap<(&'static str, String), String>,
@@ -160,8 +173,8 @@ pub struct Session {
 }
 
 impl Session {
-    /// The text with a stand-in for each private detail. A name from an earlier text is found again without the rest
-    /// of it, and without capitals.
+    /// The text with a stand-in for each private detail. What was hidden before is found again where it stands alone,
+    /// unless it can be an ordinary word. A name is also found without the rest of it, and without capitals.
     pub fn hide(&mut self, text: &str) -> String {
         let mut hidden = String::with_capacity(text.len());
         let mut done = 0;
@@ -176,7 +189,7 @@ impl Session {
 
     /// Puts the real details back in a whole answer. A stand-in that this session never made stays as it is.
     pub fn restore(&self, answer: &str) -> String {
-        let real = |found: &Captures| self.details.get(&found[0]).map_or(found[0].to_owned(), String::clone);
+        let real = |found: &Captures| self.details.get(&key(&found[0])).map_or(found[0].to_owned(), String::clone);
         STAND_IN.replace_all(answer, real).into_owned()
     }
 
@@ -195,30 +208,27 @@ impl Session {
             };
             found.extend(spans.into_iter().map(|span| (span, *kind)));
         }
-        // What starts first and is the longest says what it is. The rest of what overlaps goes along, so that one
-        // kind doesn't leave a piece of what another one found.
-        found.sort_by_key(|(span, _)| (span.start, Reverse(span.end)));
-        let mut merged: Vec<(Span, Kind)> = Vec::new();
-        for (span, kind) in found {
-            match merged.last_mut() {
-                Some((last, _)) if span.start < last.end => last.end = last.end.max(span.end),
-                _ => merged.push((span, kind)),
-            }
+        let found = merged(found);
+        for (span, kind) in &found {
+            self.known.learn(&readable.text[span.clone()], *kind);
         }
-        merged.into_iter().map(|(span, kind)| (readable.origin(span), kind)).collect()
+        // The known ones go first, because those have a stand-in already.
+        let again = self.known.find(&readable.text);
+        let all = merged(again.into_iter().chain(found).collect());
+        all.into_iter().map(|(span, kind)| (readable.origin(span), kind)).collect()
     }
 
     /// Adds text without private details to `hidden`. Something in it can look like a stand-in. Then no detail gets
     /// that one anymore, or when one has it already, the text gets a stand-in itself.
     fn keep(&mut self, text: &str, hidden: &mut String) {
         let mut done = 0;
-        for captures in STAND_IN.captures_iter(text) {
-            let found = captures.get_match();
-            let real = self.details.entry(found.as_str().to_owned()).or_insert_with(|| found.as_str().to_owned());
-            if real != found.as_str() {
-                let kind = Kind::ALL.into_iter().find(|kind| kind.label() == &captures[1]);
+        for found in STAND_IN.find_iter(text) {
+            let key = key(found.as_str());
+            let kind = Kind::ALL.into_iter().find(|kind| key.starts_with(&self::key(&format!("[{}", kind.label()))));
+            let real = self.details.entry(key).or_insert_with(|| found.as_str().to_owned());
+            if let Some(kind) = kind.filter(|_| real != found.as_str()) {
                 *hidden += &text[done..found.start()];
-                *hidden += self.stand_in(kind.expect("the pattern has the labels").label(), found.as_str());
+                *hidden += self.stand_in(kind.label(), found.as_str());
                 done = found.end();
             }
         }
@@ -231,13 +241,27 @@ impl Session {
             loop {
                 *count += 1;
                 let stand_in = format!("[{label} {count}]");
-                if !self.details.contains_key(&stand_in) {
-                    self.details.insert(stand_in.clone(), real.to_owned());
+                if let Entry::Vacant(free) = self.details.entry(key(&stand_in)) {
+                    free.insert(real.to_owned());
                     return stand_in;
                 }
             }
         })
     }
+}
+
+/// Joins what overlaps. What starts first and is the longest says what it is, and the rest goes along, so that one kind
+/// doesn't leave a piece of what another one found.
+fn merged(mut found: Vec<(Span, Kind)>) -> Vec<(Span, Kind)> {
+    found.sort_by_key(|(span, _)| (span.start, Reverse(span.end)));
+    let mut merged: Vec<(Span, Kind)> = Vec::new();
+    for (span, kind) in found {
+        match merged.last_mut() {
+            Some((last, _)) if span.start < last.end => last.end = last.end.max(span.end),
+            _ => merged.push((span, kind)),
+        }
+    }
+    merged
 }
 
 /// Leaves out the details, so that they don't end up in a log.
@@ -258,9 +282,13 @@ impl AnswerStream {
     /// Adds a piece of the answer, and returns what can be shown now.
     pub fn push(&mut self, session: &Session, piece: &str) -> String {
         self.held += piece;
-        let can_go_on =
-            |start: &str| session.details.keys().any(|key| key.len() > start.len() && key.starts_with(start));
-        let ready = self.held.rfind('[').filter(|&at| can_go_on(&self.held[at..])).unwrap_or(self.held.len());
+        let can_go_on = |start: &str| {
+            let start = key(start);
+            session.details.keys().any(|key| key.len() > start.len() && key.starts_with(&start))
+        };
+        let open = self.held.rfind('[').filter(|&at| can_go_on(&self.held[at..])).unwrap_or(self.held.len());
+        // A backslash in front can belong to it.
+        let ready = open - usize::from(self.held[..open].ends_with('\\'));
         let rest = self.held.split_off(ready);
         session.restore(&std::mem::replace(&mut self.held, rest))
     }
