@@ -424,6 +424,28 @@ fn a_choice_that_was_repeated_before_it_was_replaced_stays_away() {
     assert_eq!(texts(&back), ["Travel by train"]);
 }
 
+/// The live pass missed the day that was named first, and dropped later. The last pass finds it.
+#[test]
+fn the_last_pass_does_not_bring_back_a_dropped_day() {
+    let turns = turns(&[
+        "Ann: Somebody has to send the budget on Friday.",
+        "Bo: Send the budget whenever you like, there is no hurry any more.",
+    ]);
+    let lists = WordLists::default();
+    let todo = |request: &Request, words, when| {
+        let from = number_of(request, words);
+        let line = json!({ "from": [from], "replaces": "new", "text in English": "Send the budget", "when": when });
+        answer(json!([line]), json!([]), json!([]))
+    };
+    let mut notes = Notes::default();
+    let request = notes.during(&call(&turns, &lists), 2 * MINUTE).unwrap();
+    notes.take(&request, &todo(&request, "whenever", "")).unwrap();
+    let request = notes.after(&call(&turns, &lists)).unwrap();
+    notes.take(&request, &todo(&request, "Somebody has to", "Friday")).unwrap();
+    assert_eq!(texts(&notes), ["Send the budget"]);
+    assert_eq!(notes.lines()[0].turns, [id(0), id(1)]);
+}
+
 /// Two settled at once, of which one gets something in its place, and a task that shares its turn with a settled one.
 #[test]
 fn settling_one_line_leaves_the_others_alone() {
