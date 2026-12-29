@@ -4,7 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 packages=()
 for name in "$@"; do packages+=(-p "$name"); done
-if (( $# == 0 )); then packages=(--workspace); [[ "$(uname)" == Darwin ]] || packages+=(--exclude steno --exclude steno-mac --exclude steno-speech); fi
-cargo fmt --all --check
+if (( $# )); then
+  cargo fmt "${packages[@]}" --check
+else
+  packages=(--workspace)
+  [[ "$(uname)" == Darwin ]] || for name in steno steno-mac steno-speech; do packages+=(--exclude "$name"); done
+  cargo fmt --all --check
+fi
 ./scripts/cargo clippy "${packages[@]}" --all-targets -- -D warnings
 ./scripts/cargo test "${packages[@]}"
