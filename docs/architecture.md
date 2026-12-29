@@ -12,11 +12,12 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 | `steno-text` | Text models: llama servers, cloud APIs and Harnesses. | everywhere |
 | `steno-tab` | What Tab suggests, from the text around the cursor to a cleaned suggestion. No I/O. | everywhere |
 | `steno-notes` | What a text model sees of a Call, and what its answers change in the Notes and drafts. No I/O and no clock. | everywhere |
+| `steno-discord` | Everybody's sound in a Discord voice channel, one Source per person, through a bot at Textile. Tells the channel that it is recorded. | everywhere |
 | `steno-speech` | Speech models in a helper process, and the client that starts it. Model downloads. | Mac first |
 | `steno-mac` | Everything macOS: other apps' text fields, shortcuts, clipboard, audio, permissions, Apple's own model. | Mac |
 | `steno` | The app: windows, menu bar, and the Engine that joins the parts above. | Mac first |
 
-`apps/iphone` is the iPhone app and `apps/obsidian` the Obsidian plugin.
+`apps/iphone` is the iPhone app, `apps/obsidian` the Obsidian plugin and `apps/discord` the Discord bot.
 
 ## Rules
 
