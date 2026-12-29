@@ -352,6 +352,11 @@ fn search_finds_the_notes_as_they_are_now() {
     assert_eq!(hits(&store, "zebra"), [said, Hit::Notes(call)]);
     assert_eq!(hits(&store, "kase bu"), [Hit::Notes(call)]);
     assert_eq!(hits(&store, "算"), [Hit::Notes(call)]);
+    // The words of a phrase have to be in one line.
+    let text = NotesText { decisions: line("下周"), todos: line("开会"), ..NotesText::default() };
+    store.save_notes(call, &"state", &text).unwrap();
+    assert_eq!((hits(&store, "下周开会"), hits(&store, "下周 开会")), (vec![], vec![Hit::Notes(call)]));
+    save(&store, "Buy a zebra");
     for words in ["1234", "state", "todos"] {
         assert_eq!(hits(&store, words), [], "{words}");
     }
