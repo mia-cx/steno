@@ -394,7 +394,7 @@ impl Notes {
                 if new.at >= named.at {
                     new.turns = named.turns_with(&new).0;
                     self.lines.retain(|line| line.id != named.id);
-                    self.past.push(named);
+                    self.past.push(Line { at: new.at, ..named });
                 }
                 same
             }
@@ -410,7 +410,7 @@ impl Notes {
         let ((turns, at), is_same) = (old.turns_with(&new), old.says_the_same(&new));
         let (id, is_newer, is_older) = (old.id, new.at > old.at, new.at < old.at);
         if is_newer && !is_same {
-            self.past.push(old.clone());
+            self.past.push(Line { at: new.at, ..old.clone() });
         }
         let (line, other) = if is_newer { (new, old) } else { (old, new) };
         let mut line = Line { id, turns, at, ..line };

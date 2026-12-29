@@ -397,6 +397,32 @@ fn a_line_that_is_found_again_keeps_and_gains_who_and_when() {
     assert_eq!(texts(&later), ["Send the budget (Ann)"]);
 }
 
+/// The live pass missed that somebody repeated the first choice, and the last pass finds it.
+#[test]
+fn a_choice_that_was_repeated_before_it_was_replaced_stays_away() {
+    let turns = turns(&[
+        "Ann: Let's travel by train, that is the easiest.",
+        "Bo: Yes, travel by train, I like that.",
+        "Ann: The train is full. We hire a minibus.",
+        "Bo: No, wait, there is room again. We travel by train.",
+    ]);
+    let lists = WordLists::default();
+    let mut notes = Notes::default();
+    let request = notes.during(&call(&turns[..1], &lists), MINUTE).unwrap();
+    notes.take(&request, &decision(&request, "Let's travel", "new", "Travel by train")).unwrap();
+    let request = notes.during(&call(&turns[..3], &lists), 3 * MINUTE).unwrap();
+    notes.take(&request, &decision(&request, "hire a minibus", "N1", "Hire a minibus")).unwrap();
+    let mut back = notes.clone();
+
+    let request = notes.after(&call(&turns[..3], &lists)).unwrap();
+    notes.take(&request, &decision(&request, "Yes, travel", "new", "Travel by train")).unwrap();
+    assert_eq!(texts(&notes), ["Hire a minibus"]);
+    // Somebody who really goes back to it later is heard.
+    let request = back.during(&call(&turns, &lists), 4 * MINUTE).unwrap();
+    back.take(&request, &decision(&request, "there is room", "N1", "Travel by train")).unwrap();
+    assert_eq!(texts(&back), ["Travel by train"]);
+}
+
 /// Two settled at once, of which one gets something in its place, and a task that shares its turn with a settled one.
 #[test]
 fn settling_one_line_leaves_the_others_alone() {
