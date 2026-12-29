@@ -9,8 +9,9 @@ use steno_core::transcript::{Checkpoint, SourceId, SpeakerId, Transcript, Turn, 
 
 use crate::{Error, Result, Store, found, from_millis, key::random, to_millis};
 
+/// Never used for another Call, also after an export or when this one is deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct CallId(pub(crate) i64);
+pub struct CallId(pub i64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {

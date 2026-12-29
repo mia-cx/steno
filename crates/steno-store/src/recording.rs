@@ -150,8 +150,10 @@ fn find_saved(db: &Connection, audio: Audio) -> Result<Option<Saved>> {
     Ok(row.optional()?)
 }
 
+/// All recordings, except those that an export left out before this store was imported from it.
 pub(crate) fn all_saved(db: &Connection) -> Result<Vec<Saved>> {
-    let mut query = db.prepare("SELECT id, pieces, saved_until, dictation, call, source FROM recordings")?;
+    let mut query =
+        db.prepare("SELECT id, pieces, saved_until, dictation, call, source FROM recordings WHERE NOT is_left_out")?;
     let rows = query.query_map([], |row| {
         let audio = match row.get(3)? {
             Some(dictation) => Audio::Dictation(DictationId(dictation)),
@@ -242,7 +244,7 @@ impl Recorder {
     fn save(&mut self, piece: &Piece) -> Result<()> {
         let count = self.saved.count + 1;
         self.pieces.write(self.saved.count, piece)?;
-        let sql = "UPDATE recordings SET pieces = ?2, saved_until = ?3 WHERE id = ?1";
+        let sql = "UPDATE recordings SET pieces = ?2, saved_until = ?3, is_left_out = 0 WHERE id = ?1";
         found(self.db.prepare_cached(sql)?.execute(params![self.saved.id, count, piece.end()])?)?;
         (self.saved.count, self.saved.end) = (count, piece.end());
         Ok(())
@@ -263,19 +265,33 @@ impl Listener {
 
     /// Everything from this moment on. A damaged piece gives an error, and those after it still come.
     pub fn pieces_from(&mut self, moment: u64) -> impl Iterator<Item = Result<Piece>> {
-        // From the end, because that is where a Call goes on after a crash.
-        let count = self.saved.count;
-        let starts_before = |index: &u64| self.pieces.read(*index).is_ok_and(|piece| piece.start <= moment);
-        let first = (0..count).rev().find(starts_before).unwrap_or(0);
-        (first..count).map(|index| self.pieces.read(index)).filter_map(move |piece| match piece {
-            Ok(mut piece) => {
-                let before = moment.saturating_sub(piece.start).min(piece.samples.len() as u64);
-                piece.samples.drain(..before as usize);
-                piece.start += before;
-                (!piece.samples.is_empty()).then_some(Ok(piece))
+        (self.piece_at(moment)..self.saved.count).map(|index| self.pieces.read(index)).filter_map(move |piece| {
+            match piece {
+                Ok(mut piece) => {
+                    let before = moment.saturating_sub(piece.start).min(piece.samples.len() as u64);
+                    piece.samples.drain(..before as usize);
+                    piece.start += before;
+                    (!piece.samples.is_empty()).then_some(Ok(piece))
+                }
+                damaged => Some(damaged),
             }
-            damaged => Some(damaged),
         })
+    }
+
+    /// The last good piece that starts at this moment or before it, or the first one.
+    fn piece_at(&mut self, moment: u64) -> u64 {
+        // It is in front of `end`, and either `found` or behind `start`.
+        let (mut found, mut start, mut end) = (0, 0, self.saved.count);
+        while start < end {
+            let middle = start.midpoint(end);
+            // A damaged piece doesn't say when it starts, so the next good one has to.
+            let good = (middle..end).find_map(|index| Some((index, self.pieces.read(index).ok()?.start)));
+            match good {
+                Some((index, starts_at)) if starts_at <= moment => (found, start) = (index, index + 1),
+                _ => end = middle,
+            }
+        }
+        found
     }
 }
 
