@@ -14,7 +14,9 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - One local Engine serves all three Modes.
 - The build order is Talk, then Call, then Tab. Talk proves the mic, local model, clean-up and text insertion. Call builds on it.
 - Tab replaces StenoTab, the Swift autocomplete app. StenoTab stays as it is until Tab can take over.
+- Steno's settings window and menu bar menu start as copies of StenoTab's, rebuilt in GPUI. Menu items show their current state.
 - macOS on Apple Silicon comes first. Windows and Linux follow, so platform code stays behind a clear boundary.
+- From macOS 27.3 an app can't ask for control of other apps with a pop-up. Steno opens the right settings pane and guides the owner through adding it.
 - The full Mac app is a direct download. The Mac App Store requires Apple's sandbox, which blocks the accessibility access Tab needs.
 - The iPhone app ships in the App Store and shares Steno's Rust core.
 
