@@ -17,7 +17,7 @@ use chacha20poly1305::{
 use zeroize::Zeroizing;
 
 use crate::{
-    Error, KeyStore, Result, Store, connect, folder, id_of,
+    Audio, Error, KeyStore, Result, Store, connect, folder, id_of,
     key::{Key, hex, random},
     recording::{Saved, all_saved},
 };
@@ -29,9 +29,11 @@ const SEALED_KEY: usize = 48;
 
 impl Store {
     /// Writes a copy of everything, as it is at one moment, to one file. Things can be added meanwhile, and whoever deletes
-    /// something waits until this is done. It fails when a recording is missing or damaged. A file that is there already is
-    /// only replaced once the new one is complete.
-    pub fn export(&self, to: &Path, password: &str) -> Result<()> {
+    /// something waits until this is done. A file that is there already is only replaced once the new one is complete.
+    ///
+    /// Gives the recordings that it had to leave out, because they are damaged or missing. In a store that is imported from
+    /// it, [`listen`](Self::listen) gives [`Error::Missing`] for those.
+    pub fn export(&self, to: &Path, password: &str) -> Result<Vec<Audio>> {
         let _lock = folder::lock(&self.folder)?;
         self.finish_removals()?;
         let temporary = folder::temporary(&self.folder)?;
@@ -40,32 +42,54 @@ impl Store {
         // SQLCipher encrypts it with the same key.
         self.db.execute("VACUUM INTO ?1", [name])?;
         let recordings = all_saved(&connect(&copy, &self.key)?)?;
-        self.write_file(to, true, |file| self.write_export(file, &copy, &recordings, password))?;
-        Ok(())
+        let mut left_out = Vec::new();
+        self.write_file(to, true, |file| {
+            left_out = self.write_export(file, &copy, &recordings, password)?;
+            Ok(())
+        })?;
+        Ok(left_out)
     }
 
-    fn write_export(&self, file: &mut File, copy: &Path, recordings: &[Saved], password: &str) -> Result<()> {
+    fn write_export(&self, file: &mut File, copy: &Path, recordings: &[Saved], password: &str) -> Result<Vec<Audio>> {
         let mut file = BufWriter::new(file);
         let (salt, nonce) = (random::<SALT>(), random::<NONCE>());
         let sealed = password_cipher(password, &salt).encrypt(&nonce.into(), Payload { msg: &*self.key.0, aad: MAGIC });
         file.write_all(&[MAGIC.as_slice(), &salt, &nonce, &sealed.expect("a key is short enough")].concat())?;
 
         let mut archive = tar::Builder::new(file);
+        let mut left_out = Vec::new();
         for saved in recordings {
-            let mut file = self.check_recording(saved)?;
+            let mut file = match self.check_recording(saved) {
+                Ok(file) => file,
+                // A disk that is going bad gives errors of its own, and that is when a backup matters most.
+                Err(Error::Damaged | Error::Missing | Error::File(_)) => {
+                    left_out.push(saved);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             file.rewind()?;
             add(&mut archive, file, saved.size(), &format!("{}/{}", folder::RECORDINGS, hex(&saved.id)))?;
+        }
+        if !left_out.is_empty() {
+            let mut db = connect(copy, &self.key)?;
+            let step = db.transaction()?;
+            for saved in &left_out {
+                step.execute("UPDATE recordings SET is_left_out = 1 WHERE id = ?1", [saved.id])?;
+            }
+            step.commit()?;
         }
         // It comes last, so that an export that was cut off has no database and can't pass for a whole one.
         let copy = File::open(copy)?;
         let size = copy.metadata()?.len();
         add(&mut archive, copy, size, folder::DATABASE)?;
-        Ok(archive.into_inner()?.flush()?)
+        archive.into_inner()?.flush()?;
+        Ok(left_out.into_iter().map(|saved| saved.audio).collect())
     }
 
     /// Puts an export in a folder without a store, and saves its key in this key store. It opens the database and hears
-    /// every recording first, so when this works, [`open`](Self::open) finds everything. When it fails, no store is there
-    /// and it can be tried again.
+    /// every recording first, so when this works, [`open`](Self::open) finds everything that the export holds. When it
+    /// fails, no store is there and it can be tried again.
     pub fn import(from: &Path, password: &str, folder: &Path, keys: &dyn KeyStore) -> Result<()> {
         fs::create_dir_all(folder)?;
         let _lock = folder::lock(folder)?;

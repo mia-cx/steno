@@ -150,8 +150,10 @@ fn find_saved(db: &Connection, audio: Audio) -> Result<Option<Saved>> {
     Ok(row.optional()?)
 }
 
+/// All recordings, except those that an export left out before this store was imported from it.
 pub(crate) fn all_saved(db: &Connection) -> Result<Vec<Saved>> {
-    let mut query = db.prepare("SELECT id, pieces, saved_until, dictation, call, source FROM recordings")?;
+    let mut query =
+        db.prepare("SELECT id, pieces, saved_until, dictation, call, source FROM recordings WHERE NOT is_left_out")?;
     let rows = query.query_map([], |row| {
         let audio = match row.get(3)? {
             Some(dictation) => Audio::Dictation(DictationId(dictation)),
@@ -242,7 +244,7 @@ impl Recorder {
     fn save(&mut self, piece: &Piece) -> Result<()> {
         let count = self.saved.count + 1;
         self.pieces.write(self.saved.count, piece)?;
-        let sql = "UPDATE recordings SET pieces = ?2, saved_until = ?3 WHERE id = ?1";
+        let sql = "UPDATE recordings SET pieces = ?2, saved_until = ?3, is_left_out = 0 WHERE id = ?1";
         found(self.db.prepare_cached(sql)?.execute(params![self.saved.id, count, piece.end()])?)?;
         (self.saved.count, self.saved.end) = (count, piece.end());
         Ok(())
