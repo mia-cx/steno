@@ -3,6 +3,7 @@ mod common;
 use std::fs;
 
 use common::{Keys, SECOND, day, recordings, tone};
+use cpu_time::ThreadTime;
 use steno_store::{Audio, Error, Piece, Store};
 
 /// How far a sample may be off: half a step of 16 bits, and a little for rounding.
@@ -131,5 +132,67 @@ fn a_half_written_last_piece_is_dropped_and_the_recording_goes_on() {
         let heard: Vec<f32> =
             store.listen(audio).unwrap().unwrap().pieces_from(0).flat_map(|piece| piece.unwrap().samples).collect();
         assert_close(&heard, sound, step(0.5));
+    }
+}
+
+#[test]
+fn any_moment_of_a_long_recording_is_found_as_fast_as_its_end() {
+    // The release test in size.rs does this with two hours.
+    const SECONDS: usize = 5 * 60;
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap();
+    let audio = Audio::Dictation(store.start_dictation("Mail", day(0)).unwrap());
+    let (mut recorder, second) = (store.record(audio).unwrap(), tone(SECOND, 0.5));
+    for _ in 0..SECONDS {
+        recorder.append(&second).unwrap();
+    }
+    let mut listener = store.listen(audio).unwrap().unwrap();
+    let mut cost = |second: usize| {
+        let start = ThreadTime::now();
+        let piece = listener.pieces_from((second * SECOND) as u64).next().unwrap().unwrap();
+        assert_eq!(piece.start, (second * SECOND) as u64);
+        start.elapsed()
+    };
+    let end = cost(SECONDS - 1);
+    for second in [0, SECONDS / 4, SECONDS / 2] {
+        let there = cost(second);
+        assert!(there < end * 4, "{there:?} at second {second}, and {end:?} at the end");
+    }
+}
+
+#[test]
+fn a_moment_is_found_whichever_pieces_are_damaged() {
+    const PIECES: u32 = 6;
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap();
+    let audio = Audio::Dictation(store.start_dictation("Mail", day(0)).unwrap());
+    // Two whole seconds, half a second, a gap that is a piece of its own, and one and a half after it.
+    let mut recorder = store.record(audio).unwrap();
+    recorder.append(&tone(SECOND * 5 / 2, 0.5)).unwrap();
+    recorder.skip_to(5 * SECOND as u64).unwrap();
+    recorder.append(&tone(SECOND * 3 / 2, 0.5)).unwrap();
+    recorder.finish().unwrap();
+    let sound =
+        [(0, 16_000), (16_000, 32_000), (32_000, 40_000), (80_000, 80_000), (80_000, 96_000), (96_000, 104_000)];
+    let (path, whole) = recordings(folder.path()).pop_first().unwrap();
+    let size = whole.len() / PIECES as usize;
+    for damaged in 0..1_u32 << PIECES {
+        let is_damaged = |piece: usize| damaged >> piece & 1 == 1;
+        let mut content = whole.clone();
+        (0..PIECES as usize).filter(|piece| is_damaged(*piece)).for_each(|piece| content[piece * size + 99] ^= 1);
+        fs::write(&path, content).unwrap();
+        let mut listener = store.listen(audio).unwrap().unwrap();
+        for moment in [0, 15_999, 16_000, 39_999, 40_000, 60_000, 80_000, 95_000, 96_000, 104_000, 200_000] {
+            let good = sound.iter().enumerate().filter(|(piece, (_, end))| !is_damaged(*piece) && *end > moment);
+            let expected: Vec<(u64, u64)> = good.map(|(_, (start, end))| (moment.max(*start), *end)).collect();
+            let heard = listener.pieces_from(moment).filter_map(Result::ok);
+            let heard: Vec<(u64, u64)> =
+                heard.map(|piece| (piece.start, piece.start + piece.samples.len() as u64)).collect();
+            assert_eq!(
+                heard,
+                expected.into_iter().filter(|(start, end)| start < end).collect::<Vec<_>>(),
+                "{damaged:06b} from {moment}"
+            );
+        }
     }
 }

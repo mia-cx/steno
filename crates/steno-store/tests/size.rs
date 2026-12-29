@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use common::{Keys, SECOND, day, files, tone};
 use cpu_time::ThreadTime;
+use steno_core::transcript::SourceId;
 use steno_store::{Audio, Store};
 
 #[test]
@@ -30,6 +31,18 @@ fn two_hours_of_two_sources_stay_small_and_cheap() {
     let each = start.elapsed() / (SECONDS * recorders.len()) as u32;
     let size: usize = files(folder.path()).values().map(Vec::len).sum();
     println!("{each:?} for each second, {size} bytes together");
+    let mut listener = store.listen(Audio::Call(call, SourceId(0))).unwrap().unwrap();
+    let mut jump_to = |second: usize| {
+        const TIMES: u32 = 20;
+        let start = ThreadTime::now();
+        for _ in 0..TIMES {
+            assert!(listener.pieces_from((second * SECOND) as u64).next().unwrap().is_ok());
+        }
+        start.elapsed() / TIMES
+    };
+    let (end, middle) = (jump_to(SECONDS - 1), jump_to(SECONDS / 2));
+    println!("{middle:?} to jump to the middle, {end:?} to jump to the end");
+    assert!(middle < end * 4);
     assert!(each < Duration::from_millis(1));
     assert!(size < 500_000_000);
 }
