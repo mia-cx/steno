@@ -1,5 +1,6 @@
 //! What every part of Steno shares. No I/O, no clock and nothing about one platform, so the iPhone app uses it too.
 
+pub mod call;
 pub mod clean;
 pub mod pause;
 mod sound;
