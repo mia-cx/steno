@@ -1,0 +1,4 @@
+# One version on every machine, so that a check that passes on one also passes on the other.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

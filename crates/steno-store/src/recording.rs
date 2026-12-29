@@ -335,7 +335,7 @@ fn decode(plain: &[u8]) -> Piece {
     let start = u64::from(u32::from_le_bytes(number(0))) | u64::from(u32::from_le_bytes(number(4))) << 32;
     let count = u32::from_le_bytes(number(8)) as usize;
     let factor = f32::from_le_bytes(number(12));
-    let samples = plain[HEAD..].chunks_exact(2).take(count);
-    let samples = samples.map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) * factor).collect();
+    let samples = plain[HEAD..].as_chunks().0.iter().take(count);
+    let samples = samples.map(|pair| f32::from(i16::from_le_bytes(*pair)) * factor).collect();
     Piece { start, samples }
 }
