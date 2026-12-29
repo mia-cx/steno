@@ -1,15 +1,23 @@
 //! Speech models on this machine: live words, who talks when, whole recordings, and getting the model files.
 //!
+//! The app uses a [`Client`], which runs the models in a helper program and survives its crashes. A [`Listener`] does the
+//! same work for one stream inside this process.
+//!
 //! Everything hears mono audio at [`steno_core::SAMPLE_RATE`]. Nothing here logs what was said.
 
+mod client;
 mod download;
+mod helper;
 mod listener;
+pub mod message;
 mod recording;
 mod speakers;
 mod voice;
 mod words;
 
+pub use client::{Client, Event, Helper};
 pub use download::{ModelFile, download};
+pub use helper::serve;
 pub use listener::{Company, Heard, Listener, Settings};
 pub use recording::RecordingModel;
 pub use speakers::LiveSpeakers;
