@@ -1,0 +1,29 @@
+decision a: backup|backups|back-up|back-ups night|nightly|nacht|nachts|elke|daily|dagelijks|every
+decision b: old|oude server|machine|bak uit|uitzetten|shut|turn|switch|off|weg|december
+todo c: amir disk|schijf|schijven|disks
+todo d: tess document|docs|documentatie|documentation|wiki|opschrijven|write
+question e: access|toegang|wachtwoord|password|key|sleutel
+---
+Tess: Did you see the alert from last night? De disk was weer vol.
+Amir: Ja, om drie uur. My phone almost fell off the table.
+Tess: Hoe komt dat eigenlijk? We hadden toch alles opgeruimd?
+Amir: It's the backups. Die draaien elk uur, en ze worden nooit weggegooid.
+Tess: Elk uur is wel overdreven. Once a week is enough, toch?
+Amir: Eén keer per week vind ik eng. If it breaks on Saturday, you lose a whole week.
+Tess [a]: Ja, oké. Dan elke nacht één backup. Every night.
+Amir [a]: Every night, prima. Dat zet ik zo aan. That's a good compromise.
+Tess: En die schijf zelf? Die is al zes jaar oud.
+Amir [c]: I'll order a new disk today. Dan zit hij er volgende week in.
+Tess: Lekker. I still remember when we carried that thing up the stairs.
+Amir: Met die kapotte lift, ja. Mijn rug weet het ook nog.
+Tess: Haha. En de oude server, the one under the desk. Doet die nog iets?
+Amir: Hij maakt vooral lawaai. Volgens mij draait er niks meer op.
+Tess [b]: Then let's switch it off. In december gaat hij uit.
+Amir [b]: Yes. De oude server gaat uit in december. Zal ik een taart meenemen?
+Tess: Altijd. Chocola graag.
+Amir: Noted. Oh, en niemand weet hoe dit allemaal werkt, behalve wij twee.
+Tess [d]: Klopt. I'll write it down in the wiki, voor het einde van de maand.
+Amir: Top. And who should have access, eigenlijk? Alleen wij, of ook het andere team?
+Tess [e]: Weet ik niet. Dat moeten we aan hen vragen, denk ik. It's still open.
+Amir [e]: Ja, dat laten we even liggen.
+Tess: Goed. Koffie?

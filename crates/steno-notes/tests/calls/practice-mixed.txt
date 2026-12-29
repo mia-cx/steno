@@ -1,0 +1,22 @@
+decision a: release tuesday|dinsdag
+todo b: finn changelog
+todo c: noor test|tests
+question d: log|loggen|logs|logging
+---
+Noor: Oké, zullen we even kijken waar we staan met de release?
+Finn: Ja. Ik heb gisteren de laatste pull request gemerged, dus the main branch is green.
+Noor: Nice. Dan kunnen we maandag releasen, toch?
+Finn: Hm, maandag is lastig. The certificate gets renewed on Monday, en dan wil ik er eigenlijk niks doorheen hebben lopen.
+Noor [a]: Oh ja, goed punt. Dan doen we de release op dinsdag.
+Finn [a]: Yes, Tuesday is better. Afgesproken.
+Noor: Heb jij de changelog al geschreven?
+Finn [b]: Nee, nog niet. I'll write the changelog this afternoon.
+Noor [c]: Super. Dan draai ik vanavond de tests nog een keer op de oude telefoon.
+Finn: Die telefoon doet het nog? I thought that thing was dead.
+Noor: Nou, hij wordt heel warm, maar hij doet het nog.
+Finn: Haha, okay. Oh, something else. Moeten we eigenlijk loggen wie er inlogt?
+Noor [d]: Goeie vraag. Ik weet niet of dat mag. Dat moeten we uitzoeken.
+Finn [d]: Yeah, no idea either. Leave it open for now.
+Noor: Prima. Ik ga even lunch halen.
+Finn: Enjoy! Neem je voor mij een broodje mee?
+Noor: Doe ik.

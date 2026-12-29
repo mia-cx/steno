@@ -1,0 +1,38 @@
+decision a: church|corner
+decision b: price|prices|jar|jars|honey|cost|costs|euro|euros six|6
+todo c: nils label|labels
+todo d: vera van|car|transport
+question e: card|cards|terminal|pay|payment|payments
+maybe: vera market|form|register|registration
+maybe: candle|candles
+---
+Vera: So, the Christmas market. I filled in the form last night, so we're in.
+Nils: Oh, brilliant. How many stalls are there this year?
+Vera: Forty, I think. We could stand by the fountain again, like last time.
+Nils: Last time my feet were wet for six hours.
+Vera: Ha, true. My socks froze to the boots.
+Nils: Shall we ask for the corner next to the church? That one is out of the wind.
+Vera [a]: Yes. The corner next to the church, let's take that one.
+Nils [a]: Good, the church it is.
+Vera: My aunt used to sell candles there. She once set fire to her own sign.
+Nils: No! Was she okay?
+Vera: She was fine. She sold more candles than ever that day.
+Nils: Marketing. Okay, the honey. What do we ask for a jar? Five euros?
+Vera: Five is fine, I'd say.
+Nils: Although the jars got more expensive. We'd earn almost nothing.
+Vera: Hm. What did the others ask last year?
+Nils: Seven, but theirs had a little ribbon.
+Vera [b]: Then let's say six euros. Without a ribbon.
+Nils [b]: Six euros a jar. Deal.
+Vera: I ate a whole jar last week, by the way. With a spoon.
+Nils: That explains the numbers in my notebook.
+Vera: Sorry! It was a long evening.
+Nils [c]: I'll print the new labels before the weekend. The old ones still have the wrong year on them.
+Vera [d]: And I'll borrow my brother's van for the tables.
+Nils: Does it still smell of fish?
+Vera: A bit. You get used to it.
+Nils: And can people pay by card? Nobody carries cash any more.
+Vera [e]: I really don't know how that works. We'd need one of those little machines.
+Nils [e]: Let's find out what that costs first, and then decide.
+Vera: Okay. Oh, it's snowing, look!
+Nils: Wow. The first snow this year.

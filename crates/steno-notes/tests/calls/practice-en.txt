@@ -1,0 +1,24 @@
+decision a: friday walk|tour|visit|trip
+todo b: ivy call|phone|ring|contact caretaker|janitor
+todo c: omar poster
+question d: rain|weather|umbrella|tent
+maybe: museum|gate
+---
+Ivy: Okay, so the school trip. Last week we said Thursday for the city walk, right?
+Omar: Yeah, Thursday. That was the idea.
+Ivy: Hm. The thing is, I just heard the gym is closed on Thursday, so we can't start there.
+Omar: Oh. Then what about Friday? Same time, same route.
+Ivy [a]: Friday works for me. Let's do the walk on Friday then.
+Omar [a]: Friday it is.
+Ivy: Did you see the match yesterday, by the way? Unbelievable, that last goal.
+Omar: I know! My neighbour was shouting so loud I heard it before I saw it.
+Ivy: Ha, same here. Anyway. Somebody has to tell the caretaker that we start on Friday now.
+Omar: You know him better than I do.
+Ivy [b]: True. I'll call the caretaker tomorrow morning.
+Omar [c]: And I'll make the poster for the hallway. I can have it done by Wednesday.
+Ivy: Lovely. Oh, and what do we do if it rains?
+Omar [d]: Good question. I have no idea, honestly. We can't fit everybody in the hall.
+Ivy [d]: Let's think about that one. We don't have an answer now.
+Omar: No. Maybe the museum lets us in, but I really don't know.
+Ivy: Alright. That's it from me, I think.
+Omar: Same. See you tomorrow!

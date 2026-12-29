@@ -1,0 +1,31 @@
+decision a: 14|14e|veertien|veertiende
+decision b: bus|busje|bestelbus
+todo c: daan bus|busje|bestelbus|verhuur
+todo d: esra dozen
+question e: piano
+maybe: verhuisbedrijf|verhuizer
+maybe: sleutel
+---
+Esra: We moeten het nog hebben over de verhuizing. Zaterdag de zevende, dat was het plan toch?
+Daan: Ja, de zevende. Alleen, ik kreeg gisteren een mailtje van de makelaar.
+Esra: O jee. Wat nu weer?
+Daan: We krijgen de sleutel pas op de tiende.
+Esra: Nou ja zeg. Dan kan de zevende dus niet.
+Daan [a]: Nee. Dan wordt het zaterdag de veertiende, ik zie geen andere optie.
+Esra [a]: Oké, de veertiende. Dan verhuizen we de veertiende.
+Daan: Weet je nog, de vorige keer? Dat het zo regende en dat de matras in de tuin lag?
+Esra: Hou op. Ik heb drie weken op een luchtbed geslapen.
+Daan: En ik had de sleutels in de oven gelegd, geen idee waarom.
+Esra: Haha, dat was echt het toppunt. Maar goed, nemen we een verhuisbedrijf?
+Daan: Ik heb gebeld, ze vragen negenhonderd euro. Dat vind ik echt te veel.
+Esra: Poe, ja. Dan liever zelf.
+Daan [b]: Dan huren we gewoon een busje, en vragen we wat vrienden.
+Esra [b]: Ja, doen we. Een busje is prima.
+Daan [c]: Ik reserveer dat busje morgen wel even.
+Esra [d]: Dan regel ik de verhuisdozen. Mijn werk heeft er nog een hele stapel.
+Daan: Top, dat scheelt weer geld.
+Esra: En de piano, wat doen we daarmee? Die krijgen we nooit de trap op.
+Daan [e]: Geen idee. Verkopen misschien, of toch met een lift. Ik weet het echt niet.
+Esra [e]: Laten we daar nog even over nadenken dan.
+Daan: Ja. Hé, is er nog soep?
+Esra: In de koelkast, tweede plank.
