@@ -11,7 +11,10 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 ### App
 
 - Steno is one Rust app with a GPUI interface, built on GPUI Kit. It is not a web view.
-- One local Engine serves all three Modes.
+- One local Engine serves all three Modes. It is part of the app, so there is one app and one permission. Closing the windows leaves Steno in the menu bar.
+- Models run in a helper that Steno starts, so a crashing model doesn't stop a recording.
+- Each Mode can be turned off by itself, which frees its memory and its shortcut. One menu bar icon covers everything, and each Mode can get its own.
+- Other programs can't use Steno's models. Sharing works the other way: Steno uses a model server that already runs.
 - The build order is Talk, then Call, then Tab. Talk proves the mic, local model, clean-up and text insertion. Call builds on it.
 - Tab replaces StenoTab, the Swift autocomplete app. StenoTab stays as it is until Tab can take over.
 - Steno's settings window and menu bar menu start as copies of StenoTab's, rebuilt in GPUI. Menu items show their current state.
@@ -34,6 +37,9 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 ### Models
 
 - Everything is local unless the owner picks a cloud model.
+- The default models fit an 8 GB MacBook Air. The candidates are in the [small-model research](https://github.com/mia-cx/steno/blob/research/small-models/docs/research/small-models/small-models.md).
+- For text models, Steno uses a llama server that already runs on this Mac and starts its own when there is none. It checks that the port really answers as llama. A shared llama service gets asked to load Steno's model. A plain server without that model is left alone, and Steno starts its own beside it. Settings can force either choice or name an OpenAI-compatible server elsewhere.
+- Speech models always run inside Steno.
 - Every Stage has its own setting, such as local transcription with cloud Artifacts.
 - Local speech and text models run from GGUF files, with many models to choose from. Apple Silicon is supported from the start.
 - Cloud models are reached with the owner's API key, or through a Harness such as Claude Code, Codex or T3 Code.
@@ -41,12 +47,22 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - T3 Code is a full Harness. Steno starts a thread in the picked project, or a scratch thread without one, and picks its model and permission mode. The owner approves Steno once inside T3 Code.
 - Dutch and English come first, including both in one conversation. German, French, Mandarin and Japanese get tested later.
 
+### Learning
+
+- Tab learns the owner's style by training a small Adapter on the same Mac. Its model has to be small enough to do that on 8 GB.
+- Training runs only when the Mac is plugged in and idle, between 01:00 and 05:00 unless the owner changes the schedule. Tab pauses meanwhile and returns when the owner starts typing. Settings show the last training and have a "Train now" button.
+- The owner can let Steno wake the Mac for training and put it back to sleep, with clear steps for the permission. Steno never replaces the Mac's own repeating wake and sleep schedule, because macOS keeps only one.
+- A server on another machine works without the Adapter at first, and settings say that text goes there.
+
 ### Call
 
 - A Call records the mic and one chosen app, such as MiCollab, Teams or Discord. A mic-only Call covers in-person conversations.
 - Speakers come from separate audio streams where the app offers them, and from voice separation elsewhere.
 - Discord servers use a bot hosted on Textile, which already sends each Speaker's audio separately. Discord audio passes through Textile and is not stored there.
 - Steno tells the people in a Discord channel, in its own words, that it records and how long it keeps things. That message replaces Textile's default notice, and Textile's terms will require it to be truthful and verifiable ([Textile issue 249](https://github.com/mia-cx/textile/issues/249)).
+- Steno follows the call app's own mute. Muted speech stays out of the Call, so the owner can mute and dictate elsewhere. Unmuted speech goes in, also while dictating.
+- When Steno can't read the mute, it keeps recording, says so, and offers its own mute for that Call.
+- After a crash, Steno reopens by itself, continues the same Call and marks the gap. It asks before quitting during a Call.
 - The Call window is made of panes that dock, split and stack as tabs, like Ditherette's.
 - It shows the transcript with a switch between raw and cleaned, live Notes, and Artifacts.
 - The Raw Transcript never changes. The Cleaned Transcript keeps every turn. Notes and Artifacts settle contradictions.
@@ -57,6 +73,12 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 ### Talk
 
 - One person speaks, and Steno inserts cleaned text in whichever app has the cursor.
+
+## Later, not decided
+
+- Paid cloud extras, perhaps pay as you go: syncing the Adapter between devices, hosted models that use it, and training in the cloud.
+- Steno on one device, local and without sync, stays free. That is the current leaning.
+- Hosted models and cloud training would read the owner's text, so end-to-end encryption can cover the sync but not those two.
 
 ## Prior art to borrow from
 

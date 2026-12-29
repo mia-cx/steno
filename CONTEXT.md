@@ -25,8 +25,12 @@ _Avoid_: StenoTalk, voice typing
 ### Models
 
 **Provider**:
-Something that answers model requests: a local model, or a cloud API reached with the owner's key.
+Something that answers model requests: a local model, a model server the owner runs, or a cloud API reached with the owner's key.
 _Avoid_: Backend, vendor
+
+**Adapter**:
+The small file that holds what Tab learned from the owner's writing. It loads beside an unchanged model.
+_Avoid_: Fine-tune, LoRA, personal model
 
 **Harness**:
 A coding agent the owner already has installed and signed in to, such as Claude Code, Codex or T3 Code. Steno sends it context and prompts, and never handles its login.
