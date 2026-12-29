@@ -55,6 +55,54 @@ fn the_guard_keeps_small_fixes_and_undoes_the_rest() {
 }
 
 #[test]
+fn the_guard_undoes_changes_that_turn_the_meaning_around() {
+    // Every answer also has an innocent change, "blue" to "Blue", so that a case can't pass by keeping everything.
+    let cases = [
+        ("version 4.5", "version 45"),
+        ("version 45", "version 4.5"),
+        ("about 4,5", "about 4.5"),
+        ("minus -5", "minus 5"),
+        ("minus -5", "minus 5."),
+        ("between 3-5", "between 35"),
+        ("about 5%", "about 5"),
+        ("code 5 5 2", "code 5 2"),
+        ("we can", "we can't"),
+        ("we can’t", "we can"),
+        ("it is", "it isn't"),
+        ("we never", "we ever"),
+        ("dat is wel", "dat is niet"),
+        ("dat is niet", "dat is wel"),
+        ("het is geen", "het is een"),
+        ("het is een", "het is geen"),
+        ("i like it", "i it"),
+        ("looks like, well", "looks well"),
+    ];
+    for (heard, changed) in cases {
+        let around =
+            |part: &str, blue: &str| format!("the wall over there is {blue} now {part} so we paint the door too");
+        let checked = check(&lists(), &around(heard, "blue"), &around(changed, "Blue"));
+        assert_eq!(checked.text, around(heard, "Blue"), "{heard} -> {changed}");
+    }
+}
+
+#[test]
+fn the_guard_keeps_what_only_looks_like_another_meaning() {
+    let cases = [
+        // A lost apostrophe, and punctuation around a number.
+        ("we cant paint the 4.5 metres (today)", "We can't paint the 4.5 metres, today."),
+        ("it takes 5 days, don’t worry", "It takes 5 days. Don't worry!"),
+        ("we use gpt-4 for that", "We use GPT 4 for that."),
+        // "Like" that is only a hesitation, and a stutter.
+        ("it was, like, really big and i i like it", "It was really big and I like it."),
+        ("i like like the blue one", "I like the blue one."),
+        ("we do not not paint it", "We do not paint it."),
+    ];
+    for (original, answer) in cases {
+        assert_eq!(check(&lists(), original, answer).text, answer);
+    }
+}
+
+#[test]
 fn a_translated_or_rewritten_piece_stays_as_it_was() {
     let original = "we hebben de muur blauw geverfd, en morgen doen we de deur";
     for answer in ["We painted the wall blue, and tomorrow we do the door.", "Muur blauw, deur morgen.", ""] {

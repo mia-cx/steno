@@ -13,7 +13,16 @@ You correct a live transcript made by speech recognition. You get a dictionary, 
 - When you aren't sure, leave it as it is.
 Return only the corrected piece.";
 
-const HESITATIONS: [&str; 11] = ["uh", "uhm", "um", "uhh", "eh", "ehm", "euh", "euhm", "hm", "hmm", "like"];
+const HESITATIONS: [&str; 10] = ["uh", "uhm", "um", "uhh", "eh", "ehm", "euh", "euhm", "hm", "hmm"];
+/// Words that turn a sentence around, in English and Dutch, without apostrophes. They often sound like their opposite:
+/// "can" and "can't", or "een" and "geen".
+#[rustfmt::skip]
+const NEGATIONS: [&str; 40] = [
+    "no", "not", "never", "none", "nothing", "nobody", "nowhere", "neither", "nor", "without", "cannot",
+    "aint", "arent", "cant", "couldnt", "didnt", "doesnt", "dont", "hadnt", "hasnt", "havent", "isnt", "mustnt", "neednt",
+    "shouldnt", "wasnt", "werent", "wont", "wouldnt",
+    "nee", "niet", "niets", "niks", "geen", "nooit", "niemand", "nergens", "noch", "zonder", "nimmer",
+];
 /// How alike two words have to be, from 0 to 1, to be the same word misheard.
 const ALIKE: f64 = 0.7;
 /// The part of the words that the model may want to change wrongly before the whole piece stays as it was. It then
@@ -69,7 +78,8 @@ pub fn prompt(lists: &WordLists, context: &str, piece: &str, language: Option<&s
 pub fn check(lists: &WordLists, original: &str, answer: &str) -> Checked {
     let old: Vec<&str> = original.split_whitespace().collect();
     let new: Vec<&str> = answer.split_whitespace().collect();
-    let mut stays = matches(&keys(&old), &keys(&new));
+    let compared = |words: &[&str]| words.iter().map(|word| (sound::key(word), exact(word))).collect::<Vec<_>>();
+    let mut stays = matches(&compared(&old), &compared(&new));
     stays.push((old.len(), new.len()));
 
     let (mut result, mut changes) = (Vec::<&str>::new(), Vec::new());
@@ -77,7 +87,7 @@ pub fn check(lists: &WordLists, original: &str, answer: &str) -> Checked {
     for (next_old, next_new) in stays {
         let (from, to) = (&old[i..next_old], &new[j..next_new]);
         let is_changed = !from.is_empty() || !to.is_empty();
-        let is_kept = !is_changed || allows(lists, from, to, result.last().copied());
+        let is_kept = !is_changed || allows(lists, &old[..i], from, to);
         if is_changed {
             changes.push(Change { from: from.join(" "), to: to.join(" "), is_kept });
         }
@@ -106,24 +116,36 @@ fn keys(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| sound::key(word)).collect()
 }
 
-/// Whether the model may write `to` for `from`, after the word `before`.
-fn allows(lists: &WordLists, from: &[&str], to: &[&str], before: Option<&str>) -> bool {
+/// The part of a word that has to stay exactly as it was, because another one means something else: a number or a negation.
+fn exact(word: &str) -> Option<String> {
+    sound::number(word).or_else(|| Some(sound::key(word)).filter(|key| NEGATIONS.contains(&key.as_str())))
+}
+
+/// Whether the last of these words is only a hesitation. "Like" is one between commas: "it was, like, big".
+fn is_hesitation(words: &[&str]) -> bool {
+    let Some((word, before)) = words.split_last() else { return false };
+    let key = sound::key(word);
+    let is_between_commas = || word.ends_with(',') && before.last().is_some_and(|word| word.ends_with(','));
+    HESITATIONS.contains(&key.as_str()) || (key == "like" && is_between_commas())
+}
+
+/// Whether the model may write `to` for `from`, which came after the words `before`.
+fn allows(lists: &WordLists, before: &[&str], from: &[&str], to: &[&str]) -> bool {
+    let so_far = [before, from].concat();
+    let is_hesitation = |i: usize| is_hesitation(&so_far[..=before.len() + i]);
     let (old, new) = (keys(from), keys(to));
-    let is_hesitation = |key: &String| HESITATIONS.contains(&key.as_str());
     if to.is_empty() {
-        let before = before.map(sound::key);
-        return old.iter().all(|key| is_hesitation(key) || Some(key) == before.as_ref());
+        // Digits aren't a stutter: "5 5" can be a code.
+        let last = before.last().map(|word| sound::key(word)).filter(|key| !key.contains(char::is_numeric));
+        return (0..old.len()).all(|i| is_hesitation(i) || Some(&old[i]) == last.as_ref());
     }
-    if from.is_empty() {
+    if from.is_empty() || !from.iter().filter_map(|word| exact(word)).eq(to.iter().filter_map(|word| exact(word))) {
         return false;
     }
-    let old: String = old.into_iter().filter(|key| !is_hesitation(key)).collect();
+    let old: String = (0..old.len()).filter(|i| !is_hesitation(*i)).map(|i| old[i].as_str()).collect();
     let joined = new.concat();
     if old == joined {
         return true;
-    }
-    if !sound::same_digits(&old, &joined) {
-        return false;
     }
     // A term from the dictionary may sound a bit less like what was heard.
     let is_term = || {
@@ -136,7 +158,7 @@ fn allows(lists: &WordLists, from: &[&str], to: &[&str], before: Option<&str>) -
 }
 
 /// The words that stay, as pairs of positions, so that as many as possible do.
-fn matches(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
+fn matches<T: PartialEq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
     // How many words can stay from each pair of positions on.
     let mut best = vec![vec![0; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {

@@ -41,33 +41,56 @@ impl WordLists {
     /// Writes a term of several words as in the dictionary when one of them was heard right and the others sound like it:
     /// "Sonic 4.5" for "Sonnet 4.5". A term of one word has nothing to compare with, so that's up to the model.
     fn spell_terms(&self, text: &str) -> String {
-        let mut words: Vec<String> = text.split(' ').filter(|word| !word.is_empty()).map(String::from).collect();
-        for term in self.terms() {
-            let parts: Vec<&str> = term.split_whitespace().collect();
-            if parts.len() < 2 {
+        let mut terms: Vec<Vec<&str>> = self.terms().map(|term| term.split_whitespace().collect()).collect();
+        terms.retain(|term| term.len() > 1);
+        let words: Vec<&str> = text.split(' ').filter(|word| !word.is_empty()).collect();
+        let mut result: Vec<String> = Vec::with_capacity(words.len());
+        let mut rest = words.as_slice();
+        while let Some(word) = rest.first() {
+            // The longest term wins, then what was heard right, and then the first. `max_by_key` takes the last of equals.
+            let found = terms
+                .iter()
+                .rev()
+                .filter_map(|term| Some((term, fit(rest.get(..term.len())?, term)?)))
+                .max_by_key(|(term, fit)| (term.len(), *fit == Fit::Same));
+            let Some((term, _)) = found else {
+                result.push(word.to_string());
+                rest = &rest[1..];
                 continue;
-            }
-            let keys: Vec<String> = parts.iter().map(|part| sound::key(part)).collect();
-            for start in 0..(words.len() + 1).saturating_sub(parts.len()) {
-                let found = &mut words[start..start + parts.len()];
-                let heard: Vec<String> = found.iter().map(|word| sound::key(word)).collect();
-                let pairs = || heard.iter().zip(&keys);
-                if pairs().any(|(a, b)| a == b) && pairs().all(|(a, b)| a == b || sound::is_alike(a, b)) {
-                    let (before, after) = (opening(&found[0]).to_owned(), closing(&found[parts.len() - 1]).to_owned());
-                    for (word, part) in found.iter_mut().zip(&parts) {
-                        *word = part.to_string();
-                    }
-                    if !parts[0].starts_with(&before) {
-                        found[0].insert_str(0, &before);
-                    }
-                    if !parts[parts.len() - 1].ends_with(&after) {
-                        found[parts.len() - 1] += &after;
-                    }
-                }
-            }
+            };
+            let (last, term_last) = (rest[term.len() - 1], term[term.len() - 1]);
+            // Punctuation that is part of the term itself, as in "C++", doesn't come twice.
+            let (before, after) = (opening(word), closing(last));
+            let before = before.strip_suffix(opening(term[0])).unwrap_or(before);
+            let after = after.strip_prefix(closing(term_last)).unwrap_or(after);
+            result.push(format!("{before}{}{after}", term.join(" ")));
+            rest = &rest[term.len()..];
         }
-        words.join(" ")
+        result.join(" ")
     }
+}
+
+#[derive(PartialEq)]
+enum Fit {
+    Same,
+    Alike,
+}
+
+/// Whether these words are the term, or can be the term misheard.
+fn fit(words: &[&str], term: &[&str]) -> Option<Fit> {
+    let is_same = |(word, part): (&&str, &&str)| sound::key(word) == sound::key(part);
+    let pairs = || words.iter().zip(term);
+    // Punctuation between the words, as in "I called John. Smith called back", means that they don't belong together.
+    let is_joined = pairs().skip(1).all(|(word, part)| [opening(part), ""].contains(&opening(word)))
+        && pairs().take(term.len() - 1).all(|(word, part)| [closing(part), ""].contains(&closing(word)));
+    if !is_joined || pairs().any(|(word, part)| sound::number(word) != sound::number(part)) {
+        return None;
+    }
+    if pairs().all(is_same) {
+        return Some(Fit::Same);
+    }
+    let is_alike = |pair: (&&str, &&str)| is_same(pair) || sound::is_alike(&sound::key(pair.0), &sound::key(pair.1));
+    (pairs().any(is_same) && pairs().all(is_alike)).then_some(Fit::Alike)
 }
 
 /// The punctuation before a word.

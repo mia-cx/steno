@@ -10,15 +10,28 @@ pub fn key(word: &str) -> String {
     word.nfc().flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric()).collect()
 }
 
-/// Whether two keys have the same digits. "4.5" is never "4.6" misheard.
-pub fn same_digits(a: &str, b: &str) -> bool {
-    let digits = |key: &str| key.chars().filter(|c| c.is_numeric()).collect::<String>();
-    digits(a) == digits(b)
+/// The number in a word, with the signs that belong to it: "-4.5" and "45" have the same key, but aren't the same number.
+pub fn number(word: &str) -> Option<String> {
+    if !word.contains(char::is_numeric) {
+        return None;
+    }
+    let letters: Vec<char> = word.chars().collect();
+    let number = letters.iter().enumerate().filter_map(|(i, letter)| {
+        let (before, after) = (i.checked_sub(1).map(|i| letters[i]), letters.get(i + 1));
+        match letter {
+            // The hyphen in "GPT-4" and "4-door" is no minus sign.
+            '-' | '−' | '–' => (!before.is_some_and(char::is_alphabetic) && !after?.is_alphabetic()).then_some('-'),
+            '.' | ',' | ':' | '/' | '+' => after?.is_numeric().then_some(*letter),
+            '%' | '€' | '$' | '£' => Some(*letter),
+            _ => letter.is_numeric().then_some(*letter),
+        }
+    });
+    Some(number.collect())
 }
 
-/// Whether two keys can be the same word.
+/// Whether two keys can be the same word. Compare their numbers first, because those don't sound alike.
 pub fn is_alike(a: &str, b: &str) -> bool {
-    same_digits(a, b) && likeness(&consonants(a), &consonants(b)) >= ENOUGH
+    likeness(&consonants(a), &consonants(b)) >= ENOUGH
 }
 
 /// 1 for the same letters, and less for every letter that has to change.
