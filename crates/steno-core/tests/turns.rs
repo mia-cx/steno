@@ -60,22 +60,33 @@ fn the_turns_are_the_same_in_pieces_of_any_size() {
         token("▁Fine", 5.0, 5.3),
         token("▁by", 6.2, 6.4),
         token("▁me", 6.4, 6.6),
-        // Long after its word.
+        // Later than its word, which ended the same.
+        token(".", 7.4, 7.5),
+        // Nobody near at all: whoever spoke last. This word is stretched over the silence after it.
+        token("▁So", 10.0, 12.1),
+        // Exactly 1.5 seconds of silence, and then a little less.
+        token("▁that", 12.1, 12.3),
+        token("▁is", 13.7, 13.9),
+        // Too late for the turn that it belongs to.
         token(".", 16.0, 16.1),
-        // Nobody near at all: whoever spoke last.
-        token("▁Good.", 18.5, 18.8),
+        // No space, but too late to belong to the word before.
+        token("Good.", 18.5, 18.8),
     ];
     let talking = [voice(0, 0.5, 2.0), voice(1, 2.0, 3.5), voice(2, 6.0, 7.0)];
     let expected = Transcript {
         turns: vec![
             turn(0, 0, 0.6, 2.2, "Shall we paint it?"),
             turn(1, 1, 2.3, 3.05, "Blue, please."),
-            turn(2, 2, 5.0, 18.8, "Fine by me. Good."),
+            turn(2, 2, 5.0, 6.6, "Fine by me."),
+            turn(3, 2, 10.0, 10.6, "So"),
+            turn(4, 2, 12.1, 13.9, "that is"),
+            turn(5, 2, 18.5, 18.8, "Good."),
         ],
         ..Transcript::default()
     };
 
-    // In hundredths of a second: how much each model hears at once, and how late the words come.
+    // In hundredths of a second: how much each model hears at once, and how far the words model is
+    // behind with working through it.
     for words_every in [1, 10, 128, 700, 2000] {
         for voices_every in [1, 16, 250, 1000, 2000] {
             for (delay, has_scores) in [(0, true), (0, false), (100, false), (400, true), (400, false)] {
@@ -84,8 +95,9 @@ fn the_turns_are_the_same_in_pieces_of_any_size() {
                 for now in 1..=SECONDS * 100 {
                     let moment = at(now as f64 / 100.0);
                     if now % words_every == 0 {
-                        let ready = tokens.iter().filter(|t| t.start + delay * 160 <= moment).count();
-                        transcript.apply(turns.hear_words(&tokens[given..ready], moment));
+                        let until = moment.saturating_sub(delay * 160);
+                        let ready = tokens.iter().filter(|t| t.start < until).count();
+                        transcript.apply(turns.hear_words(&tokens[given..ready], until));
                         given = ready;
                     }
                     if now % voices_every == 0 {
@@ -113,15 +125,18 @@ fn an_update_holds_only_what_is_new() {
     let update = |changes: &[TurnChange], pending: &str| Update { changes: changes.to_vec(), pending: pending.into() };
 
     let heard = [token("▁Good", 0.2, 0.5), token("▁mor", 0.5, 0.8)];
-    assert_eq!(turns.hear_words(&heard, at(1.0)), update(&[], "Good mor"));
+    assert_eq!(turns.hear_words(&heard, at(0.8)), update(&[], "Good mor"));
     let started = TurnChange::Started(turn(0, 0, 0.2, 0.5, "Good"));
     assert_eq!(turns.hear_voices(&[voice(1, 0.0, 1.0), voice(0, 1.0, 2.0)], at(2.0)), update(&[started], "mor"));
     let grew = TurnChange::Grew { id: id(0), end: at(1.0), text: " morning.".into() };
     let heard = [token("ning.", 0.8, 1.0), token("▁Hi", 1.3, 1.5)];
     assert_eq!(turns.hear_words(&heard, at(2.0)), update(&[grew], "Hi"));
+    assert_eq!(turns.hear_words(&[], at(2.9)), update(&[], "Hi"));
+    // The silence ends the turn, before anybody says anything else.
     let next =
         [TurnChange::Finished(id(0)), TurnChange::Started(turn(1, 1, 1.3, 1.5, "Hi")), TurnChange::Finished(id(1))];
-    assert_eq!(turns.finish(), update(&next, ""));
+    assert_eq!(turns.hear_words(&[], at(3.0)), update(&next, ""));
+    assert_eq!(turns.finish(), update(&[], ""));
 }
 
 #[test]
@@ -137,11 +152,11 @@ fn a_word_waits_for_a_voice_that_can_still_come() {
 #[test]
 fn after_a_restart_the_words_model_begins_a_new_word() {
     let (mut turns, mut transcript) = (Turns::one_person(MIC), Transcript::default());
-    transcript.apply(turns.hear_words(&[token("▁My", 0.25, 0.5), token("▁name", 0.5, 1.0)], at(2.0)));
+    transcript.apply(turns.hear_words(&[token("▁My", 0.25, 0.5), token("▁name", 0.5, 1.0)], at(1.5)));
     transcript.apply(turns.restart_words());
-    transcript.apply(turns.hear_words(&[token("Wij", 2.5, 3.0), token("▁hebben", 3.0, 3.5)], at(4.0)));
+    transcript.apply(turns.hear_words(&[token("Wij", 2.0, 2.5), token("▁hebben", 2.5, 3.0)], at(4.0)));
     transcript.apply(turns.finish());
-    assert_eq!(transcript.turns, [turn(0, 0, 0.25, 3.5, "My name Wij hebben")]);
+    assert_eq!(transcript.turns, [turn(0, 0, 0.25, 3.0, "My name Wij hebben")]);
 }
 
 #[test]
@@ -204,6 +219,34 @@ fn after_a_restart_the_voices_model_finds_the_same_speakers() {
             }
         }
     }
+}
+
+#[test]
+fn a_stored_call_goes_on_with_its_own_turns_and_speakers() {
+    // Speaker 9 comes from a Call with many people. Turn 41 is stored first, as after sorting.
+    let stored = [turn(41, 0, 20.0, 28.0, "Ann"), turn(39, 9, 5.0, 9.0, "Bob"), turn(40, 9, 12.0, 19.0, "Bob")];
+    let after =
+        [voice(1, 4.8, 9.1), voice(1, 11.8, 18.7), voice(0, 19.9, 27.7), voice(1, 31.0, 33.0), voice(2, 34.0, 36.0)];
+    let tokens = [token("▁Bob", 32.0, 32.4), token("▁Cas", 35.0, 35.4), token("▁Nobody", 45.0, 45.4)];
+
+    // Where the voices model gets the audio from, and who it then finds.
+    for (replayed_from, bob, cas) in [(Some(0.0), 9, 10), (Some(15.0), 9, 10), (None, 10, 11)] {
+        let mut turns = Turns::new(MIC).resume(&stored, at(30.0));
+        if let Some(from) = replayed_from {
+            turns.restart_voices(at(from));
+        }
+        let mut transcript = Transcript::default();
+        transcript.apply(turns.hear_voices(&after, at(50.0)));
+        transcript.apply(turns.hear_words(&tokens, at(50.0)));
+        let expected =
+            [turn(42, bob, 32.0, 32.4, "Bob"), turn(43, cas, 35.0, 35.4, "Cas"), turn(44, cas, 45.0, 45.4, "Nobody")];
+        assert_eq!(transcript.turns, expected, "{replayed_from:?}");
+    }
+
+    let mut one_person = Turns::one_person(MIC).resume(&[turn(6, 0, 1.0, 2.0, "Hello")], at(3.0));
+    let update = one_person.hear_words(&[token("▁again", 3.1, 3.5)], at(5.0));
+    let next = turn(7, 0, 3.1, 3.5, "again");
+    assert_eq!(update.changes, [TurnChange::Started(next.clone()), TurnChange::Finished(next.id)]);
 }
 
 #[test]

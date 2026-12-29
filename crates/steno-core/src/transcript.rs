@@ -45,7 +45,7 @@ pub struct TurnId {
     pub number: u32,
 }
 
-/// What one Speaker said until somebody else in the same Source spoke.
+/// What one Speaker said until somebody else in the same Source spoke, or until a silence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Turn {
     pub id: TurnId,
@@ -82,7 +82,7 @@ pub struct Update {
 pub struct Transcript {
     /// The finished turns.
     pub turns: Vec<Turn>,
-    /// The last turn, while its Speaker can still go on.
+    /// The last turn, while it can still grow.
     pub growing: Option<Turn>,
     /// Words that are heard but can still change, or whose Speaker isn't known yet. Shown in grey.
     pub pending: String,

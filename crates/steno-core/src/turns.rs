@@ -17,8 +17,8 @@ const SEARCH: u64 = SECOND * 3 / 2;
 const SEARCH_STEP: usize = SAMPLE_RATE as usize / 4;
 /// Time between saying a word and the moment that the words model gives for it.
 const LATENESS: u64 = SECOND * 15 / 100;
-/// The words model gives a word at most this long after it heard it. Older voices can be forgotten.
-const LONGEST_DELAY: u64 = SECOND * 5;
+/// A silence this long ends a turn.
+const SILENCE: u64 = SECOND * 3 / 2;
 
 /// Makes the Raw Transcript of one Source while it goes on. Both models hear the same audio, each at its own pace. A word
 /// waits until the voices around it are known, so the pieces in which everything arrives don't change the turns.
@@ -32,13 +32,15 @@ pub struct Turns {
     waiting: VecDeque<Word>,
     /// Whether the last waiting word can still get more tokens.
     is_open: bool,
-    /// Until when the words model has heard the recording.
+    /// The moment before which no more words come.
     words_heard: u64,
     voices: Voices,
     /// Everybody who said something. Their place in this list is their Speaker number.
     speakers: Vec<Person>,
-    /// The turn that can still grow, and whose it is.
-    turn: Option<(TurnId, Person)>,
+    /// Whoever said the last word.
+    last_person: Person,
+    /// The turn that can still grow, and when its last word ended.
+    turn: Option<(TurnId, u64)>,
     turn_count: u32,
 }
 
@@ -46,9 +48,8 @@ pub struct Turns {
 struct Word {
     text: String,
     start: u64,
+    /// At most [`LONGEST_WORD`] after its last token began.
     end: u64,
-    /// Known early for the last word before a long silence, so that the voices during the silence can be forgotten.
-    person: Option<Person>,
 }
 
 impl Turns {
@@ -62,6 +63,7 @@ impl Turns {
             words_heard: 0,
             voices: Voices::default(),
             speakers: Vec::new(),
+            last_person: 0,
             turn: None,
             turn_count: 0,
         }
@@ -72,30 +74,52 @@ impl Turns {
         Self { is_one_person: true, ..Self::new(source) }
     }
 
-    /// Adds what the words model heard, also when that is nothing. `until` is the moment until which it has listened.
+    /// Goes on with a recording after the app itself stopped, from the moment `at`. `turns` are the stored ones of this
+    /// Source, with the Speakers that the builder gave them. Turn and Speaker numbers go on after theirs.
+    ///
+    /// The voices model starts afresh too. To recognise people, call [`restart_voices`](Self::restart_voices) with an
+    /// earlier moment, and give it the audio from there. Otherwise everybody is a new Speaker.
+    pub fn resume(mut self, turns: &[Turn], at: u64) -> Self {
+        // Every stored Speaker is the person with the same number.
+        let speaker_count = turns.iter().map(|turn| turn.speaker.number + 1).max().unwrap_or(0);
+        self.speakers = (0..speaker_count).collect();
+        if let Some(last) = turns.iter().max_by_key(|turn| turn.id.number) {
+            self.turn_count = last.id.number + 1;
+            self.last_person = last.speaker.number;
+        }
+        let talked = turns
+            .iter()
+            .map(|turn| (turn.speaker.number, turn.start.saturating_sub(LATENESS), turn.end.saturating_sub(LATENESS)));
+        self.voices = Voices::resume(talked, speaker_count, at);
+        self.words_heard = at;
+        self
+    }
+
+    /// Adds what the words model heard, also when that is nothing. `until` is the moment before which it will not add any
+    /// more words. That is how far it has worked through the audio, which can be less than it was given.
     pub fn hear_words(&mut self, tokens: &[Token], until: u64) -> Update {
         for Token { text, start, end } in tokens {
             let text = text.replace('▁', " ");
+            let is_new = text.starts_with(' ');
+            let is_sound = text.contains(char::is_alphanumeric);
+            let end = *end.min(&(start + LONGEST_WORD));
             match self.waiting.back_mut() {
-                Some(word) if self.is_open && !text.starts_with(' ') => {
+                Some(word) if self.is_open && !is_new && *start < word.end + SILENCE => {
                     word.text += &text;
-                    // A full stop can come long after its word, and says nothing about when the word ended.
-                    if *start < word.end + LONGEST_WORD {
-                        word.end = *end;
+                    // A full stop often comes later than its word, and says nothing about when the word ended.
+                    if is_sound {
+                        word.end = end;
                     }
                 }
+                // Punctuation after a silence, when the turn that it belongs to has ended already.
+                _ if !is_new && !is_sound => {}
                 _ => {
-                    self.waiting.push_back(Word {
-                        text: text.trim().to_owned(),
-                        start: *start,
-                        end: *end,
-                        person: None,
-                    });
+                    self.waiting.push_back(Word { text: text.trim().to_owned(), start: *start, end });
                     self.is_open = true;
                 }
             }
         }
-        self.words_heard = until;
+        self.words_heard = self.words_heard.max(until);
         self.settle(false)
     }
 
@@ -131,48 +155,49 @@ impl Turns {
     /// Moves the words whose Speaker is known into turns, and forgets the voices that no word needs any more.
     fn settle(&mut self, is_final: bool) -> Update {
         let mut changes = Vec::new();
+        if self.waiting.back().is_some_and(|word| self.words_heard >= word.end + SILENCE) {
+            self.is_open = false;
+        }
         while let Some(word) = self.waiting.front() {
+            let start = word.start;
             let is_open = self.is_open && self.waiting.len() == 1;
-            if is_open && self.words_heard < word.end + LONGEST_WORD + LONGEST_DELAY {
-                break;
-            }
-            let person = match word.person {
-                Some(person) => person,
-                None => match self.person_of(word, is_final) {
-                    Ok(person) => person,
-                    Err(NotHeardYet) => break,
-                },
-            };
-            if is_open {
-                self.waiting[0].person = Some(person);
-                break;
-            }
+            let person = if is_open { Err(NotHeardYet) } else { self.person_of(word, is_final) };
+            self.end_turn_before(start, &mut changes);
+            let Ok(person) = person else { break };
             if let Some(word) = self.waiting.pop_front() {
                 self.add(word, person, &mut changes);
             }
         }
+        if self.waiting.is_empty() {
+            self.end_turn_before(self.words_heard, &mut changes);
+        }
 
-        let next_word = self.words_heard.saturating_sub(LONGEST_DELAY);
-        let undecided = self.waiting.front().filter(|word| word.person.is_none());
-        let oldest = undecided.map_or(next_word, |word| word.start.min(next_word));
+        let oldest = self.waiting.front().map_or(self.words_heard, |word| word.start);
         self.voices.forget_before(oldest.saturating_sub(LATENESS + SEARCH));
 
         let pending: Vec<&str> = self.waiting.iter().map(|w| w.text.as_str()).filter(|text| !text.is_empty()).collect();
         Update { changes, pending: pending.join(" ") }
     }
 
-    fn add(&mut self, word: Word, person: Person, changes: &mut Vec<TurnChange>) {
-        let Word { text, start, end, .. } = word;
+    /// Finishes the turn when the next word can't come before this moment, and that is too long after the last one.
+    fn end_turn_before(&mut self, next_word: u64, changes: &mut Vec<TurnChange>) {
+        if let Some((id, _)) = self.turn.take_if(|(_, end)| next_word >= *end + SILENCE) {
+            changes.push(TurnChange::Finished(id));
+        }
+    }
+
+    fn add(&mut self, Word { text, start, end }: Word, person: Person, changes: &mut Vec<TurnChange>) {
         if text.is_empty() {
             return;
         }
-        match self.turn {
-            Some((id, last)) if last == person => {
-                changes.push(TurnChange::Grew { id, end, text: format!(" {text}") });
+        let is_same_person = std::mem::replace(&mut self.last_person, person) == person;
+        if let Some((id, last_end)) = &mut self.turn {
+            if is_same_person {
+                *last_end = end;
+                changes.push(TurnChange::Grew { id: *id, end, text: format!(" {text}") });
                 return;
             }
-            Some((id, _)) => changes.push(TurnChange::Finished(id)),
-            None => {}
+            changes.push(TurnChange::Finished(*id));
         }
         let number = self.speakers.iter().position(|known| *known == person).unwrap_or_else(|| {
             self.speakers.push(person);
@@ -181,7 +206,7 @@ impl Turns {
         let speaker = SpeakerId { source: self.source, number: number as u32 };
         let id = TurnId { source: self.source, number: self.turn_count };
         changes.push(TurnChange::Started(Turn { id, speaker, start, end, text }));
-        self.turn = Some((id, person));
+        self.turn = Some((id, end));
         self.turn_count += 1;
     }
 
@@ -197,6 +222,6 @@ impl Turns {
                 }
             }
         }
-        Ok(self.turn.map_or(0, |(_, person)| person))
+        Ok(self.last_person)
     }
 }

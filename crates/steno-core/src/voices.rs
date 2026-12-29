@@ -72,13 +72,35 @@ impl Voices {
         let count = end.saturating_sub(self.forgotten).max(self.frames.len());
         self.frames.resize(count, Frame { people: self.people, levels: [0.0; MOST_VOICES] });
         for Activity { voice, start, end, level } in activity {
-            let [start, end] = [start, end].map(|at| nearest_frame(*at).saturating_sub(self.forgotten));
-            for frame in self.frames.iter_mut().take(end).skip(start) {
+            for frame in self.frames_between(*start, *end) {
                 if let Some(known) = frame.levels.get_mut(*voice as usize) {
                     *known = known.max(*level);
                 }
             }
         }
+    }
+
+    fn frames_between(&mut self, start: u64, end: u64) -> impl Iterator<Item = &mut Frame> {
+        let [start, end] = [start, end].map(|at| nearest_frame(at).saturating_sub(self.forgotten));
+        self.frames.iter_mut().take(end).skip(start)
+    }
+
+    /// Goes on after an earlier recording that lasted until this moment, from who talked when in it. Everybody in it is
+    /// below `person_count`. The model numbers people afresh, as after a restart.
+    pub fn resume(talked: impl Iterator<Item = (Person, u64, u64)>, person_count: u32, until: u64) -> Self {
+        let known = (until / FRAME) as usize;
+        let mut voices = Self::starting_at(known.saturating_sub((REMEMBERED / FRAME) as usize));
+        let silence = Frame { people: voices.people, levels: [0.0; MOST_VOICES] };
+        voices.frames.resize(known - voices.forgotten, silence);
+        voices.known = known;
+        voices.person_count = person_count.max(MOST_VOICES as u32);
+        for (person, start, end) in talked {
+            for frame in voices.frames_between(start, end) {
+                (frame.people[0], frame.levels[0]) = (person, 1.0);
+            }
+        }
+        voices.restart(until);
+        voices
     }
 
     /// From now on the model numbers people afresh, and hears the audio from this moment on, also what it heard before.
