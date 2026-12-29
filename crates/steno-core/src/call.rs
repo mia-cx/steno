@@ -26,8 +26,10 @@ use crate::{
     word_lists::WordLists,
 };
 
-/// Without any sound for this long, not even silence, a Source counts as delivering nothing.
-const NO_SOUND: Duration = Duration::from_secs(5);
+/// After this long without sound, a stream ends, and a steady Source counts as delivering nothing.
+const PAUSE: Duration = Duration::from_secs(5);
+/// Each stream takes memory. More Sources than this wait until somebody else is quiet.
+const MOST_STREAMS: usize = 4;
 /// A shorter hole in the sound isn't worth showing.
 const HOLE: u64 = SAMPLE_RATE as u64;
 /// How long a model may take for one piece of text, and for one request of the Notes.
@@ -41,15 +43,15 @@ const CONTEXT: usize = 500;
 /// What a Call starts with. After a crash, everything in it comes from the store.
 #[derive(Debug, Clone)]
 pub struct Plan {
-    pub mic: Recorded,
-    /// The other side, when there is one.
-    pub app: Option<Recorded>,
+    /// The ones that are there from the start, and after a crash all that there were. More can [join](Event::Joined).
+    pub sources: Vec<Recorded>,
+    /// The moment in the recording where it goes on now, or 0 for a new Call.
+    pub from: u64,
     /// The owner stopped it before the crash, so only the rest has to be done.
     pub is_stopped: bool,
-    /// The app's own mute, see [`Event::AppMute`].
-    pub app_mute: Option<bool>,
-    /// The last [`Status::is_muted`]. Keep it with the Call, because a crash must not end a mute.
-    pub was_muted: bool,
+    pub app_mute: AppMute,
+    /// The last [`Status::muted_by`]. Keep it with the Call, because a crash must not end a mute.
+    pub muted_by: Option<MutedBy>,
     pub room: Room,
     /// Whether to remind the owner to tell people. Not when a Call goes on.
     pub reminds: bool,
@@ -60,10 +62,15 @@ pub struct Plan {
     pub uncleaned: Vec<Turn>,
 }
 
-/// What a Source has on the disk.
+/// A Source, and what it has on the disk.
 #[derive(Debug, Clone)]
 pub struct Recorded {
     pub source: SourceId,
+    /// Whether it is the owner's own voice. Only that one can be muted.
+    pub is_owner: bool,
+    /// Whether it always gives sound, also when nobody talks, such as a microphone or an app. A person on a Discord server
+    /// gives none then, and can come and go.
+    pub is_steady: bool,
     /// The stretches with sound, in order.
     pub sound: Vec<Range<u64>>,
     /// Everything before this moment is in the transcript. It is the one of the stored
@@ -83,6 +90,17 @@ pub enum Room {
     Everything,
 }
 
+/// The mute of the call app itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppMute {
+    /// There is no app with a mute.
+    NoApp,
+    /// It can't be read.
+    Unknown,
+    Off,
+    On,
+}
+
 /// What happened.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -91,8 +109,16 @@ pub enum Event {
         source: SourceId,
         sound: Range<u64>,
     },
-    /// The call app's own mute, or `None` when it can't be read.
-    AppMute(Option<bool>),
+    /// Somebody came, or came back.
+    Joined {
+        source: SourceId,
+        is_owner: bool,
+    },
+    /// They left, and all their sound came before this.
+    Left {
+        source: SourceId,
+    },
+    AppMute(AppMute),
     /// The owner used Steno's mute.
     Mute(bool),
     /// The owner ends the Call.
@@ -161,9 +187,10 @@ pub enum Action {
         source: SourceId,
         sound: Range<u64>,
     },
-    /// Nothing was recorded here, and not because of a mute. Keep and show it.
+    /// Nothing was recorded here, and not because of a mute. Keep and show it. Without a Source it is the whole Call,
+    /// because Steno wasn't there.
     Missing {
-        source: SourceId,
+        source: Option<SourceId>,
         gap: Range<u64>,
     },
     /// Start a stream of the speech model.
@@ -176,6 +203,11 @@ pub enum Action {
     Hear {
         stream: u32,
         sound: Range<u64>,
+    },
+    /// Give it silence for a short time without sound. Never give it what was muted there.
+    Silence {
+        stream: u32,
+        gap: Range<u64>,
     },
     /// The stream gets no more. [`Event::Ended`] comes after its last words.
     Finish {
@@ -222,12 +254,19 @@ pub enum Phase {
     Complete,
 }
 
+/// Whose mute it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutedBy {
+    App,
+    Steno,
+}
+
 /// What the window shows beside the transcript and the Notes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     pub phase: Phase,
-    pub is_muted: bool,
-    /// Whether to show Steno's own mute: without an app, when the app's mute can't be read, and to turn it off again.
+    pub muted_by: Option<MutedBy>,
+    /// Whether to show Steno's own mute: without one in the app, when that can't be read, and to turn it off again.
     pub offers_mute: bool,
     pub reminds: bool,
     pub room: Room,
@@ -248,10 +287,12 @@ pub enum Trouble {
 
 pub struct Call {
     phase: Phase,
-    /// The microphone comes first.
     sources: Vec<Source>,
-    app_mute: Option<bool>,
+    app_mute: AppMute,
+    /// The owner used Steno's mute.
     own_mute: bool,
+    /// The app was muted when its mute could be read for the last time.
+    carried_mute: bool,
     room: Room,
     reminds: bool,
     is_disk_full: bool,
@@ -283,11 +324,13 @@ pub struct Call {
 
 struct Source {
     id: SourceId,
+    is_owner: bool,
+    is_steady: bool,
     /// Sound that is on the disk and that no stream has yet.
     unheard: VecDeque<Range<u64>>,
     /// The stream that gets its sound now, and up to where it has it.
     stream: Option<(u32, u64)>,
-    /// Where its last sound ended, muted or not, and when that came.
+    /// Where its last sound ended, muted or not, and when that came. A hole after this is worth showing.
     until: u64,
     last_sound: Duration,
     is_silent: bool,
@@ -297,9 +340,12 @@ struct Source {
 /// A turn on its way through the model, piece by piece.
 struct Cleaning {
     turn: Turn,
-    /// How much of its text is in `clean`.
+    /// Its text with the owner's own words, and how much of that is in `clean`.
+    text: String,
     taken: usize,
     clean: String,
+    /// Whether this is its last try.
+    is_last: bool,
     /// What the model has now: the piece, and where it ends in the text.
     asked: Option<(Asked, String, usize)>,
 }
@@ -312,15 +358,19 @@ struct Asked {
 
 impl Call {
     pub fn start(plan: Plan, now: Duration) -> (Self, Vec<Action>) {
-        let sources: Vec<_> = [plan.mic].into_iter().chain(plan.app).map(|has| Source::new(has, now)).collect();
         let mut todo = Vec::new();
+        let recorded = plan.sources.iter().filter_map(|source| Some(source.sound.last()?.end)).max();
+        let sources: Vec<_> = plan.sources.into_iter().map(|has| Source::new(has, plan.from, now)).collect();
         if !plan.is_stopped {
             todo.extend(sources.iter().map(|source| Action::Record { source: source.id }));
+            let gap = recorded.map(|end| end..plan.from).filter(|gap| gap.end >= gap.start + HOLE);
+            todo.extend(gap.map(|gap| Action::Missing { source: None, gap }));
         }
         let mut call = Self {
             phase: if plan.is_stopped { Phase::Hearing } else { Phase::Recording },
             app_mute: plan.app_mute,
-            own_mute: plan.was_muted && plan.app_mute != Some(true),
+            own_mute: plan.muted_by == Some(MutedBy::Steno),
+            carried_mute: plan.muted_by == Some(MutedBy::App) && plan.app_mute == AppMute::Unknown,
             room: plan.room,
             reminds: plan.reminds,
             is_disk_full: false,
@@ -335,7 +385,7 @@ impl Call {
             failed: Vec::new(),
             context: String::new(),
             speakers: Vec::new(),
-            has_news: sources.iter().any(|source| source.until > 0),
+            has_news: recorded.is_some(),
             noting: None,
             failures: 0,
             is_notes_unfinished: false,
@@ -357,8 +407,8 @@ impl Call {
         ];
         Status {
             phase: self.phase,
-            is_muted: self.is_muted(),
-            offers_mute: is_unknown || self.sources.len() == 1 || self.own_mute,
+            muted_by: self.muted_by(),
+            offers_mute: self.has_owner() && (is_unknown || self.app_mute == AppMute::NoApp || self.own_mute),
             reminds: self.reminds,
             room: self.room,
             trouble: lost.chain(others.into_iter().filter_map(|(is_so, trouble)| is_so.then_some(trouble))).collect(),
@@ -368,7 +418,7 @@ impl Call {
     /// When to send [`Event::Tick`], unless something else happens before.
     pub fn wake_at(&self) -> Option<Duration> {
         let listens = |source: &&Source| self.phase == Phase::Recording && !source.is_silent;
-        let sound = self.sources.iter().filter(listens).map(|source| source.last_sound + NO_SOUND);
+        let sound = self.sources.iter().filter(listens).map(|source| source.last_sound + PAUSE);
         let cleaning = self.cleaning.iter().filter_map(|cleaning| Some(cleaning.asked.as_ref()?.0.until));
         sound.chain(cleaning).chain(self.noting.iter().map(|(asked, _)| asked.until)).min()
     }
@@ -380,16 +430,16 @@ impl Call {
         }
         match event {
             Event::Sound { source, sound } => self.sound(source, sound, now, &mut todo),
+            Event::Joined { source, is_owner } => self.join(source, is_owner, now, &mut todo),
+            Event::Left { source } => {
+                self.sources.iter_mut().filter(|there| there.id == source).for_each(|there| there.finish(&mut todo));
+            }
             Event::AppMute(mute) => {
-                // Steno's mute takes over when the app was muted and can't be read any more, and gives it back later. So a
-                // mute only ends when somebody ends it.
-                match mute {
-                    None => self.own_mute |= self.app_mute == Some(true),
-                    Some(is_muted) => self.own_mute &= !is_muted,
-                }
+                // A mute goes on when it can't be read any more, so it only ends when somebody ends it.
+                self.carried_mute = mute == AppMute::Unknown && (self.carried_mute || self.app_mute == AppMute::On);
                 self.app_mute = mute;
             }
-            Event::Mute(is_muted) => self.own_mute = is_muted,
+            Event::Mute(is_muted) => (self.own_mute, self.carried_mute) = (is_muted, false),
             Event::Stop if self.phase == Phase::Recording => {
                 self.phase = Phase::Stopping;
                 // Stored first, so that a crash doesn't start to record again after the owner ended it.
@@ -422,27 +472,42 @@ impl Call {
         todo
     }
 
-    fn is_muted(&self) -> bool {
-        self.own_mute || self.app_mute == Some(true)
+    fn has_owner(&self) -> bool {
+        self.sources.iter().any(|source| source.is_owner)
+    }
+
+    fn muted_by(&self) -> Option<MutedBy> {
+        let by_app = self.carried_mute || self.app_mute == AppMute::On;
+        let by = if self.own_mute { Some(MutedBy::Steno) } else { by_app.then_some(MutedBy::App) };
+        by.filter(|_| self.has_owner())
     }
 
     fn is_mute_unknown(&self) -> bool {
-        self.sources.len() > 1 && self.app_mute.is_none()
+        self.has_owner() && self.app_mute == AppMute::Unknown
+    }
+
+    fn join(&mut self, id: SourceId, is_owner: bool, now: Duration, todo: &mut Vec<Action>) {
+        if self.phase != Phase::Recording {
+            return;
+        }
+        todo.push(Action::Record { source: id });
+        if self.sources.iter().all(|source| source.id != id) {
+            let new = Recorded { source: id, is_owner, is_steady: false, sound: Vec::new(), heard_until: 0 };
+            self.sources.push(Source::new(new, 0, now));
+        }
     }
 
     fn sound(&mut self, id: SourceId, sound: Range<u64>, now: Duration, todo: &mut Vec<Action>) {
-        let is_muted = self.is_muted();
+        let is_muted = self.muted_by().is_some();
         let is_recording = self.phase <= Phase::Stopping;
-        let place = self.sources.iter().position(|source| source.id == id).filter(|_| is_recording);
-        let Some(place) = place else { return };
-        let source = &mut self.sources[place];
+        let source = self.sources.iter_mut().find(|source| source.id == id).filter(|_| is_recording);
+        let Some(source) = source else { return };
         (source.last_sound, source.is_silent) = (now, false);
-        if sound.start >= source.until + HOLE {
-            todo.push(Action::Missing { source: id, gap: source.until..sound.start });
+        if source.is_steady && sound.start >= source.until + HOLE {
+            todo.push(Action::Missing { source: Some(id), gap: source.until..sound.start });
         }
         source.until = sound.end;
-        // Only the owner's own voice is muted, and not what the others say.
-        if place == 0 && is_muted {
+        if source.is_owner && is_muted {
             return source.finish(todo);
         }
         todo.push(Action::Write { source: id, sound: sound.clone() });
@@ -462,7 +527,9 @@ impl Call {
         let is_heard = self.streams.is_empty() && self.sources.iter().all(|source| source.unheard.is_empty());
         if self.phase == Phase::Hearing && is_heard {
             self.phase = Phase::Tidying;
-            self.failed.drain(..).for_each(|turn| self.waiting.push_back(turn));
+        }
+        if self.phase == Phase::Tidying {
+            std::mem::take(&mut self.failed).into_iter().for_each(|turn| self.add_turn(turn));
         }
         self.clean(now, todo);
         self.note(now, todo);
@@ -470,7 +537,7 @@ impl Call {
 
     fn time_out(&mut self, now: Duration, todo: &mut Vec<Action>) {
         for source in &mut self.sources {
-            if self.phase == Phase::Recording && source.last_sound + NO_SOUND <= now {
+            if self.phase == Phase::Recording && source.last_sound + PAUSE <= now {
                 source.is_silent = true;
                 source.finish(todo);
             }
@@ -503,27 +570,39 @@ impl Call {
         }
     }
 
-    /// Gives the speech model everything that waits. After a gap it gets a new stream.
+    /// Gives the speech model everything that waits. Whoever has waited longest gets the next free stream.
     fn listen(&mut self, todo: &mut Vec<Action>) {
-        for source in &mut self.sources {
+        let mut sources: Vec<_> = self.sources.iter_mut().collect();
+        sources.sort_by_key(|source| source.unheard.front().map(|sound| sound.start));
+        for source in sources {
             if self.room < Room::Speech {
                 source.finish(todo);
                 continue;
             }
-            while let Some(sound) = source.unheard.pop_front() {
-                if source.stream.is_some_and(|(_, until)| until != sound.start) {
-                    source.finish(todo);
-                }
-                let (stream, until) = source.stream.get_or_insert_with(|| {
+            while let Some(sound) = source.unheard.front().cloned() {
+                let Some((stream, until)) = &mut source.stream else {
+                    if self.streams.len() == MOST_STREAMS {
+                        break;
+                    }
                     self.last_stream += 1;
                     self.streams.insert(self.last_stream);
+                    source.stream = Some((self.last_stream, sound.start));
                     todo.push(Action::Listen { stream: self.last_stream, source: source.id, from: sound.start });
-                    (self.last_stream, sound.start)
-                });
+                    continue;
+                };
+                if sound.start > *until + PAUSE.as_secs() * u64::from(SAMPLE_RATE) {
+                    source.finish(todo);
+                    continue;
+                }
+                if sound.start > *until {
+                    todo.push(Action::Silence { stream: *stream, gap: *until..sound.start });
+                }
                 *until = sound.end;
                 todo.push(Action::Hear { stream: *stream, sound });
+                source.unheard.pop_front();
             }
-            if self.phase == Phase::Hearing {
+            // Nothing follows for now, so its last words can come.
+            if source.unheard.is_empty() && (source.is_silent || self.phase == Phase::Hearing) {
                 source.finish(todo);
             }
         }
@@ -533,11 +612,14 @@ impl Call {
     fn clean(&mut self, now: Duration, todo: &mut Vec<Action>) {
         while !self.cleans || self.room >= Room::CleanUp {
             if self.cleaning.is_none() {
-                let turn = self.waiting.pop_front();
-                self.cleaning = turn.map(|turn| Cleaning { turn, taken: 0, clean: String::new(), asked: None });
+                let is_last = self.phase == Phase::Tidying;
+                self.cleaning = self.waiting.pop_front().map(|turn| {
+                    let text = self.lists.correct(&turn.text);
+                    Cleaning { turn, text, taken: 0, clean: String::new(), is_last, asked: None }
+                });
             }
             let Some(cleaning) = self.cleaning.as_mut().filter(|cleaning| cleaning.asked.is_none()) else { return };
-            let rest = &cleaning.turn.text[cleaning.taken..];
+            let rest = &cleaning.text[cleaning.taken..];
             let Some((piece, _)) = clean::next_piece(rest, true) else {
                 let Cleaning { turn, clean, .. } = self.cleaning.take().expect("just seen");
                 let line = format!("{}\n", self.line(turn.speaker, &clean));
@@ -545,7 +627,7 @@ impl Call {
                 todo.push(Action::SaveCleaned { turn: turn.id, text: clean });
                 continue;
             };
-            let (end, piece) = (cleaning.taken + piece.len(), self.lists.correct(piece.trim()));
+            let (end, piece) = (cleaning.taken + piece.len(), piece.trim().to_owned());
             if !self.cleans || piece.is_empty() {
                 cleaning.add(&piece, end);
                 continue;
@@ -566,7 +648,7 @@ impl Call {
         let Some((_, piece, end)) = cleaning.asked.take_if(|(asked, ..)| asked.ask == ask) else { return };
         match answer {
             Some(answer) => cleaning.add(&clean::check(&self.lists, &piece, answer).text, end),
-            None if self.phase == Phase::Tidying => cleaning.add(&piece, end),
+            None if cleaning.is_last => cleaning.add(&piece, end),
             None => self.failed.extend(self.cleaning.take().map(|cleaning| cleaning.turn)),
         }
     }
@@ -605,12 +687,14 @@ impl Call {
 }
 
 impl Source {
-    fn new(has: Recorded, now: Duration) -> Self {
+    fn new(has: Recorded, from: u64, now: Duration) -> Self {
         let mut source = Self {
             id: has.source,
+            is_owner: has.is_owner,
+            is_steady: has.is_steady,
             unheard: VecDeque::new(),
             stream: None,
-            until: has.sound.last().map_or(0, |sound| sound.end),
+            until: from,
             last_sound: now,
             is_silent: false,
             lost: None,
@@ -633,7 +717,7 @@ impl Source {
     }
 
     fn trouble(&self) -> Option<Lost> {
-        self.lost.or(self.is_silent.then_some(Lost::NoSound))
+        self.lost.or((self.is_silent && self.is_steady).then_some(Lost::NoSound))
     }
 }
 
