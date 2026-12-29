@@ -136,13 +136,17 @@ final class Recorder {
         }
         loading = task
         models = .preparing
+        // iOS stops an app when the screen turns off, and preparing the models can take longer than that.
+        UIApplication.shared.isIdleTimerDisabled = true
         Task {
+            defer { if loading == task { UIApplication.shared.isIdleTimerDisabled = false } }
             do {
                 loadReport = try await task.value
                 saveLoadTime()
                 UserDefaults.standard.set(true, forKey: "hasModels")
                 if loading == task { models = .ready }
             } catch {
+                print("Couldn't load the models: \(error)")
                 if loading == task { models = .failed(error.localizedDescription) }
             }
         }
@@ -156,6 +160,7 @@ final class Recorder {
             var report: LoadReport
         }
         let load = Load(readyAfter: Date().timeIntervalSince(Self.openedAt), justMe: isJustMe, report: loadReport)
+        print("Models ready:", load)
         try? JSONEncoder().encode(load).write(to: URL.documentsDirectory.appending(path: "load.json"))
     }
 

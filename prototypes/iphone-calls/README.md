@@ -31,7 +31,7 @@ The words model drops the first words when the language changes, and sticks the 
 
 - **App open, 2 minutes:** never more than 0.3 seconds behind, 1 second of work for every 12 seconds of audio, 770 MB of memory. The phone stayed cool, and the text matched the Mac's word for word.
 - **Phone locked, 50 seconds:** the same delay, and no gap in the text.
-- **Loading** took 48 seconds right after an install, 34 of them for the model that tells Speakers apart. So the microphone now starts at once and the models catch up, and "Just me" leaves that model out. How long that takes now isn't measured yet.
+- **Loading** normally takes 0.3 to 0.4 seconds from opening the app, with "Just me". Right after an install or update it takes 17.6 seconds, because iOS then prepares the models again. With the model that tells Speakers apart, that was 48 seconds. The microphone starts at once either way, and the models catch up. iOS pauses the loading while the app isn't open.
 - A group and a long recording with a locked phone are not measured yet.
 
 ## Names and clean-up
