@@ -28,6 +28,8 @@ steno-store = { path = "../steno-store" }
 tray-icon = "0.27"
 
 [dev-dependencies]
+hound = "3"
+libc = "0.2"
 tempfile = "3"
 gpui-kit = { version = "=1.1.0", features = ["test-support"] }
 

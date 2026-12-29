@@ -2,6 +2,8 @@
 //!
 //! Every word is a tone of its own. So the words that a model "hears" prove which sound it got, also after a crash, when
 //! the sound comes from the encrypted recording.
+mod real;
+
 use super::{noticing, *};
 use std::{
     fs,

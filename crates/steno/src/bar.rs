@@ -147,7 +147,7 @@ fn reason(why: Why) -> &'static str {
         Why::Password => "This is a password field",
         Why::Moved => "The cursor is somewhere else now",
         Why::KeysHeld => "A key was still down",
-        Why::Refused => "This app didn't take the text",
+        Why::Refused => "Your text is ready to copy",
         Why::Unsure => "Check if the text is there",
         Why::Incomplete => "A part is missing",
     }
