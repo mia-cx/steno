@@ -88,10 +88,13 @@ class Editor {
   posToOffset({ line, ch }: Position) {
     return this.content.split('\n').slice(0, line).join('\n').length + (line ? 1 : 0) + ch;
   }
-  replaceRange(text: string, position: Position) {
-    const at = this.posToOffset(position);
-    this.content = this.content.slice(0, at) + text + this.content.slice(at);
-    if (this.cursor > at) this.cursor += text.length;
+  getRange(from: Position, to: Position) {
+    return this.content.slice(this.posToOffset(from), this.posToOffset(to));
+  }
+  replaceRange(text: string, from: Position, to = from) {
+    const [start, end] = [this.posToOffset(from), this.posToOffset(to)];
+    this.content = this.content.slice(0, start) + text + this.content.slice(end);
+    if (this.cursor > start) this.cursor += text.length - (end - start);
   }
 }
 

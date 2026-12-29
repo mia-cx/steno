@@ -122,6 +122,17 @@ test('a Memo that could not be saved is not answered, and can be sent again', as
   expect(opened).toHaveBeenCalledOnce();
 });
 
+test('a Memo for an open note that could not be saved is added once when it is sent again', async () => {
+  const { app, notes, send } = await setup();
+  const view = await app.open('Note.md', 'Hello |.');
+  vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+  vi.spyOn(view, 'save').mockRejectedValueOnce(new Error('Disk full'));
+  const link = { id: '1', to: 'cursor', text: 'there' };
+  await send(link);
+  await send(link);
+  expect(notes()).toEqual({ 'Note.md': 'Hello there.' });
+});
+
 test('an answer only opens Steno', async () => {
   const { send } = await setup();
   await send({ id: '1', to: 'new', text: 'Text', 'x-success': 'javascript:alert(1)' });

@@ -36,9 +36,17 @@ export async function insert(app: App, file: TFile, where: (content: string) => 
   const { editor } = view;
   const { at, text } = where(editor.getValue());
   const cursorIsHere = editor.posToOffset(editor.getCursor('to')) === at;
-  editor.replaceRange(text, editor.offsetToPos(at));
-  if (cursorIsHere) editor.setCursor(editor.offsetToPos(at + text.length));
-  await view.save();
+  const start = editor.offsetToPos(at);
+  editor.replaceRange(text, start);
+  const end = editor.offsetToPos(at + text.length);
+  if (cursorIsHere) editor.setCursor(end);
+  try {
+    await view.save();
+  } catch (error) {
+    // Steno still has this Memo and can send it again, so its text must not stay behind here.
+    if (editor.getRange(start, end) === text) editor.replaceRange('', start, end);
+    throw error;
+  }
 }
 
 export async function createMemo(app: App, folder: string, text: string) {
