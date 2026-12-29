@@ -4,10 +4,12 @@
 mod ax;
 #[path = "../clipboard.rs"]
 mod clipboard;
+#[allow(dead_code)]
 #[path = "../insert.rs"]
 mod insert;
 #[path = "insert_test.rs"]
 mod insert_test;
+#[allow(dead_code)]
 #[path = "../keys.rs"]
 mod keys;
 #[path = "../notices.rs"]
@@ -126,6 +128,10 @@ fn positions(mtm: MainThreadMarker) -> bool {
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("describe") {
         println!("{}", insert_test::describe(&std::env::args().nth(2).expect("clipboard name")));
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("wait") {
+        insert_test::wait(MainThreadMarker::new().expect("main thread"));
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("insert") {

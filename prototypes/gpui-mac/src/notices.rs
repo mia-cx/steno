@@ -78,7 +78,15 @@ impl Drop for Watch {
     }
 }
 
+/// Set by a self test: the only app Steno may look at, wherever its window is.
+#[allow(dead_code)]
+pub static ONLY: std::sync::OnceLock<(i32, String)> = std::sync::OnceLock::new();
+
 /// The app in front, unless it is Steno.
+#[allow(dead_code)]
 pub fn other_app() -> Option<(i32, String)> {
+    if let Some(only) = ONLY.get() {
+        return Some(only.clone());
+    }
     ax::front_app().filter(|(pid, _)| *pid != std::process::id() as i32)
 }

@@ -24,4 +24,7 @@ P
 }
 bundle "Steno Prototype" steno-prototype cx.mia.steno.prototype true
 bundle "Steno Field Test" field-test cx.mia.steno.prototype.fieldtest false
-[[ "${NO_OPEN:-0}" == 1 ]] || open "Steno Prototype.app"
+codesign --verify --strict "Steno Prototype.app" "Steno Field Test.app"
+[[ "${NO_OPEN:-0}" == 1 ]] && exit
+pkill -x steno-prototype && sleep 1
+open "Steno Prototype.app"

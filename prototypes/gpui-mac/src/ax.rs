@@ -277,6 +277,15 @@ fn caret_in(element: &AXUIElement) -> Result<Caret, String> {
         .map_err(|e| format!("no cursor position ({})", e.0))
 }
 
+/// Whether the app's focused window fills the screen on its own Space.
+#[allow(dead_code)]
+pub fn is_full_screen(pid: i32) -> bool {
+    let app = unsafe { AXUIElement::new_application(pid) };
+    unsafe { app.set_messaging_timeout(0.25) };
+    let window = attribute(&app, "AXFocusedWindow").ok().and_then(|window| window.downcast::<AXUIElement>().ok());
+    window.and_then(|window| attribute(&window, "AXFullScreen").ok()?.downcast::<CFBoolean>().ok()).is_some_and(|full| full.as_bool())
+}
+
 /// Asks an app built on web technology to switch on its accessibility tree.
 #[allow(dead_code)]
 pub fn wake(pid: i32, attribute: &'static str) -> i32 {

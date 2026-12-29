@@ -1,19 +1,27 @@
-//! Throwaway prototype for steno issue 19. A menu bar app that opens the four things to check.
+//! Throwaway prototype for steno issues 19 and 20: a menu bar app whose window proves typing into other apps.
+mod access;
 mod ax;
 mod boards;
+mod clipboard;
+mod insert;
+mod keys;
+mod look;
+mod menu;
+mod notices;
 mod overlay;
+mod results;
 mod selftest;
+mod settings;
+mod steno;
 mod transcript;
 
-use futures::{StreamExt, channel::mpsc};
+use futures::channel::mpsc;
+use global_hotkey::hotkey::HotKey;
 use gpui_kit::*;
-use objc2_application_services::{AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt};
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
-use std::{
-    io::Write,
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
-};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder, menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem}};
+use results::Results;
+use settings::Settings;
+use std::{cell::RefCell, io::Write, rc::Rc};
+use steno::{OpenWindow, Page, Steno};
 
 pub const LOG: &str = "/tmp/steno-prototype.log";
 
@@ -43,97 +51,105 @@ pub fn open_boards(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<boards:
     open_window(options, cx, |_, cx| cx.new(boards::Boards::new))
 }
 
-/// Shows the macOS question that leads to the permission. Only a menu click calls this.
-fn ask_permission() {
-    let options = unsafe { CFDictionary::<CFString, CFBoolean>::from_slices(&[kAXTrustedCheckOptionPrompt], &[CFBoolean::new(true)]) };
-    let trusted = unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) };
-    log(&format!("permission granted: {trusted}"));
-}
-
-fn icon() -> Icon {
-    const SIDE: usize = 36;
-    let pixels = (0..SIDE * SIDE).flat_map(|i| {
-        let (x, y) = (i % SIDE, i / SIDE);
-        let line = [8, 16, 24].iter().any(|top| (*top..top + 4).contains(&y)) && (6..if y < 24 { 30 } else { 20 }).contains(&x);
-        [0, 0, 0, if line { 255 } else { 0 }]
-    });
-    Icon::from_rgba(pixels.collect(), SIDE as u32, SIDE as u32).expect("square icon")
-}
-
-fn menu_bar(cx: &mut App) -> (TrayIcon, Menu) {
-    let overlay_on = Arc::new(AtomicBool::new(false));
-    overlay::start(overlay_on.clone(), false, cx);
-
-    let menu = Menu::new();
-    for (id, label) in [
-        ("transcript", "Open transcript"),
-        ("boards", "Open whiteboard and PDF"),
-        ("permission", "Ask for permission"),
-        ("overlay", "Turn overlay on or off"),
-    ] {
-        menu.append(&MenuItem::with_id(id, label, true, None)).expect("menu item");
+/// StenoTab's window: its size, its smallest size and its see-through title bar.
+pub fn settings_options(cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size(px(1020.), px(780.)), cx);
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(820.), px(620.))),
+        titlebar: Some(TitlebarOptions { title: Some("Steno Prototype".into()), appears_transparent: true, traffic_light_position: Some(point(px(9.), px(9.))) }),
+        inactive_frame_interval: None,
+        ..Default::default()
     }
-    menu.append(&PredefinedMenuItem::separator()).expect("menu item");
-    menu.append(&MenuItem::with_id("quit", "Quit Steno Prototype", true, None)).expect("menu item");
+}
 
-    let (send, mut clicks) = mpsc::unbounded();
-    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-        let _ = send.unbounded_send(event.id.0);
-    })));
-    cx.spawn(async move |cx| {
-        while let Some(id) = clicks.next().await {
-            log(&format!("menu: {id}"));
-            cx.update(|cx| match id.as_str() {
-                "transcript" => {
-                    cx.activate(true);
-                    open_transcript(cx).detach_and_log_err(cx);
-                }
-                "boards" => {
-                    cx.activate(true);
-                    open_boards(cx).detach_and_log_err(cx);
-                }
-                "permission" => ask_permission(),
-                "overlay" => {
-                    let was_on = overlay_on.fetch_xor(true, Ordering::Relaxed);
-                    log(&format!("overlay on: {}, permission: {}", !was_on, ax::trusted()));
-                }
-                _ => cx.quit(),
-            });
-        }
+/// The one Steno of this process.
+struct Running(Entity<Steno>);
+impl Global for Running {}
+
+type OpenSettings = Rc<RefCell<Option<(AnyWindowHandle, Entity<Settings>)>>>;
+
+/// Opens the window, or brings the open one forward. Steno has a Dock icon only while it is open.
+fn open_settings(steno: &Entity<Steno>, open: &OpenSettings, page: Page, cx: &mut App) {
+    if let Some((window, view)) = open.borrow().clone() {
+        cx.activate(true);
+        view.update(cx, |view, cx| view.go(page, cx));
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+    cx.set_activation_policy(ActivationPolicy::Regular);
+    cx.activate(true);
+    let (view_of, open, closing, state) = (steno.clone(), open.clone(), open.clone(), steno.clone());
+    let window = open_window(settings_options(cx), cx, move |window, cx| {
+        window.observe_window_appearance(|window, cx| look::apply(Some(window.appearance()), cx)).detach();
+        window.on_window_should_close(cx, move |_, cx| {
+            closing.borrow_mut().take();
+            state.update(cx, |steno, cx| steno.show(None, cx));
+            cx.set_activation_policy(ActivationPolicy::Accessory);
+            true
+        });
+        cx.new(|cx| Settings::new(view_of, page, window, cx))
+    });
+    cx.spawn(async move |_| {
+        *open.borrow_mut() = Some(window.await?);
+        anyhow::Ok(())
     })
-    .detach();
+    .detach_and_log_err(cx);
+}
 
-    let tray = TrayIconBuilder::new()
-        .with_icon_templated(icon())
-        .with_tooltip("Steno Prototype")
-        .with_menu(Box::new(menu.clone()))
-        .build()
-        .expect("menu bar item");
-    (tray, menu)
+/// Everything except the window, which opens on `OpenWindow`.
+pub fn run_app(hold: HotKey, may_restart: bool, cx: &mut App) -> Entity<Steno> {
+    look::apply(None, cx);
+    let (send, events) = mpsc::unbounded();
+    let steno = cx.new(|cx| {
+        let mut steno = Steno::new(Results::load());
+        steno.start(hold, may_restart, send.clone(), events, cx);
+        steno
+    });
+    cx.set_global(Running(steno.clone()));
+    let menu = menu::StenoMenu::new(send);
+    menu.refresh(steno.read(cx));
+    cx.observe(&steno, move |steno, cx| menu.refresh(steno.read(cx))).detach();
+    let open = OpenSettings::default();
+    cx.subscribe(&steno, move |steno, OpenWindow(page), cx| open_settings(&steno, &open, *page, cx)).detach();
+    steno
 }
 
 fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // Asked by the running app, to see what a new process may do. It ends before any window exists.
+    if arguments.first().is_some_and(|word| word == "--access") {
+        println!("{}", access::describe(&arguments[1..]));
+        return;
+    }
     std::panic::set_hook(Box::new(|panic| log(&format!("FAIL panic: {panic}"))));
-    let arguments: Vec<String> = std::env::args().collect();
-    let test = arguments.iter().position(|a| a == "--selftest").and_then(|i| arguments.get(i + 1)).cloned();
-    application()
+    let application = application()
         .with_assets(assets::Assets)
         // "Headless" is how GPUI spells "no Dock icon" before launch. Windows still open.
         .with_windowing(WindowingRequest::Headless)
-        .with_quit_mode(QuitMode::Explicit)
-        .run(move |cx| {
-            init(cx);
-            gpui_whiteboard::bind_keys(cx);
-            log(&format!("started, permission: {}", ax::trusted()));
-            match test.as_deref() {
-                Some("overlay") => overlay::start(Arc::default(), true, cx),
-                Some("transcript") => selftest::transcript(cx),
-                Some("boards") => selftest::boards(cx),
-                Some("menu") => {
-                    let (tray, menu) = menu_bar(cx);
-                    selftest::menu(tray, menu, cx);
-                }
-                _ => std::mem::forget(menu_bar(cx)),
+        .with_quit_mode(QuitMode::Explicit);
+    // Opening the app again, from Finder or a terminal, brings the window back.
+    application.on_reopen(|cx| {
+        if let Some(Running(steno)) = cx.try_global::<Running>() {
+            steno.clone().update(cx, |_, cx| cx.emit(OpenWindow(Page::Setup)));
+        }
+    });
+    application.run(move |cx| {
+        init(cx);
+        gpui_whiteboard::bind_keys(cx);
+        match (arguments.first().map(String::as_str), arguments.get(1).map(String::as_str)) {
+            (Some("--selftest"), Some("overlay")) => overlay::start(overlay::Source::Feed, cx),
+            (Some("--selftest"), Some("transcript")) => selftest::transcript(cx),
+            (Some("--selftest"), Some("boards")) => selftest::boards(cx),
+            (Some("--selftest"), Some("menu")) => selftest::menu(cx),
+            (Some("--selftest"), Some("window")) => selftest::window(&arguments[2..], cx),
+            (Some("--selftest"), Some("live")) => selftest::live(&arguments[2..], cx),
+            // Never start for real by mistake: that takes Option+Space and the front of the screen.
+            (Some("--selftest"), name) => {
+                log(&format!("FAIL no self test called {name:?}"));
+                cx.quit();
             }
-        });
+            (first, _) => run_app(steno::option_space(), first != Some("--restarted"), cx).update(cx, |_, cx| cx.emit(OpenWindow(Page::Setup))),
+        }
+    });
 }

@@ -1,5 +1,5 @@
 //! Check 1: grey text at the text cursor of the focused app, in a GPUI pop-up window.
-use crate::{ax, log};
+use crate::{ax, log, notices, steno::Event};
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::*;
 use objc2::{MainThreadMarker, rc::Retained};
@@ -8,11 +8,29 @@ use objc2_core_foundation::CGRect;
 use objc2_foundation::NSPoint;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     net::UdpSocket,
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
+
+pub const SUGGESTION: &str = "this is a suggestion from Steno";
+
+/// What the owner switched on and off, shared with the thread that follows the cursor.
+#[derive(Default)]
+pub struct Switches {
+    pub on: AtomicBool,
+    pub disabled: Mutex<BTreeSet<String>>,
+    /// No grey text until then, because Steno itself is typing.
+    pub quiet_until: Mutex<Option<Instant>>,
+}
+
+/// Where the grey text is, or why it is hidden.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sight {
+    pub app: Option<(i32, String)>,
+    pub answer: Result<&'static str, String>,
+}
 
 const SIZE: (f32, f32) = (420., 44.);
 const POLL: Duration = Duration::from_millis(16);
@@ -31,7 +49,7 @@ impl Render for Ghost {
             .text_size(px(self.height / 1.2))
             .line_height(px(self.height))
             .text_color(rgba(0x8a8a8aff))
-            .child("this is a suggestion from Steno")
+            .child(SUGGESTION)
     }
 }
 
@@ -65,8 +83,15 @@ fn place(panel: &NSWindow, caret: CGRect) {
     panel.setFrameTopLeftPoint(NSPoint::new(x, main_height - caret.origin.y));
 }
 
-/// Opens the hidden overlay. It shows and follows the cursor while `on` is true.
-pub fn start(on: Arc<AtomicBool>, feed: bool, cx: &mut App) {
+pub enum Source {
+    /// The cursor of the app in front, reported to the window as well.
+    FrontApp(Arc<Switches>, mpsc::UnboundedSender<Event>),
+    /// The test app's messages.
+    Feed,
+}
+
+/// Opens the hidden overlay. It shows and follows the cursor while it is switched on.
+pub fn start(source: Source, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(SIZE.0), px(SIZE.1))))),
         titlebar: None,
@@ -81,7 +106,10 @@ pub fn start(on: Arc<AtomicBool>, feed: bool, cx: &mut App) {
     };
     let window = cx.open_window(options, |_, cx| cx.new(|_| Ghost { height: 18. }));
     let (send, mut carets) = mpsc::unbounded::<Option<CGRect>>();
-    std::thread::spawn(move || if feed { read_feed(send) } else { follow(on, send) });
+    std::thread::spawn(move || match source {
+        Source::Feed => read_feed(send),
+        Source::FrontApp(switches, report) => follow(&switches, send, report),
+    });
     cx.spawn(async move |cx| {
         let window = window.await?;
         let panel = window.update(cx, |_, window, _| native(window))?;
@@ -135,24 +163,33 @@ impl Pair for (f64, f64) {
     }
 }
 
-/// Asks for the cursor about 60 times a second. A log line appears whenever the answer changes kind.
-fn follow(on: Arc<AtomicBool>, send: mpsc::UnboundedSender<Option<CGRect>>) {
+fn look(switches: &Switches, app: Option<&(i32, String)>) -> Result<ax::Caret, String> {
+    if !switches.on.load(Ordering::Relaxed) {
+        return Err("off".into());
+    }
+    let Some((pid, id)) = app else { return Err("Steno in front".into()) };
+    if switches.disabled.lock().expect("switches").contains(id) {
+        return Err("disabled".into());
+    }
+    if switches.quiet_until.lock().expect("switches").is_some_and(|until| Instant::now() < until) {
+        return Err("typing".into());
+    }
+    // No look at the permission first: with "Choose Apps" macOS can say no while this app does answer.
+    ax::caret(Some(*pid))
+}
+
+/// Asks for the cursor about 60 times a second. A report goes out whenever the answer changes kind.
+fn follow(switches: &Switches, send: mpsc::UnboundedSender<Option<CGRect>>, report: mpsc::UnboundedSender<Event>) {
+    /// Pause while there is nothing to follow.
+    const IDLE: Duration = Duration::from_millis(200);
     let mut last_rect = None;
-    let mut last_line = String::new();
+    let mut last_sight = None;
     let mut failing: HashMap<i32, (Instant, u8)> = HashMap::new();
     let mut times: Vec<u128> = Vec::new();
     loop {
-        std::thread::sleep(POLL);
-        let active = on.load(Ordering::Relaxed);
+        let app = notices::other_app();
         let started = Instant::now();
-        let answer = if !active {
-            Err("overlay is off".to_string())
-        } else if !ax::trusted() {
-            Err("permission missing".to_string())
-        } else {
-            ax::caret(None)
-        };
-        let front = ax::front_app();
+        let answer = look(switches, app.as_ref());
         if answer.is_ok() {
             times.push(started.elapsed().as_micros());
             if times.len() == 600 {
@@ -161,8 +198,9 @@ fn follow(on: Arc<AtomicBool>, send: mpsc::UnboundedSender<Option<CGRect>>) {
                 times.clear();
             }
         }
-        if let (Err(reason), Some((pid, _))) = (&answer, &front)
+        if let (Err(reason), Some((pid, _))) = (&answer, &app)
             && reason.starts_with("no ")
+            && !reason.contains(REFUSED)
         {
             // Web-based apps answer only after being asked; try the gentle request first.
             let (since, step) = failing.entry(*pid).or_insert((Instant::now(), 0));
@@ -174,21 +212,24 @@ fn follow(on: Arc<AtomicBool>, send: mpsc::UnboundedSender<Option<CGRect>>) {
                 *step = 2;
             }
         }
-        let app = front.map(|(_, name)| name).unwrap_or_default();
-        let line = match &answer {
-            Ok(caret) => format!("overlay: {app}: found by {}", caret.route),
-            Err(reason) => format!("overlay: {app}: {reason}"),
-        };
-        if line != last_line {
-            log(&line);
-            last_line = line;
+        let rect = answer.as_ref().ok().map(|caret| caret.rect);
+        let sight = Some(Sight { app, answer: answer.map(|caret| caret.route) });
+        let idle = sight.as_ref().is_some_and(|sight| sight.answer.as_ref().is_err_and(|why| matches!(why.as_str(), "off" | "disabled" | "Steno in front") || why.contains(REFUSED)));
+        if sight != last_sight {
+            last_sight = sight.clone();
+            if report.unbounded_send(Event::Sight(sight.expect("set above"))).is_err() {
+                return;
+            }
         }
-        let rect = answer.ok().map(|caret| caret.rect);
         if rect != last_rect {
             last_rect = rect;
             if send.unbounded_send(rect).is_err() {
                 return;
             }
         }
+        std::thread::sleep(if idle { IDLE } else { POLL });
     }
 }
+
+/// The number macOS gives when it blocks a question, as it appears in a reason.
+pub const REFUSED: &str = "(-25211)";

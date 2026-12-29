@@ -210,3 +210,18 @@ pub fn run(part: &str, mtm: MainThreadMarker) -> bool {
 
     failures.get() == 0
 }
+
+/// A window at the back with some text, for Steno's own check of the whole app.
+pub fn wait(mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app.finishLaunching();
+    let frame = NSRect::new(NSPoint::new(SAMPLE_AT.0, SAMPLE_AT.1), NSSize::new(620., 300.));
+    let window = unsafe { NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), frame, NSWindowStyleMask::Titled, NSBackingStoreType::Buffered, false) };
+    let text = NSTextView::textViewUsingTextLayoutManager(true, mtm);
+    text.setString(ns_string!("één twee"));
+    window.setContentView(Some(&text));
+    window.orderBack(None);
+    window.makeFirstResponder(Some(&text));
+    pump(&app, Duration::from_secs(12));
+}

@@ -73,6 +73,8 @@ Drawing on the whiteboard by hand was not tested. Both crates follow `gpui-pre`,
 
 ## Checklist for Mia
 
+On the branch `prototype/talk-typing`, [TYPING.md](TYPING.md) replaces steps 2 and 3. Steps 4 and 5 need the branch `prototype/gpui-mac`, because the menu no longer opens the transcript here.
+
 1. Unlock the Mac, run `/Volumes/Daedalus/mia-cx/steno/prototypes/gpui-mac/check.sh` in a terminal, and keep your hands off for about a minute. Three short lines then appear in the menu bar.
 2. Click the three lines and choose **Ask for permission**. Allow **Steno Prototype** in the settings that open. On macOS 27.3 the list should be called "System & App Protection Override".
 3. Choose **Turn overlay on or off**. Type in TextEdit, then in Helium, then in a full-screen app. Grey text should follow your cursor, typing should never stop, and a click on the grey text should land in the app below.
