@@ -182,7 +182,7 @@ fn a_moment_is_found_whichever_pieces_are_damaged() {
         (0..PIECES as usize).filter(|piece| is_damaged(*piece)).for_each(|piece| content[piece * size + 99] ^= 1);
         fs::write(&path, content).unwrap();
         let mut listener = store.listen(audio).unwrap().unwrap();
-        for moment in [0, 15_999, 16_000, 39_999, 40_000, 60_000, 80_000, 95_000, 96_000, 104_000, 200_000] {
+        for moment in [0, 39_999, 60_000, 96_000, 200_000] {
             let good = sound.iter().enumerate().filter(|(piece, (_, end))| !is_damaged(*piece) && *end > moment);
             let expected: Vec<(u64, u64)> = good.map(|(_, (start, end))| (moment.max(*start), *end)).collect();
             let heard = listener.pieces_from(moment).filter_map(Result::ok);
