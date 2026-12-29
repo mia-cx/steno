@@ -26,7 +26,7 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 ### iPhone
 
 - The first version does two things: dictated notes and in-person Calls.
-- For a dictated note, the owner speaks and a cleaned note lands in Obsidian or Apple Notes.
+- For a dictated note, the owner speaks and a cleaned note lands in Obsidian or Apple Notes. Recording starts at once, also while the models still load. Steno then catches up and goes on live.
 - An in-person Call records the people around the phone. It transcribes and separates the Speakers on the phone itself.
 - Speech models on the iPhone run as Core ML on the Neural Engine, because iOS blocks the graphics chip while an app is in the background or the phone is locked. The models are the same as on the Mac: Nemotron Labs Unified for words and Nemotron 3 Diarization for Speakers. This still needs a test on a real iPhone ([issue 26](https://github.com/mia-cx/steno/issues/26)).
 - The Action button is the main way to start a note, from any app and without opening Steno. This still needs a test on a real iPhone.
