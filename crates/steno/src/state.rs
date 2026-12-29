@@ -32,7 +32,8 @@ pub struct State {
     /// How far each running download is, from 0 to 1.
     pub downloading: BTreeMap<String, f32>,
     pub server: Server,
-    pub longest_suggestion: u16,
+    /// How the owner describes themself to Tab.
+    pub about_me: String,
     pub call_folder: Option<PathBuf>,
     pub keep: BTreeMap<Kept, u16>,
     pub stored_bytes: u64,
@@ -63,7 +64,6 @@ pub enum Switch {
     LaunchAtLogin,
     CleanUp,
     RemindInCall,
-    OftenUsedPhrases,
     LearnSuggestions,
     LearnTyping,
     /// What an app does that the owner never set.
@@ -79,13 +79,15 @@ pub enum AppSwitch {
     CleanUp,
 }
 
-/// What Tab may read besides the text field.
+/// What Tab may tell its model besides the text in the field, as in `PromptSettings` of `steno-tab`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Context {
-    App,
-    Field,
-    Clipboard,
+    Place,
     Screen,
+    Clipboard,
+    Recent,
+    Similar,
+    Voice,
 }
 
 /// A kind of private text that is hidden before anything goes to a cloud model.
@@ -219,7 +221,7 @@ pub enum Action {
     Download(String),
     StopDownload(String),
     SetServer(Server),
-    SetLongestSuggestion(u16),
+    SetAboutMe(String),
     SetCallFolder(Option<PathBuf>),
     /// How many days to keep something. 0 is forever.
     Keep(Kept, u16),
@@ -339,7 +341,7 @@ impl State {
             Action::Download(model) => drop(self.downloading.insert(model, 0.)),
             Action::StopDownload(model) => drop(self.downloading.remove(&model)),
             Action::SetServer(server) => self.server = server,
-            Action::SetLongestSuggestion(words) => self.longest_suggestion = words,
+            Action::SetAboutMe(text) => self.about_me = text,
             Action::SetCallFolder(folder) => self.call_folder = folder,
             Action::Keep(what, days) => drop(self.keep.insert(what, days)),
             Action::DeleteEverything => {

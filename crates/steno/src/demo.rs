@@ -97,8 +97,8 @@ pub fn state() -> State {
         LearnSuggestions,
         OtherApps(AppSwitch::Suggest),
         OtherApps(AppSwitch::CleanUp),
-        Read(Context::App),
-        Read(Context::Field),
+        Read(Context::Place),
+        Read(Context::Recent),
     ];
     State {
         modes: super::state::Mode::ALL.map(|mode| (mode, Now::Ready)).into(),
@@ -128,7 +128,7 @@ pub fn state() -> State {
         downloading: [("Cohere Transcribe 2.0 Nano".to_string(), 0.42)].into(),
         chosen,
         server: Server::Automatic,
-        longest_suggestion: 12,
+        about_me: "I write short messages, in Dutch with friends and in English at work.".into(),
         call_folder: None,
         keep: [(Kept::DictatedText, 90), (Kept::DictatedSound, 7), (Kept::CallSound, 30), (Kept::Writing, 90)].into(),
         stored_bytes: 48_300_000,
@@ -146,6 +146,7 @@ pub fn first_start() -> State {
         apps: vec![],
         front: None,
         stored_bytes: 0,
+        about_me: String::new(),
         downloading: Default::default(),
         ..state()
     }

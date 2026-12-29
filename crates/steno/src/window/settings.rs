@@ -22,9 +22,6 @@ impl Main {
             )
             .into_any_element()
         });
-        let lengths = [4, 8, 12, 20, 32].map(|words| (format!("{words} words"), Action::SetLongestSuggestion(words)));
-        let longest =
-            choice("Longest suggestion", format!("{} words", state.longest_suggestion), &self.steno, lengths.into());
         self.sections(vec![
             look.section("General", [self.switch("Launch automatically at login", "", Switch::LaunchAtLogin, cx)]),
             look.section("Modes", modes),
@@ -34,13 +31,6 @@ impl Main {
                 [
                     self.switch("Remind me to tell people about the recording", "", Switch::RemindInCall, cx),
                     self.call_folder(cx),
-                ],
-            ),
-            look.section(
-                "Tab",
-                [
-                    look.row("Longest suggestion", "", [longest]).into_any_element(),
-                    self.switch("Suggest my usual phrases without the model", "", Switch::OftenUsedPhrases, cx),
                 ],
             ),
             look.section("Text Models", [self.server(cx)]),

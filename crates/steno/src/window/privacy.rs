@@ -1,11 +1,15 @@
 //! What leaves this Mac, what Tab reads and learns, and how long things are kept.
 use super::Main;
 use crate::{
-    look::{choice, push, toggle},
+    look::{BODY, choice, push, toggle},
     state::{Action, Context as Read, Detail, Kept, Switch},
 };
 use gpui_kit::{
-    component::{Disableable, WindowExt, button::ButtonVariant},
+    component::{
+        Disableable, Sizable, WindowExt,
+        button::ButtonVariant,
+        input::{IndentInline, OutdentInline, Textarea},
+    },
     *,
 };
 
@@ -23,10 +27,12 @@ impl Main {
             (Detail::Emails, "Email addresses"),
         ];
         let read = [
-            (Read::App, "Current application", ""),
-            (Read::Field, "Kind of text field", ""),
-            (Read::Clipboard, "Clipboard", ""),
+            (Read::Place, "Where I'm typing", "App, website and kind of text field"),
             (Read::Screen, "Text in the window", "Needs Screen Recording"),
+            (Read::Clipboard, "Clipboard", ""),
+            (Read::Recent, "What I wrote recently", ""),
+            (Read::Similar, "Texts like this one", ""),
+            (Read::Voice, "How I write", "Sentence length, capitals and punctuation"),
         ];
         let kept = [
             (Kept::DictatedText, "Dictated text"),
@@ -57,9 +63,10 @@ impl Main {
                 hidden.map(|(detail, name)| self.switch(name, "", Switch::Hide(detail), cx)),
             ),
             look.section(
-                "Tab May Read",
+                "Tab May Use",
                 read.map(|(what, name, detail)| self.switch(name, detail, Switch::Read(what), cx)),
             ),
+            look.section("About Me", [self.about_me()]),
             look.section(
                 "Tab Learns From",
                 [
@@ -83,6 +90,23 @@ impl Main {
         let on = self.state(cx).is_on(switch);
         self.look
             .row(name, detail, [toggle(name, on, &self.steno, move |on| Action::Set(switch, on))])
+            .into_any_element()
+    }
+
+    fn about_me(&self) -> AnyElement {
+        let text =
+            Textarea::new(&self.about_me).small().h(px(76.)).py(px(4.)).text_size(px(BODY)).aria_label("About me");
+        // Tab leaves the field, as it does everywhere else in the window.
+        div()
+            .capture_action(|_: &IndentInline, window, cx| {
+                cx.stop_propagation();
+                window.focus_next(cx);
+            })
+            .capture_action(|_: &OutdentInline, window, cx| {
+                cx.stop_propagation();
+                window.focus_prev(cx);
+            })
+            .child(text)
             .into_any_element()
     }
 

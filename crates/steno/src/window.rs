@@ -2,11 +2,11 @@
 use crate::{
     look::{self, Look, symbol},
     models::Job,
-    state::{Action, Deleted, Pairs, State, Steno},
+    state::{Action, Deleted, Pairs, Server, State, Steno},
 };
 use gpui_kit::{
     component::{
-        input::{Input, InputEvent, InputState},
+        input::{Input, InputEvent, InputState, TextareaState},
         scroll::ScrollableElement,
     },
     prelude::FluentBuilder,
@@ -79,6 +79,7 @@ pub struct Main {
     /// The model in use when this list opened. It stays on top, so rows never move under the pointer.
     first_model: Option<String>,
     server: Entity<InputState>,
+    about_me: Entity<TextareaState>,
     tabs: [FocusHandle; Page::ALL.len()],
     _changes: Vec<Subscription>,
 }
@@ -92,6 +93,11 @@ impl Main {
         let search = input(page.search_hint(), window, cx);
         let word = input("Name or term", window, cx);
         let server = input("http://192.168.1.20:8080/v1", window, cx);
+        if let Server::Other(address) = steno.state.read(cx).server.clone() {
+            server.update(cx, |server, cx| server.set_value(address, window, cx));
+        }
+        let about_me = steno.state.read(cx).about_me.clone();
+        let about_me = cx.new(|cx| TextareaState::new(window, cx).default_value(about_me));
         let pairs: BTreeMap<_, _> =
             [Pairs::Corrections, Pairs::Replacements].map(|list| (list, words::Form::new(list, window, cx))).into();
         let mut changes = vec![
@@ -101,6 +107,12 @@ impl Main {
             cx.subscribe_in(&word, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.add_word(window, cx),
                 _ => cx.notify(),
+            }),
+            cx.subscribe(&about_me, |this, field, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = field.read(cx).value().to_string();
+                    this.steno.clone().send(Action::SetAboutMe(text), cx);
+                }
             }),
             cx.subscribe_in(&server, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -128,6 +140,7 @@ impl Main {
             job: Job::TalkSpeech,
             first_model: None,
             server,
+            about_me,
             tabs: Page::ALL.map(|_| cx.focus_handle().tab_stop(true)),
             _changes: changes,
         };
@@ -137,6 +150,8 @@ impl Main {
 
     pub fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
+        // Otherwise the keyboard stays with a field that is no longer on the screen.
+        self.tabs[page as usize].focus(window, cx);
         self.search.update(cx, |search, cx| {
             search.set_value("", window, cx);
             search.set_placeholder(page.search_hint(), window, cx);
