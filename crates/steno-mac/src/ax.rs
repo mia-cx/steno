@@ -1,7 +1,8 @@
 //! macOS accessibility, one question at a time. Nothing here keeps or logs what it reads.
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType, CGRect,
+    CFArray, CFAttributedString, CFBoolean, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType, CFURL,
+    CGRect, Type,
 };
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -114,6 +115,10 @@ impl Element {
     }
 
     fn get<T: objc2_core_foundation::ConcreteType>(&self, name: &'static str) -> Result<CFRetained<T>, AXError> {
+        of_type(self.get_any(name)?)
+    }
+
+    fn get_any(&self, name: &'static str) -> Result<CFRetained<CFType>, AXError> {
         let mut out: *const CFType = null();
         // SAFETY: `out` is a place for one pointer, which macOS fills with a value that we then own.
         let error = unsafe { self.0.copy_attribute_value(&CFString::from_static_str(name), NonNull::from(&mut out)) };
@@ -152,6 +157,10 @@ impl Element {
         question: &'static str,
         about: &CFType,
     ) -> Result<CFRetained<T>, AXError> {
+        of_type(self.answer_any(question, about)?)
+    }
+
+    fn answer_any(&self, question: &'static str, about: &CFType) -> Result<CFRetained<CFType>, AXError> {
         let mut out: *const CFType = null();
         let question = CFString::from_static_str(question);
         // SAFETY: as in `get`.
@@ -224,12 +233,51 @@ impl Element {
 
     /// Where a part of the text is on the screen, counted from the top left of the main screen.
     pub fn bounds(&self, at: isize, length: isize) -> Option<CGRect> {
-        let value = self.about::<AXValue>("AXBoundsForRange", at, length).ok()?;
-        let mut rect = CGRect::default();
-        // SAFETY: as in `range`.
-        let is_rect = unsafe { value.value(AXValueType::CGRect, NonNull::from(&mut rect).cast()) };
-        // Chromium sometimes answers with a rectangle without a height.
-        (is_rect && rect.size.height > 1.).then_some(rect)
+        line_rect(&*self.about("AXBoundsForRange", at, length).ok()?)
+    }
+
+    /// Where the cursor is, for web fields that only know places by "text marker".
+    pub fn marked_cursor(&self) -> Option<CGRect> {
+        let selection = self.get_any("AXSelectedTextMarkerRange").ok()?;
+        line_rect(&*self.answer("AXBoundsForTextMarkerRange", &selection).ok()?)
+    }
+
+    /// The word before the cursor and where it is, in the same fields.
+    pub fn marked_word(&self) -> Option<(String, CGRect)> {
+        let selection = self.get_any("AXSelectedTextMarkerRange").ok()?;
+        let cursor = self.answer_any("AXStartTextMarkerForTextMarkerRange", &selection).ok()?;
+        let word = self.answer_any("AXLeftWordTextMarkerRangeForTextMarker", &cursor).ok()?;
+        let text = self.answer::<CFString>("AXStringForTextMarkerRange", &word).ok()?;
+        Some((text.to_string(), line_rect(&*self.answer("AXBoundsForTextMarkerRange", &word).ok()?)?))
+    }
+
+    /// Where the whole thing is on the screen.
+    pub fn frame(&self) -> Option<CGRect> {
+        rect(&*self.get("AXFrame").ok()?)
+    }
+
+    /// The website that a page belongs to, such as "github.com".
+    pub fn website(&self) -> Option<String> {
+        self.get::<CFURL>("AXURL").ok()?.host_name().map(|host| host.to_string())
+    }
+
+    /// How one character is written: its font, and its size in points.
+    /// Browsers often leave out the font, and the size there is the one before zooming.
+    pub fn style(&self, at: isize) -> Style {
+        let Ok(text) = self.about::<CFAttributedString>("AXAttributedStringForRange", at, 1) else {
+            return Style::default();
+        };
+        if text.length() == 0 {
+            return Style::default();
+        }
+        // SAFETY: there is a character at 0, and the second argument may be left out.
+        let Some(style) = (unsafe { text.attributes(0, std::ptr::null_mut()) }) else { return Style::default() };
+        let font = entry::<CFDictionary>(&style, "AXFont");
+        let font = font.as_deref();
+        Style {
+            font: font.and_then(|font| Some(entry::<CFString>(font, "AXFontName")?.to_string())),
+            size: font.and_then(|font| entry::<CFNumber>(font, "AXFontSize")?.as_f64()).filter(|size| *size > 0.),
+        }
     }
 
     pub fn takes_a_write(&self) -> bool {
@@ -256,14 +304,47 @@ impl Element {
         }
     }
 
+    /// Switches everything on that a screen reader needs, or off again.
+    pub fn describe_all(&self, is_on: bool) {
+        // SAFETY: the attribute takes a yes or no, and apps that don't know it refuse it.
+        unsafe {
+            self.0.set_attribute_value(&CFString::from_static_str("AXEnhancedUserInterface"), CFBoolean::new(is_on));
+        }
+    }
+
     /// Makes a browser, or an app built on one, describe its pages. Chromium and Electron do that as soon as somebody
     /// asks the app what it is. It gives the least that there is: names, texts and selections.
     ///
     /// Their own attributes for this, `AXEnhancedUserInterface` and `AXManualAccessibility`, switch on everything that a
-    /// screen reader needs after two seconds, and the first can move windows. So Steno doesn't set them.
+    /// screen reader needs after two seconds. Only [`WebCursor`](crate::WebCursor) needs that.
     pub fn wake(&self) {
         self.role();
     }
+}
+
+/// How a character is written, as far as the app tells.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Style {
+    pub font: Option<String>,
+    pub size: Option<f64>,
+}
+
+fn entry<T: objc2_core_foundation::ConcreteType>(entries: &CFDictionary, key: &'static str) -> Option<CFRetained<T>> {
+    let key = CFString::from_static_str(key);
+    // SAFETY: these dictionaries have texts as keys and Core Foundation values, and own both while we look.
+    let value = unsafe { entries.value((&raw const *key).cast()).cast::<CFType>().as_ref() }?;
+    value.retain().downcast().ok()
+}
+
+fn rect(value: &AXValue) -> Option<CGRect> {
+    let mut rect = CGRect::default();
+    // SAFETY: the type says what fits in `rect`, and macOS answers no for a value of another type.
+    unsafe { value.value(AXValueType::CGRect, NonNull::from(&mut rect).cast()) }.then_some(rect)
+}
+
+/// Chromium answers with a rectangle without a height when it doesn't know a place.
+fn line_rect(value: &AXValue) -> Option<CGRect> {
+    rect(value).filter(|rect| rect.size.height > 1.)
 }
 
 fn elements_of(array: CFRetained<CFArray>) -> Vec<Element> {
@@ -273,8 +354,12 @@ fn elements_of(array: CFRetained<CFArray>) -> Vec<Element> {
 }
 
 /// Takes over a value that macOS copied for us.
-fn owned<T: objc2_core_foundation::ConcreteType>(out: *const CFType, error: AXError) -> Result<CFRetained<T>, AXError> {
+fn owned(out: *const CFType, error: AXError) -> Result<CFRetained<CFType>, AXError> {
     let value = NonNull::new(out.cast_mut()).filter(|_| error == AXError::Success).ok_or(error)?;
     // SAFETY: functions with "copy" in their name hand over ownership.
-    unsafe { CFRetained::<CFType>::from_raw(value) }.downcast::<T>().map_err(|_| AXError::IllegalArgument)
+    Ok(unsafe { CFRetained::from_raw(value) })
+}
+
+fn of_type<T: objc2_core_foundation::ConcreteType>(value: CFRetained<CFType>) -> Result<CFRetained<T>, AXError> {
+    value.downcast().map_err(|_| AXError::IllegalArgument)
 }

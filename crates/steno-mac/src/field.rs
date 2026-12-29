@@ -1,11 +1,11 @@
 //! The place where text goes: which app, which field, and where in it.
 use crate::{
     ax::{Element, Silence},
-    keys,
+    ghost, keys,
 };
 use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::{NSPasteboard, NSRunningApplication};
-use objc2_core_foundation::CGRect;
+use objc2_app_kit::{NSPasteboard, NSRunningApplication, NSWorkspace};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use std::{
     collections::HashSet,
     fmt,
@@ -26,6 +26,14 @@ impl App {
         let pid = keys::front_process().filter(|pid| *pid != std::process::id() as i32)?;
         let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
         Some(Self { pid, id: app.bundleIdentifier().map(|id| id.to_string()).unwrap_or_default() })
+    }
+}
+
+impl App {
+    /// What people call it, such as "Safari".
+    pub fn name(&self) -> Option<String> {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(self.pid)?;
+        app.localizedName().map(|name| name.to_string())
     }
 }
 
@@ -202,27 +210,135 @@ impl Destination {
         // Reading can start in the middle of an emoji, which leaves half a character at the edge.
         let half = char::REPLACEMENT_CHARACTER;
         let hints = ["AXTitle", "AXDescription", "AXPlaceholderValue"].map(|name| field.text(name).unwrap_or_default());
+        let before: String = field.read(start, at)?.trim_start_matches(half).into();
+        let after: String = field.read(end, end + AFTER)?.trim_end_matches(half).into();
+        let outside = self.outside();
+        let is_right_to_left = is_right_to_left(&before, &after);
+        let caret = if length > 0 { None } else { caret(field, at, is_right_to_left) };
+        // A cursor that was scrolled out of sight is nowhere.
+        let caret = caret.filter(|caret| outside.visible.is_none_or(|visible| holds(visible, *caret)));
         Some(Around {
             field: field.id(),
-            before: field.read(start, at)?.trim_start_matches(half).into(),
+            writing: caret.map(|caret| Writing::look(field, at, caret, outside.visible, is_right_to_left)),
             selected: if length > 0 { field.read(at, end)? } else { String::new() },
-            after: field.read(end, end + AFTER)?.trim_end_matches(half).into(),
             is_composing: field.is_composing(),
             role: role(field),
-            is_web_page: self.is_in_web_page(),
+            is_web_page: outside.is_web_page,
+            website: outside.website,
             hints: hints.into_iter().filter(|hint| !hint.is_empty()).collect(),
-            caret: if length == 0 { caret(field, at) } else { None },
+            caret,
+            before,
+            after,
         })
     }
 
     pub(crate) fn is_in_web_page(&self) -> bool {
+        self.parents().any(|(role, _)| role == "AXWebArea")
+    }
+
+    /// The field and everything around it, up to the window.
+    fn parents(&self) -> impl Iterator<Item = (String, Element)> {
         /// Deeper than any page seen. It also stops a loop in a broken tree.
         const DEEPEST: usize = 128;
+        let mut is_window = false;
         std::iter::successors(Some(self.spot.field.clone()), Element::parent)
             .take(DEEPEST)
-            .map(|element| element.role().unwrap_or_default())
-            .take_while(|role| !matches!(role.as_str(), "AXWindow" | "AXApplication"))
-            .any(|role| role == "AXWebArea")
+            .map(|element| (element.role().unwrap_or_default(), element))
+            .take_while(move |(role, _)| {
+                !std::mem::replace(&mut is_window, role == "AXWindow" || role == "AXApplication")
+            })
+    }
+
+    fn outside(&self) -> Outside {
+        let mut outside = Outside { visible: self.spot.field.frame(), ..Outside::default() };
+        let mut is_in_page = false;
+        for (role, element) in self.parents() {
+            // These cut off what is inside them. A page itself is as long as its content, and what is around it isn't.
+            if is_in_page || matches!(role.as_str(), "AXScrollArea" | "AXWindow") {
+                outside.visible = match (outside.visible, element.frame()) {
+                    (Some(a), Some(b)) => Some(overlap(a, b)),
+                    (a, b) => a.or(b),
+                };
+            }
+            is_in_page = role == "AXWebArea";
+            if is_in_page {
+                outside.is_web_page = true;
+                // The outermost page is the one in the address bar.
+                outside.website = element.website().or(outside.website);
+            }
+        }
+        outside
+    }
+}
+
+/// What is around a field.
+#[derive(Default)]
+struct Outside {
+    is_web_page: bool,
+    website: Option<String>,
+    /// The part of the field that isn't scrolled away or behind an edge.
+    visible: Option<CGRect>,
+}
+
+fn overlap(a: CGRect, b: CGRect) -> CGRect {
+    let (left, top) = (a.origin.x.max(b.origin.x), a.origin.y.max(b.origin.y));
+    let right = (a.origin.x + a.size.width).min(b.origin.x + b.size.width);
+    let bottom = (a.origin.y + a.size.height).min(b.origin.y + b.size.height);
+    CGRect::new(CGPoint::new(left, top), CGSize::new((right - left).max(0.), (bottom - top).max(0.)))
+}
+
+/// Whether the middle of the cursor is inside.
+fn holds(area: CGRect, caret: Caret) -> bool {
+    /// A cursor at the very edge still counts.
+    const SLACK: f64 = 2.;
+    let middle = caret.y + caret.height / 2.;
+    (area.origin.x - SLACK..=area.origin.x + area.size.width + SLACK).contains(&caret.x)
+        && (area.origin.y..=area.origin.y + area.size.height).contains(&middle)
+}
+
+/// Which way the line with the cursor runs. The first letter that has a direction decides, as in every text system.
+fn is_right_to_left(before: &str, after: &str) -> bool {
+    let line = before.rsplit('\n').next().unwrap_or_default().chars().chain(after.chars().take_while(|c| *c != '\n'));
+    let direction = |c: char| match c {
+        // Hebrew, Arabic and their relatives.
+        '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}' => Some(true),
+        c if c.is_alphabetic() => Some(false),
+        _ => None,
+    };
+    line.filter_map(direction).next().unwrap_or(false)
+}
+
+/// How the text at the cursor is written, so that a suggestion can look like it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Writing {
+    /// `None` when the app doesn't tell, as most web pages.
+    pub font: Option<String>,
+    /// In points, as they are on the screen.
+    pub size: f64,
+    /// Extra space after every letter, for a font that is wider or narrower than the one that Steno draws with.
+    pub spacing: f64,
+    pub is_right_to_left: bool,
+    /// How far it is from the cursor to the edge of the field.
+    pub room: f64,
+}
+
+impl Writing {
+    fn look(field: &Element, at: isize, caret: Caret, visible: Option<CGRect>, is_right_to_left: bool) -> Self {
+        /// Fields keep a little distance between the text and their edge.
+        const EDGE: f64 = 4.;
+        /// More words than this rarely stand on one line, and one of them says enough.
+        const SAMPLE: isize = 12;
+        let style = field.style((at - 1).max(0));
+        let word = || {
+            let start = (at - SAMPLE).max(0);
+            let rect = field.bounds(start, at - start).filter(|rect| rect.size.height < caret.height * 1.5)?;
+            Some((field.read(start, at)?, rect))
+        };
+        let word = word().or_else(|| field.marked_word()).map(|(text, rect)| (text, rect.size.width));
+        let (size, spacing) = ghost::fit(style.font.as_deref(), style.size, caret.height, word);
+        let (left, right) = visible.map_or((f64::MIN, f64::MAX), |v| (v.origin.x, v.origin.x + v.size.width));
+        let room = if is_right_to_left { caret.x - left } else { right - caret.x } - EDGE;
+        Self { font: style.font, size, spacing, is_right_to_left, room }
     }
 }
 
@@ -241,14 +357,46 @@ pub struct Around {
     pub is_web_page: bool,
     /// The field's title, description and placeholder, such as "Add a comment".
     pub hints: Vec<String>,
-    /// `None` when text is selected, in an empty field, and where the app doesn't say.
+    /// The website, such as "github.com".
+    pub website: Option<String>,
+    /// `None` when text is selected, in an empty field, out of sight, and where the app doesn't say. In a browser,
+    /// [`WebCursor`](crate::WebCursor) makes it say so.
     pub caret: Option<Caret>,
+    /// Is there whenever `caret` is.
+    pub writing: Option<Writing>,
 }
 
 /// Leaves out the text, so that a log never shows it by accident.
 impl fmt::Debug for Around {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("Around").field("role", &self.role).finish_non_exhaustive()
+    }
+}
+
+/// Makes a browser, or an app built on one, tell where its cursor is, until this is dropped. For Tab only, in an app
+/// where Tab may work and [`Around::caret`] is missing in a web page. Keep it for as long as Tab follows that app, because
+/// it takes about two seconds each time.
+///
+/// Chromium has no lighter way on the Mac than what a screen reader needs. On a page with 4,000 messages that takes up to
+/// 80 MB, and typing stays about as fast. With VoiceOver on, everything is there already, and this does nothing.
+pub struct WebCursor(Option<Element>);
+
+impl WebCursor {
+    pub fn of(app: &App) -> Self {
+        // Turning it off later would leave a blind person without a browser.
+        let app = (!NSWorkspace::sharedWorkspace().isVoiceOverEnabled()).then(|| Element::app(app.pid));
+        if let Some(app) = &app {
+            app.describe_all(true);
+        }
+        Self(app)
+    }
+}
+
+impl Drop for WebCursor {
+    fn drop(&mut self) {
+        if let Some(app) = &self.0 {
+            app.describe_all(false);
+        }
     }
 }
 
@@ -288,18 +436,23 @@ pub struct Caret {
     pub height: f64,
 }
 
-fn caret(field: &Element, at: isize) -> Option<Caret> {
-    let ends = |rect: CGRect| Caret { x: rect.origin.x + rect.size.width, y: rect.origin.y, height: rect.size.height };
-    let starts = |rect: CGRect| Caret { x: rect.origin.x, y: rect.origin.y, height: rect.size.height };
+fn caret(field: &Element, at: isize, is_right_to_left: bool) -> Option<Caret> {
+    let left = |rect: CGRect| Caret { x: rect.origin.x, y: rect.origin.y, height: rect.size.height };
+    let right = |rect: CGRect| Caret { x: rect.origin.x + rect.size.width, ..left(rect) };
+    // The side of a character where the next one comes.
+    let end = |rect| if is_right_to_left { left(rect) } else { right(rect) };
     if let Some(cursor) = field.bounds(at, 0) {
-        return on_its_line(field, at, ends(cursor));
+        return on_its_line(field, at, end(cursor));
+    }
+    if let Some(cursor) = field.marked_cursor() {
+        return Some(end(cursor));
     }
     if at > 0
         && let Some(before) = field.bounds(at - 1, 1)
     {
-        return Some(ends(before));
+        return Some(end(before));
     }
-    field.bounds(at, 1).map(starts)
+    field.bounds(at, 1).map(|after| if is_right_to_left { right(after) } else { left(after) })
 }
 
 /// Corrects the height of a cursor position. For an empty range, macOS's own text fields (TextEdit, Notes) answer
@@ -312,7 +465,8 @@ fn on_its_line(field: &Element, at: isize, cursor: Caret) -> Option<Caret> {
         // An empty field has nothing to compare with.
         return (at > 0).then_some(cursor);
     };
-    if at > 0 && (character.origin.x + character.size.width - cursor.x).abs() <= SLACK {
+    let sides = [character.origin.x, character.origin.x + character.size.width];
+    if at > 0 && sides.iter().any(|side| (side - cursor.x).abs() <= SLACK) {
         return Some(Caret { y: character.origin.y, height: character.size.height, ..cursor });
     }
     // The neighbour is on another line, such as after a line break. Its own error is the same as the cursor's.

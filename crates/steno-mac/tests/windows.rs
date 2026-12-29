@@ -20,7 +20,8 @@ use objc2::{
 use objc2_app_kit::*;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 use objc2_foundation::{
-    NSArray, NSData, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
+    NSArray, NSAttributedString, NSData, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
+    ns_string,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -28,17 +29,21 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io::{BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
+    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use steno_mac::{
-    App, Destination, FieldWatch, Hands, Insertion, Press, Refusal, Role, Shortcut, Shortcuts,
+    App, Destination, FieldWatch, Hands, Insertion, Keys, Press, Refusal, Role, Shortcut, Shortcuts, WebCursor,
     permissions::{self, Control, Permissions},
 };
+
+#[path = "windows/tab.rs"]
+mod tab;
 
 /// Three lines without a line break at the end, so that a terminal would never run the last one.
 const SAMPLE: &str =
@@ -56,6 +61,10 @@ enum Manner {
     DropsSpaces,
     /// Writes nothing, and moves the cursor as if it did.
     MovesOnly,
+    /// Says that its cursor has no height.
+    HidesCursor,
+    /// Keeps its font to itself, as web editors do.
+    HidesFont,
 }
 
 define_class!(
@@ -90,6 +99,23 @@ define_class!(
             };
             // SAFETY: the same method with the same kind of argument.
             unsafe { msg_send![super(self), setAccessibilitySelectedText: &*NSString::from_str(&text)] }
+        }
+
+        #[unsafe(method(accessibilityFrameForRange:))]
+        fn place(&self, range: NSRange) -> NSRect {
+            // SAFETY: as above.
+            let place: NSRect = unsafe { msg_send![super(self), accessibilityFrameForRange: range] };
+            let is_hidden = self.manner() == Manner::HidesCursor && range.length == 0;
+            if is_hidden { NSRect::new(place.origin, NSSize::new(0., 0.)) } else { place }
+        }
+
+        #[unsafe(method_id(accessibilityAttributedStringForRange:))]
+        fn styled(&self, range: NSRange) -> Option<Retained<NSAttributedString>> {
+            // SAFETY: as above.
+            let text: Option<Retained<NSAttributedString>> =
+                unsafe { msg_send![super(self), accessibilityAttributedStringForRange: range] };
+            let bare = |text: Retained<NSAttributedString>| NSAttributedString::from_nsstring(&text.string());
+            if self.manner() == Manner::HidesFont { text.map(bare) } else { text }
         }
 
         #[unsafe(method(accessibilitySelectedTextRange))]
@@ -966,6 +992,25 @@ fn shortcuts(mtm: MainThreadMarker) {
     report_key(id, Press::Up);
     let got: Vec<_> = presses.lock().unwrap().iter().map(|(_, press, _)| *press).collect();
     check("turning a held shortcut off releases it", got == [Press::Down, Press::Up], got);
+
+    // As a suggestion does it: on and off all the time, and a press that was on its way when it went off.
+    presses.lock().unwrap().clear();
+    let (shortcuts, times) = (Rc::new(shortcuts), 50);
+    let started = Instant::now();
+    for _ in 0..times {
+        Keys::turn_on(&shortcuts, shortcut);
+        Keys::turn_off(&shortcuts, shortcut);
+    }
+    println!("turning a shortcut on and off takes {:?}", started.elapsed() / times);
+    report_key(id, Press::Down);
+    let late: Vec<_> = presses.lock().unwrap().iter().map(|(_, press, _)| *press).collect();
+    check("a press that comes too late is still heard, once", late == [Press::Down], late);
+    presses.lock().unwrap().clear();
+    Keys::turn_on(&shortcuts, shortcut);
+    report_key(id, Press::Down);
+    let heard = presses.lock().unwrap().len();
+    Keys::turn_off(&shortcuts, shortcut);
+    check("a press in time is heard once too", heard == 1, heard);
 }
 
 /// A window in a process of its own, which does what the lines on its input say.
@@ -996,6 +1041,7 @@ fn window_process() {
         };
         match order.split_once(' ').unwrap_or((&order, "")) {
             ("takes", content) => field.start(Manner::Takes, content, 3, 0),
+            ("end", content) => field.start(Manner::Takes, content, content.encode_utf16().count(), 0),
             ("web", content) => field.start(Manner::InWebPage, content, 3, 0),
             ("compose", text) => {
                 let (text, anywhere) = (NSString::from_str(text), NSRange::new(usize::MAX >> 1, 0));
@@ -1085,7 +1131,9 @@ fn crossing() {
     place();
     let insert = |text: &'static str| {
         elsewhere(move || {
-            let result = fixed().insert(text);
+            let (place, started) = (fixed(), Instant::now());
+            let result = place.insert(text);
+            println!("writing took {:?}", started.elapsed());
             let around = fixed().around().expect("a readable field");
             (result, around.before, around.after)
         })
@@ -1170,6 +1218,54 @@ fn crossing() {
     let composed = delay("compose に", ("éénに", true));
     check("letters being put together in another process are noticed", composed.is_some(), composed);
     drop(watch);
+    cost(&other);
+}
+
+/// What it takes from the processor to follow a field, with nobody typing and with ten letters a second.
+fn cost(other: &Arc<Other>) {
+    const LONG: Duration = Duration::from_secs(4);
+    fn thread_time() -> Duration {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: a place for the answer, on our own stack.
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    }
+    let pid = other.0.lock().unwrap().0.id() as i32;
+    let front = App { pid, id: String::new() };
+    let (used, reads) = (Arc::new(Mutex::new(Duration::ZERO)), Arc::new(AtomicUsize::new(0)));
+    let (noted, counted) = (used.clone(), reads.clone());
+    // The watch asks for the app in front ten times a second, on its own thread.
+    let watch = FieldWatch::with_front_app(
+        move || {
+            *noted.lock().unwrap() = thread_time();
+            front_process().map(|_| front.clone())
+        },
+        move || {
+            let _ = Destination::with_hands(hands()).ok().and_then(|place| place.around());
+            counted.fetch_add(1, Ordering::Relaxed);
+        },
+    );
+    pump(Duration::from_millis(500));
+    let share = |work: &dyn Fn()| {
+        let (before, count, started) = (*used.lock().unwrap(), reads.load(Ordering::Relaxed), Instant::now());
+        while started.elapsed() < LONG {
+            work();
+            pump(Duration::from_millis(100));
+        }
+        pump(Duration::from_millis(150));
+        let spent = (*used.lock().unwrap() - before).as_secs_f64() / started.elapsed().as_secs_f64();
+        (spent * 100., reads.load(Ordering::Relaxed) - count)
+    };
+    let (idle, idle_reads) = share(&|| ());
+    let (typing, typing_reads) = share(&|| other.tell("type a"));
+    watch.set_shown(true);
+    let (shown, shown_reads) = share(&|| ());
+    let is_right = idle < 0.5 && idle_reads == 0 && typing < 5.;
+    let seen = format!(
+        "{idle:.2}% with nothing going on, {typing:.2}% for {typing_reads} reads in 4 s of typing, {shown:.2}% for \
+         {shown_reads} reads while a suggestion stands still"
+    );
+    check("following a field costs next to nothing", is_right, seen);
 }
 
 /// Steno's part of `browser.mjs`, which says on standard input what to do in the browser with this process number. A
@@ -1180,10 +1276,12 @@ fn browser(pid: i32) {
         println!("paste");
         true
     });
-    change_scene(|scene| scene.front = Some(App { pid, id: "org.chromium.Chromium".into() }));
+    let app = App { pid, id: "org.chromium.Chromium".into() };
+    change_scene(|scene| scene.front = Some(app.clone()));
     let (send, orders) = mpsc::channel();
     std::thread::spawn(move || std::io::stdin().lines().map_while(Result::ok).try_for_each(|line| send.send(line)));
     let mut destination = None;
+    let (mut cursor, mut watch, reads) = (None, None, Arc::new(Mutex::new(Vec::new())));
     loop {
         pump(Duration::from_millis(5));
         let order = match orders.try_recv() {
@@ -1214,6 +1312,40 @@ fn browser(pid: i32) {
                 destination = place;
                 format!("{time} {seen}")
             }
+            // As Tab does it: everything that the page tells about its cursor.
+            ("cursor", state) => {
+                // The old one first, or else it switches off what the new one just switched on.
+                drop(cursor.take());
+                cursor = (state == "on").then(|| WebCursor::of(&app));
+                format!("{}", cursor.is_some())
+            }
+            ("where", _) => elsewhere(|| {
+                let around = Destination::with_hands(hands()).ok().and_then(|place| place.around());
+                let place = around.and_then(|around| Some((around.caret?, around.writing?)));
+                place.map_or("null".into(), |(caret, writing)| {
+                    let (size, room, is_left) = (writing.size, writing.room, writing.is_right_to_left);
+                    format!("[{}, {}, {}, {size}, {room}, {is_left}]", caret.x, caret.y, caret.height)
+                })
+            }),
+            // Every read after a notice: when it was done, how long it took, and how much text stood before the cursor.
+            ("watch", _) => {
+                let (front, reads) = (app.clone(), reads.clone());
+                watch = Some(FieldWatch::with_front_app(
+                    move || Some(front.clone()),
+                    move || {
+                        let started = Instant::now();
+                        let around = Destination::with_hands(hands()).ok().and_then(|place| place.around());
+                        let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970").as_secs_f64() * 1e3;
+                        let length = around.map_or(0, |around| around.before.len());
+                        let took = started.elapsed().as_secs_f64() * 1e3;
+                        reads.lock().unwrap().push(format!("[{now}, {took}, {length}]"));
+                    },
+                ));
+                pump(Duration::from_millis(500));
+                "true".into()
+            }
+            ("reads", _) => format!("[{}]", std::mem::take(&mut *reads.lock().unwrap()).join(", ")),
+            ("rest", _) => format!("{}", watch.take().is_none()),
             ("insert", text) => {
                 let (place, text) = (destination.take().expect("a destination"), text.replace("\\n", "\n"));
                 format!("{:?}", elsewhere(move || place.insert(&text)))
@@ -1269,6 +1401,8 @@ fn main() {
             return fill(&board, &[vec![("public.utf8-plain-text", b"nieuw")]]);
         }
         "window" => return window_process(),
+        "speed" => return tab::speed(word(1)),
+        "capture" => return tab::capture(word(1)),
         "browser" => return browser(word(1).parse().expect("a process")),
         "asks" => ask_without_permission(word(1).parse().expect("a process")),
         "part" => match word(1) {
@@ -1276,12 +1410,13 @@ fn main() {
             "engine-2" => return engine(true),
             "rest" => return rest(),
             "crossing" => return crossing(),
+            "tab" => return tab::tab(),
             part => panic!("no part is called {part}"),
         },
         _ => {}
     }
     let wanted = |part: &&str| arguments.is_empty() || arguments.iter().any(|argument| argument == part);
-    let parts: Vec<_> = ["engine-1", "engine-2", "rest", "crossing"].into_iter().filter(wanted).collect();
+    let parts: Vec<_> = ["engine-1", "engine-2", "rest", "crossing", "tab"].into_iter().filter(wanted).collect();
     let start = |part| (part, this_program().args(["part", part]).stdout(Stdio::piped()).spawn().expect("a part"));
     let started: Vec<_> = parts.into_iter().map(start).collect();
     let (mut passed, mut is_right) = (0, true);

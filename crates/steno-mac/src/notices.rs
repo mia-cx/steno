@@ -1,5 +1,5 @@
 //! Follows the cursor in whichever app is in front, through the notices that apps send. It sees no keys.
-use crate::{ax::Element, field::App};
+use crate::{ax::Element, field::App, keys};
 use objc2_application_services::{AXError, AXObserver, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFRunLoop, CFString, kCFRunLoopDefaultMode};
 use std::{
@@ -13,13 +13,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The last two tell that letters start and stop being put together.
-const NOTICES: [&str; 5] = [
+/// Two tell that letters start and stop being put together, and the last ones that the field went somewhere else.
+const NOTICES: [&str; 9] = [
     "AXFocusedUIElementChanged",
     "AXSelectedTextChanged",
     "AXValueChanged",
     "AXTextInputMarkingSessionBegan",
     "AXTextInputMarkingSessionEnded",
+    "AXFocusedWindowChanged",
+    "AXWindowMoved",
+    "AXWindowResized",
+    "AXWindowMiniaturized",
 ];
 /// How often it looks which app is in front, and whether it should stop.
 const STEP: Duration = Duration::from_millis(100);
@@ -29,12 +33,22 @@ const TRY_AGAIN: Duration = Duration::from_secs(1);
 /// [`Destination::at_cursor`](crate::Destination::at_cursor) then. It stops when dropped.
 pub struct FieldWatch {
     is_on: Arc<AtomicBool>,
+    is_shown: Arc<AtomicBool>,
 }
 
 impl FieldWatch {
     /// The callback runs on a thread of its own, where it may take its time. What changes meanwhile gives one more call.
     pub fn new(on_change: impl FnMut() + Send + 'static) -> Self {
-        Self::with_front_app(App::in_front, on_change)
+        // Its name is only looked up when it is another one, because this asks ten times a second.
+        let last = std::cell::RefCell::new(None::<App>);
+        let front_app = move || {
+            let mut last = last.borrow_mut();
+            if last.as_ref().map(|app| app.pid) != keys::front_process() {
+                *last = App::in_front();
+            }
+            last.clone()
+        };
+        Self::with_front_app(front_app, on_change)
     }
 
     #[doc(hidden)]
@@ -42,8 +56,8 @@ impl FieldWatch {
         front_app: impl Fn() -> Option<App> + Send + 'static,
         mut on_change: impl FnMut() + Send + 'static,
     ) -> Self {
-        let is_on = Arc::new(AtomicBool::new(true));
-        let watch = Self { is_on: is_on.clone() };
+        let (is_on, is_shown) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        let watch = Self { is_on: is_on.clone(), is_shown: is_shown.clone() };
         std::thread::spawn(move || {
             let (mut app, mut listener, mut tried) = (None, None, Instant::now());
             while is_on.load(Ordering::Relaxed) {
@@ -59,7 +73,7 @@ impl FieldWatch {
                     listener = app.as_ref().and_then(|app| Listener::new(app.pid).ok());
                 }
                 let has_heard = listener.as_ref().is_some_and(|listener| listener.wait(STEP));
-                if is_new || has_heard {
+                if is_new || has_heard || is_shown.load(Ordering::Relaxed) {
                     on_change();
                 }
                 if listener.is_none() {
@@ -68,6 +82,11 @@ impl FieldWatch {
             }
         });
         watch
+    }
+
+    /// While a suggestion shows, this also calls back ten times a second, because no app gives notice when it scrolls.
+    pub fn set_shown(&self, is_shown: bool) {
+        self.is_shown.store(is_shown, Ordering::Relaxed);
     }
 }
 

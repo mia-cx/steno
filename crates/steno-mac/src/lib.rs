@@ -4,11 +4,13 @@
 //! Questions to other apps can take a moment, so ask them off the main thread. The clipboard and the keyboard layout
 //! belong to the main thread, and [`Destination::insert`] goes there by itself. That thread has to run its event loop.
 
+mod accept;
 pub mod apple_model;
 mod ax;
 pub mod call;
 mod clipboard;
 mod field;
+mod ghost;
 mod insert;
 mod keys;
 pub mod microphone;
@@ -16,15 +18,20 @@ mod notices;
 pub mod permissions;
 mod shortcuts;
 mod sound;
+mod suggestion;
 
 #[doc(hidden)]
+pub use accept::Keys;
+pub use accept::Take;
+#[doc(hidden)]
 pub use field::Hands;
-pub use field::{App, Around, Caret, Destination, Refusal, Role};
+pub use field::{App, Around, Caret, Destination, Refusal, Role, WebCursor, Writing};
 pub use insert::Insertion;
 #[doc(hidden)]
 pub use keys::paste_events;
 pub use notices::FieldWatch;
 pub use shortcuts::{Press, Shortcut, Shortcuts};
+pub use suggestion::{Suggestion, Taken};
 
 /// What went wrong in macOS. It never holds text, or the name of an app or a window.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

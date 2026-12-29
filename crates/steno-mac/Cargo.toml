@@ -23,6 +23,11 @@ rtrb = "0.3"
 sonora-aec3 = "0.3"
 thiserror = "2"
 
+[dev-dependencies]
+steno-tab = { path = "../steno-tab" }
+steno-text = { path = "../steno-text" }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+
 [[test]]
 name = "windows"
 harness = false

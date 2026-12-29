@@ -131,6 +131,71 @@ if ((await answer()) === "paste") await page("Input.insertText", { text: "een\nt
 const lineBreak = await answer();
 check("a line break in a field of more lines", lineBreak === "Confirmed", lineBreak);
 
+// What Tab needs: where the cursor is, and how soon a change is read here.
+const ask = async (order) => {
+  tell(order);
+  return JSON.parse(await answer());
+};
+const FOR_TAB = `<style>* { font: 18px Georgia } input, div { width: 300px; margin: 9px }</style>
+  <input id=input value="een twee"><div id=editor contenteditable>een twee</div>
+  <div id=left dir=rtl contenteditable>שלום לכם</div>`;
+// The page's own answer, in points from the top left of the screen.
+const PLACES = `(() => {
+  const [x, y] = [screenX + (outerWidth - innerWidth) / 2, screenY + outerHeight - innerHeight];
+  const canvas = document.createElement("canvas").getContext("2d");
+  canvas.font = "18px Georgia";
+  const [box, style] = [input.getBoundingClientRect(), getComputedStyle(input)];
+  const start = box.left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+  const end = (field, side) => {
+    const range = document.createRange();
+    range.selectNodeContents(field);
+    const line = range.getBoundingClientRect();
+    return [x + line[side], y + line.top + line.height / 2];
+  };
+  return { input: [x + start + canvas.measureText("een twee").width, y + box.top + box.height / 2],
+    editor: end(editor, "right"), left: end(left, "left") };
+})()`;
+await load(FOR_TAB);
+await focus(select.input(8, 8));
+check("without the heavier switch there is no cursor", (await ask("where")) === null, "");
+await ask("cursor on");
+const switched = Date.now();
+while (!(await ask("where")) && Date.now() - switched < 6_000) await wait(100);
+check("with it there is one", Date.now() - switched < 6_000, `after ${Date.now() - switched} ms`);
+const places = await run(PLACES);
+const toEnd = { input: select.input(8, 8), editor: inside("editor", 8, 8), left: inside("left", 8, 8) };
+for (const [id, code] of Object.entries(toEnd)) {
+  await focus(code);
+  await wait(300);
+  const seen = await ask("where");
+  const [x, y, height, size, room, isLeft] = seen ?? [];
+  const off = [x - places[id][0], y + height / 2 - places[id][1]];
+  const isRight = off.every((off) => Math.abs(off) <= 1.5) && Math.abs(size - 18) < 1.5 && room > 0 && isLeft === (id === "left");
+  check(`the cursor in ${id} is where the page has it`, isRight, `off ${off.map((off) => off.toFixed(1))}, size ${size?.toFixed(1)}`);
+}
+const middle = (values) => values.toSorted((a, b) => a - b)[values.length >> 1];
+for (const state of ["on", "off"]) {
+  await ask(`cursor ${state}`);
+  await wait(3_000);
+  for (const id of ["input", "editor"]) {
+    await load(FOR_TAB);
+    await focus(toEnd[id]);
+    await run(`window.times = []; ${id}.addEventListener("input", () => times.push(performance.timeOrigin + performance.now())); 1`);
+    await ask("watch");
+    await ask("reads");
+    for (let n = 0; n < 20; n++) {
+      await page("Input.insertText", { text: "a" });
+      await wait(120);
+    }
+    const [times, reads] = [await run("times"), await ask("reads")];
+    await ask("rest");
+    const delays = times.map((time, n) => (reads.find(([, , length]) => length >= 9 + n)?.[0] ?? Infinity) - time);
+    const [delay, most, took] = [middle(delays), Math.max(...delays), middle(reads.map(([, took]) => took))];
+    check(`${id}, every letter is noticed and read, switch ${state}`, times.length === 20 && most < 150,
+      `${delay.toFixed(0)} ms after it, at most ${most.toFixed(0)}, a read takes ${took.toFixed(1)} ms, ${reads.length} reads for 20 letters`);
+  }
+}
+
 const row = (n) => `<p><b>naam ${n}</b> een bericht met <a href=#>een link</a></p>`;
 await load(Array.from({ length: 4_000 }, (_, n) => row(n)).join("") + FIELDS);
 await wait(1_000);

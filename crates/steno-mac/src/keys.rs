@@ -91,6 +91,16 @@ pub fn paste(mtm: MainThreadMarker) -> bool {
     true
 }
 
+/// Presses one key for the app in front.
+pub fn type_key(key: u16, flags: CGEventFlags) {
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState);
+    for is_down in [true, false] {
+        let event = CGEvent::new_keyboard_event(source.as_deref(), key, is_down);
+        CGEvent::set_flags(event.as_deref(), flags);
+        CGEvent::post(CGEventTapLocation::SessionEventTap, event.as_deref());
+    }
+}
+
 /// Whether no Command, Shift, Option or Control is down, such as Option from the key to talk.
 pub fn are_free() -> bool {
     let held =
