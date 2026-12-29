@@ -49,18 +49,19 @@ impl Global for Running {}
 /// Opens the window, or brings the open one forward. Steno has a Dock icon only while it is open.
 fn open(page: Page, cx: &mut App) {
     base::apply_system_reduce_motion(cx);
-    if let Some((window, main)) = cx.global::<Running>().window.clone() {
-        cx.activate(true);
-        let _ = window.update(cx, |_, window, cx| {
-            main.update(cx, |main, cx| main.go(page, window, cx));
-            window.activate_window();
-        });
-        return;
-    }
     let driven = is_driven();
     if !driven {
         cx.set_activation_policy(ActivationPolicy::Regular);
         cx.activate(true);
+    }
+    if let Some((window, main)) = cx.global::<Running>().window.clone() {
+        let _ = window.update(cx, |_, window, cx| {
+            main.update(cx, |main, cx| main.go(page, window, cx));
+            if !driven {
+                window.activate_window();
+            }
+        });
+        return;
     }
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, NORMAL, cx))),
