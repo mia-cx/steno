@@ -464,9 +464,10 @@ impl Line {
         let (older, newer) = if self.at < other.at { (self, other) } else { (other, self) };
         let mut turns = newer.turns.clone();
         turns.splice(0..0, older.turns.iter().copied());
-        // The same thing, found once without its name or its day.
-        let is_same = self.says_the_same(other);
-        let whole = |new: &String, old: &String| if new.is_empty() && is_same { old.clone() } else { new.clone() };
+        // The same thing, found once without its name or its day. What was said before this line fills in nothing, because
+        // people may have dropped it since.
+        let fills = self.at <= other.at && self.says_the_same(other);
+        let whole = |new: &String, old: &String| if new.is_empty() && fills { old.clone() } else { new.clone() };
         Self {
             id: self.id,
             who: whole(&newer.who, &older.who),
