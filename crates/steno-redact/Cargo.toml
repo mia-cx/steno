@@ -1,0 +1,13 @@
+[package]
+name = "steno-redact"
+description = "Finds and hides private details before text goes to a cloud model, and puts them back. No I/O."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+regex = "1"
+unicode-normalization = "0.1"
+
+[lints]
+workspace = true

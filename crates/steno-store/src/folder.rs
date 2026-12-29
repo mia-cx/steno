@@ -1,0 +1,203 @@
+//! What is where in the folder of a store, and who may change it.
+//!
+//! | Name | |
+//! | --- | --- |
+//! | `store/steno.db` | the database, with SQLite's `-wal` and `-shm` files beside it |
+//! | `store/recordings/` | one file for each recording |
+//! | `steno.lock` | held while a store is made, imported or exported, and while things are deleted |
+//! | `recording.lock` | held by the one process that records and continues Calls |
+//! | `steno-temporary/` | stores and copies that aren't finished yet, and a mark that says that Steno made this folder |
+
+use std::{
+    collections::HashSet,
+    fs::{self, File, TryLockError},
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use rusqlite::Connection;
+use tempfile::TempDir;
+
+use crate::{Error, Result, Store, key::Id};
+
+const STORE: &str = "store";
+pub(crate) const DATABASE: &str = "steno.db";
+pub(crate) const RECORDINGS: &str = "recordings";
+/// Everything that isn't finished is in a folder with this name, or has a name that starts with it.
+const TEMPORARY: &str = "steno-temporary";
+/// A file in the folder above. Without it, that folder is somebody else's.
+const MARK: &str = "made-by-steno";
+const MARK_TEXT: &str = "Steno made this folder, and removes everything else in it.\n";
+
+/// Held by the one process that records and continues Calls.
+pub(crate) struct RecordingLock {
+    _file: File,
+    /// The recordings that have a recorder.
+    pub taken: Mutex<HashSet<Id>>,
+}
+
+pub(crate) fn store(folder: &Path) -> PathBuf {
+    folder.join(STORE)
+}
+
+pub(crate) fn database(folder: &Path) -> PathBuf {
+    store(folder).join(DATABASE)
+}
+
+pub(crate) fn recordings(folder: &Path) -> PathBuf {
+    store(folder).join(RECORDINGS)
+}
+
+/// Waits until nobody else makes, imports, exports or deletes. The lock lasts until the file is dropped, or its process
+/// dies.
+pub(crate) fn lock(folder: &Path) -> Result<File> {
+    let file = lock_file(folder, "steno.lock")?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn lock_file(folder: &Path, name: &str) -> io::Result<File> {
+    File::options().write(true).create(true).truncate(false).open(folder.join(name))
+}
+
+/// Whether this process has the file for itself now.
+fn is_locked(file: &File) -> io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// A new folder for something unfinished. Needs the [`lock`], so everything that is there already was abandoned.
+pub(crate) fn temporary(folder: &Path) -> Result<TempDir> {
+    remove_temporary(folder)?;
+    for name in private_names() {
+        let private = folder.join(name);
+        match fs::create_dir(&private) {
+            Ok(()) => fs::write(private.join(MARK), MARK_TEXT)?,
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+            Err(_) if !is_private(&private) => continue,
+            Err(_) => {}
+        }
+        return Ok(tempfile::tempdir_in(private)?);
+    }
+    unreachable!("there is always a next number")
+}
+
+/// The next one is for when somebody else has a folder with that name.
+fn private_names() -> impl Iterator<Item = String> {
+    (1..).map(|number| if number == 1 { TEMPORARY.into() } else { format!("{TEMPORARY}-{number}") })
+}
+
+fn is_private(folder: &Path) -> bool {
+    fs::read(folder.join(MARK)).is_ok_and(|text| text == MARK_TEXT.as_bytes())
+}
+
+fn remove_temporary(folder: &Path) -> io::Result<()> {
+    let there = private_names().map(|name| folder.join(name)).take_while(|private| private.exists());
+    for private in there.filter(|private| is_private(private)) {
+        for entry in fs::read_dir(private)? {
+            let entry = entry?;
+            // Steno only puts folders in there, beside the mark.
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Puts the complete store of a temporary folder in its place in one step. Needs the [`lock`].
+pub(crate) fn publish(temporary: &Path, folder: &Path) -> Result<()> {
+    if store(folder).try_exists()? {
+        return Err(Error::AlreadyExists);
+    }
+    sync_folder(&recordings(temporary))?;
+    sync_folder(&store(temporary))?;
+    fs::rename(store(temporary), store(folder))?;
+    Ok(sync_folder(folder)?)
+}
+
+/// Makes sure that new names in a folder survive a power cut. Windows does that by itself.
+pub(crate) fn sync_folder(folder: &Path) -> io::Result<()> {
+    if cfg!(unix) { File::open(folder)?.sync_all() } else { Ok(()) }
+}
+
+impl Store {
+    /// Makes this the one process that records and continues Calls, until the store and its recorders are gone.
+    pub(crate) fn lock_recording(&self) -> Result<Arc<RecordingLock>> {
+        if let Some(lock) = self.recording_lock.get() {
+            return Ok(lock.clone());
+        }
+        let file = lock_file(&self.folder, "recording.lock")?;
+        if !is_locked(&file)? {
+            return Err(Error::InUse);
+        }
+        Ok(self.recording_lock.get_or_init(|| Arc::new(RecordingLock { _file: file, taken: Mutex::default() })).clone())
+    }
+
+    /// Writes a file somewhere else than in the folder of the store. It only gets its name once it is complete. Gives
+    /// `false` when that name is taken, unless it `replaces` what is there.
+    pub(crate) fn write_file(
+        &self,
+        path: &Path,
+        replaces: bool,
+        write: impl FnOnce(&mut File) -> Result<()>,
+    ) -> Result<bool> {
+        let path = std::path::absolute(path)?;
+        let folder = path.parent().ok_or(io::Error::from(io::ErrorKind::InvalidFilename))?;
+        let mut file = tempfile::Builder::new().prefix(TEMPORARY).tempfile_in(folder)?;
+        // The lock says that somebody still works on it. The next start removes it when nobody does.
+        file.as_file().lock()?;
+        let name = file.path().to_str().ok_or(io::Error::from(io::ErrorKind::InvalidFilename))?.to_owned();
+        self.db.execute("INSERT INTO unfinished_files (path) VALUES (?1)", [&name])?;
+        let written = write(file.as_file_mut()).and_then(|()| Ok(file.as_file().sync_all()?));
+        let result = written.and_then(|()| {
+            let result = if replaces { file.persist(&path) } else { file.persist_noclobber(&path) };
+            match result {
+                Ok(_) => Ok(true),
+                Err(error) if !replaces && error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+                Err(error) => Err(error.error.into()),
+            }
+        });
+        let forgotten = self.forget_file(&name);
+        let is_written = result?;
+        forgotten?;
+        Ok(is_written)
+    }
+
+    fn forget_file(&self, name: &str) -> Result<()> {
+        self.db.execute("DELETE FROM unfinished_files WHERE path = ?1", [name])?;
+        Ok(())
+    }
+
+    /// Removes what killed processes left behind. It can hold text that was deleted since.
+    pub(crate) fn remove_abandoned(&self) -> Result<()> {
+        let file = lock_file(&self.folder, "steno.lock")?;
+        if is_locked(&file)? {
+            remove_temporary(&self.folder)?;
+            self.finish_removals()?;
+        }
+        for name in unfinished_files(&self.db)? {
+            let path = Path::new(&name);
+            let is_abandoned = match File::open(path) {
+                Ok(file) => is_locked(&file)?,
+                // On a disk that isn't there now, it can still come back.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => path.parent().is_some_and(Path::exists),
+                Err(_) => false,
+            };
+            if is_abandoned {
+                crate::remove_if_there(path)?;
+                self.forget_file(&name)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn unfinished_files(db: &Connection) -> Result<Vec<String>> {
+    let mut query = db.prepare("SELECT path FROM unfinished_files")?;
+    Ok(query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+}

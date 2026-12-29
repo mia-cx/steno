@@ -1,0 +1,141 @@
+//! What Tab learns from the owner's writing.
+
+use steno_tab::{By, Time};
+use steno_tab::{Edit, Ending, Episode, How, Learned, Passage, Place, WordModel, describe_voice, recent, similar};
+
+const HOUR: Time = 3_600.0;
+
+fn place(app: &str) -> Place {
+    Place { app: Some(app.into()), ..Place::default() }
+}
+
+fn passage(how: How, before: &str, text: &str, app: &str, at: Time) -> Passage {
+    Passage { how, before: before.into(), text: text.into(), place: place(app), at }
+}
+
+fn model(passages: &[(How, &str, &str, &str)]) -> WordModel {
+    let mut model = WordModel::default();
+    for (how, before, text, app) in passages {
+        model.learn(&passage(*how, before, text, app, 0.0));
+    }
+    model
+}
+
+#[test]
+fn finishes_words_and_phrases_the_owner_repeats() {
+    use How::*;
+    let phrase = (Typed, "can you open a ", "pull request for this", "chat");
+    let name = (Typed, "open ", "StenoTab", "chat");
+    let accent = (Typed, "nog ", "één keer", "chat");
+    type Case<'a> = (&'a str, Vec<(How, &'a str, &'a str, &'a str)>, &'a str, Option<&'a str>);
+    let cases: [Case; 10] = [
+        ("half a word", vec![phrase; 3], "can you open a pull req", Some("uest for this")),
+        ("the next word", vec![phrase; 3], "can you open a pull", Some(" request for this")),
+        ("after a space", vec![phrase; 3], "can you open a ", Some("pull request for this")),
+        ("capitals", vec![name; 3], "open steno", Some("Tab")),
+        ("accents", vec![accent; 2], "nog ee", Some("n keer")),
+        ("only once", vec![(Typed, "hi ", "oneoffname", "chat")], "hi one", None),
+        ("taken once", vec![(Taken, "hi ", "oneoffname", "chat")], "hi one", Some("offname")),
+        (
+            "taken and undone",
+            vec![(Taken, "do ", "anything", "chat"), (Undone, "do ", "anything", "chat")],
+            "do anyt",
+            None,
+        ),
+        // The model learns "request", not the letters that were added.
+        ("the end of a word", vec![(Taken, "pull req", "uest", "chat"); 2], "a pull re", Some("quest")),
+        ("nothing to go on", vec![phrase; 3], "something new ", None),
+    ];
+    for (name, passages, before, expected) in cases {
+        assert_eq!(model(&passages).complete(before, &place("chat"), 1.0).as_deref(), expected, "{name}");
+    }
+}
+
+#[test]
+fn the_app_decides_between_two_equal_words() {
+    let model = model(&[(How::Typed, "pull ", "request", "work"), (How::Typed, "pull ", "requests", "chat")].repeat(3));
+    let complete = |app| model.complete("pull req", &place(app), 1.0);
+    assert_eq!(complete("work").as_deref(), Some("uest"));
+    assert_eq!(complete("chat").as_deref(), Some("uests"));
+    assert_eq!(complete("mail"), None);
+}
+
+#[test]
+fn lists_the_owners_words_with_their_usual_spelling() {
+    let mut model = WordModel::default();
+    model.learn(&passage(How::Taken, "use ", "StenoTab.", "chat", 100.0));
+    model.learn(&passage(How::Typed, "open ", "stenotab", "chat", 200.0));
+    model.learn(&passage(How::Typed, "open ", "mail", "chat", 200.0));
+    let words = model.vocabulary();
+    assert_eq!(words.len(), 2);
+    assert_eq!((words[0].text.as_str(), words[0].evidence, words[0].last_seen), ("StenoTab", 3.5, 200.0));
+}
+
+#[test]
+fn an_episode_teaches_what_was_typed_and_not_what_was_suggested() {
+    let edit = |by, before: &str, inserted: &str| Edit {
+        by,
+        before: before.into(),
+        deleted: String::new(),
+        inserted: inserted.into(),
+        at: 5.0,
+    };
+    let episode = Episode {
+        start: String::new(),
+        end: "see you soon".into(),
+        edits: vec![edit(By::Typed, "", "see "), edit(By::Suggestion, "see ", "you soon"), edit(By::Typed, "see", "")],
+        place: place("chat"),
+        ending: Ending::Sent,
+    };
+    assert_eq!(Learned::Wrote(episode).passages(), [passage(How::Typed, "", "see ", "chat", 5.0)]);
+}
+
+#[test]
+fn recent_examples_count_repeats_once_and_prefer_the_same_app() {
+    let now = 1_000.0 * HOUR;
+    let passages = [
+        passage(How::Taken, "open a pull req", "uest", "chat", now - 2.0 * HOUR),
+        passage(How::Taken, "Open a pull req", "uest", "chat", now - HOUR),
+        passage(How::Typed, "formal greeting", " dear colleague", "work", now),
+        passage(How::Undone, "open a pull req", "uest", "chat", now),
+    ];
+    assert_eq!(recent(&passages, &place("chat"), now), [&passages[1], &passages[2]]);
+    assert_eq!(recent(&passages, &place("work"), now), [&passages[2], &passages[1]]);
+}
+
+#[test]
+fn similar_examples_are_about_the_same_thing() {
+    let passages = [
+        (passage(How::Taken, "dinner recipe", " with garlic", "chat", 0.0), vec![0.0, 1.0, 0.0]),
+        (passage(How::Taken, "the permission", " stopped working", "chat", 0.0), vec![1.0, 0.0, 0.0]),
+        (passage(How::Taken, "from another model", "", "chat", 0.0), vec![1.0, 0.0]),
+        (passage(How::Undone, "the permission", " was refused", "chat", 0.0), vec![1.0, 0.0, 0.0]),
+    ];
+    let vectors = passages.iter().map(|(passage, vector)| (passage, vector.as_slice()));
+    assert_eq!(similar(vectors, &[0.95, 0.05, 0.0], &place("chat"), 0.0), [&passages[1].0]);
+}
+
+#[test]
+fn describes_how_the_owner_writes() {
+    let texts = [
+        "yeah that's fixed now",
+        "can you open the pullRequest?",
+        "i don't think that's right?",
+        "what's the llama.cpp status?",
+        "yep that's good",
+        "could you check OAuthToken?",
+        "i'll do that later",
+        "does SwiftUI still do this?",
+        "nah that's fine 🎉",
+        "can we ship it?",
+    ];
+    assert_eq!(describe_voice(texts[..9].iter().copied()), None, "too few texts");
+    assert_eq!(
+        describe_voice(texts).unwrap(),
+        "I usually write short, direct messages. I often start casual writing in lowercase. \
+         I use contractions frequently. I often ask direct questions. I sometimes use emoji. \
+         I use technical terms and identifier-style casing when they are relevant."
+    );
+    let formal = describe_voice(["Thank you for the report, I will read it tomorrow."; 10]).unwrap();
+    assert_eq!(formal, "I usually write concise, medium-length text.");
+}

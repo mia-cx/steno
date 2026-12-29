@@ -1,0 +1,82 @@
+mod common;
+
+use std::{fs, path::Path, thread, time::Duration};
+
+use common::{Keys, day, files, turn};
+use steno_core::transcript::{SpeakerId, TurnId};
+use steno_store::{CallId, Note, Store};
+
+fn example(folder: &Path) -> (Store, CallId) {
+    let mut store = Store::open(&folder.join("store"), &Keys(folder.join("keys"))).unwrap();
+    let call = store.start_call("Budget: Q1/Q2", day(0)).unwrap();
+    let [mic, teams] = ["Mic", "Teams"].map(|name| store.add_source(call, name).unwrap());
+    for (source, second, text) in [(mic, 0, "um we need more"), (teams, 65, "How much?")] {
+        store.save_heard(call, source, &turn(source, 0, 0, second, text)).unwrap();
+    }
+    store.save_cleaned(call, TurnId { source: mic, number: 0 }, "We need more.").unwrap();
+    store.name_speaker(call, SpeakerId { source: mic, number: 0 }, "Anna").unwrap();
+    let turn = Some(TurnId { source: teams, number: 0 });
+    store.save_notes(call, &[Note { text: "- Find out how much".into(), turn, is_from_owner: false }]).unwrap();
+    let vault = folder.join("vault");
+    fs::create_dir(vault).unwrap();
+    (store, call)
+}
+
+#[test]
+fn a_call_becomes_a_readable_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, call) = example(folder.path());
+    let path = store.write_markdown(call, &folder.path().join("vault")).unwrap();
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("20") && name.ends_with(" Budget Q1 Q2.md"), "{name}");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("---\nsteno: ") && text.contains("\n---\n\n# Budget: Q1/Q2\n"), "{text}");
+    let body = "## Notes\n\n- Find out how much (1:05)\n\n## Transcript\n\n\
+        **Anna** (0:00): We need more.\n\n**Speaker 1 (Teams)** (1:05): How much?\n";
+    assert!(text.ends_with(body), "{text}");
+}
+
+#[test]
+fn the_file_only_changes_when_the_call_does() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, call) = example(folder.path());
+    let vault = folder.path().join("vault");
+    let path = store.write_markdown(call, &vault).unwrap();
+    let written = fs::metadata(&path).unwrap().modified().unwrap();
+    thread::sleep(Duration::from_millis(20));
+    assert_eq!(store.write_markdown(call, &vault).unwrap(), path);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), written);
+
+    // A new title changes the text and not the name, so links to it keep working.
+    store.rename_call(call, "Costs").unwrap();
+    assert_eq!(store.write_markdown(call, &vault).unwrap(), path);
+    assert!(fs::read_to_string(&path).unwrap().contains("# Costs"));
+    assert_eq!(files(&vault).len(), 1);
+}
+
+#[test]
+fn a_file_that_steno_did_not_write_stays() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, call) = example(folder.path());
+    let vault = folder.path().join("vault");
+    // The owner changes Steno's file, and it becomes theirs.
+    let path = store.write_markdown(call, &vault).unwrap();
+    let changed = fs::read_to_string(&path).unwrap() + "\nMy own thoughts\n";
+    fs::write(&path, &changed).unwrap();
+    let second = store.write_markdown(call, &vault).unwrap();
+    assert_ne!(second, path);
+    assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+    // Later changes go to the second one.
+    store.rename_call(call, "Costs").unwrap();
+    assert_eq!(store.write_markdown(call, &vault).unwrap(), second);
+    assert_eq!(files(&vault).len(), 2);
+
+    // The file of another Call with the same title and time isn't this one's either.
+    store.stop_call(call, day(0)).unwrap();
+    let twin = store.start_call("Costs", day(0)).unwrap();
+    store.stop_call(twin, day(0)).unwrap();
+    let last = store.start_call("Costs", day(0)).unwrap();
+    let paths = [twin, last].map(|call| store.write_markdown(call, &vault).unwrap());
+    assert_ne!(paths[0], paths[1]);
+    assert_eq!(files(&vault).len(), 4);
+}

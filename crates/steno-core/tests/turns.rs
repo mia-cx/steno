@@ -1,6 +1,8 @@
 use steno_core::{
     pause::Pauses,
-    transcript::{Activity, SourceId, SpeakerId, Token, Transcript, Turn, TurnChange, TurnId, Update, in_order},
+    transcript::{
+        Activity, Checkpoint, SourceId, SpeakerId, Token, Transcript, Turn, TurnChange, TurnId, Update, in_order,
+    },
     turns::{MOST_VOICES, Turns},
 };
 
@@ -122,21 +124,25 @@ fn the_turns_are_the_same_in_pieces_of_any_size() {
 fn an_update_holds_only_what_is_new() {
     let mut turns = Turns::new(MIC);
     let id = |number| TurnId { source: MIC, number };
-    let update = |changes: &[TurnChange], pending: &str| Update { changes: changes.to_vec(), pending: pending.into() };
+    let update = |changes: &[TurnChange], pending: &str, words: u64| Update {
+        changes: changes.to_vec(),
+        pending: pending.into(),
+        resume_from: Checkpoint { moment: 0, words },
+    };
 
     let heard = [token("▁Good", 0.2, 0.5), token("▁mor", 0.5, 0.8)];
-    assert_eq!(turns.hear_words(&heard, at(0.8)), update(&[], "Good mor"));
+    assert_eq!(turns.hear_words(&heard, at(0.8)), update(&[], "Good mor", 0));
     let started = TurnChange::Started(turn(0, 0, 0.2, 0.5, "Good"));
-    assert_eq!(turns.hear_voices(&[voice(1, 0.0, 1.0), voice(0, 1.0, 2.0)], at(2.0)), update(&[started], "mor"));
+    assert_eq!(turns.hear_voices(&[voice(1, 0.0, 1.0), voice(0, 1.0, 2.0)], at(2.0)), update(&[started], "mor", 1));
     let grew = TurnChange::Grew { id: id(0), end: at(1.0), text: " morning.".into() };
     let heard = [token("ning.", 0.8, 1.0), token("▁Hi", 1.3, 1.5)];
-    assert_eq!(turns.hear_words(&heard, at(2.0)), update(&[grew], "Hi"));
-    assert_eq!(turns.hear_words(&[], at(2.9)), update(&[], "Hi"));
+    assert_eq!(turns.hear_words(&heard, at(2.0)), update(&[grew], "Hi", 2));
+    assert_eq!(turns.hear_words(&[], at(2.9)), update(&[], "Hi", 2));
     // The silence ends the turn, before anybody says anything else.
     let next =
         [TurnChange::Finished(id(0)), TurnChange::Started(turn(1, 1, 1.3, 1.5, "Hi")), TurnChange::Finished(id(1))];
-    assert_eq!(turns.hear_words(&[], at(3.0)), update(&next, ""));
-    assert_eq!(turns.finish(), update(&[], ""));
+    assert_eq!(turns.hear_words(&[], at(3.0)), update(&next, "", 3));
+    assert_eq!(turns.finish(), update(&[], "", 3));
 }
 
 #[test]
@@ -153,10 +159,78 @@ fn a_word_waits_for_a_voice_that_can_still_come() {
 fn after_a_restart_the_words_model_begins_a_new_word() {
     let (mut turns, mut transcript) = (Turns::one_person(MIC), Transcript::default());
     transcript.apply(turns.hear_words(&[token("▁My", 0.25, 0.5), token("▁name", 0.5, 1.0)], at(1.5)));
-    transcript.apply(turns.restart_words());
+    transcript.apply(turns.restart_words(at(1.8)));
     transcript.apply(turns.hear_words(&[token("Wij", 2.0, 2.5), token("▁hebben", 2.5, 3.0)], at(4.0)));
     transcript.apply(turns.finish());
     assert_eq!(transcript.turns, [turn(0, 0, 0.25, 3.0, "My name Wij hebben")]);
+}
+
+#[test]
+fn words_that_a_crashed_model_gives_again_come_once() {
+    let mut turns = Turns::new(MIC);
+    let mut transcript = Transcript::default();
+    transcript.apply(turns.hear_words(&[token("▁One", 1.0, 1.4), token("▁two", 1.4, 1.8)], at(2.0)));
+    transcript.apply(turns.hear_words(&[token("▁three", 2.0, 2.4), token("▁fo", 2.4, 2.6)], at(2.7)));
+    transcript.apply(turns.hear_voices(&[voice(0, 0.8, 1.7)], at(1.7)));
+    assert_eq!(transcript.growing.as_ref().map(|turn| turn.text.as_str()), Some("One two"));
+    transcript.apply(turns.restart_words(0));
+    // The second time, the model puts the words at slightly other moments.
+    transcript.apply(turns.hear_words(&[token("▁One", 1.05, 1.4), token("▁two", 1.4, 1.85)], at(1.9)));
+    assert_eq!(transcript.pending, "");
+    transcript.apply(turns.hear_words(&[token("▁three", 1.75, 2.4), token("▁fo", 2.4, 2.6)], at(2.7)));
+    assert_eq!(transcript.pending, "three fo");
+    transcript.apply(turns.hear_words(&[token("ur", 2.6, 2.9)], at(3.0)));
+    transcript.apply(turns.hear_voices(&[voice(0, 1.7, 3.0)], at(3.0)));
+    transcript.apply(turns.finish());
+    assert_eq!(transcript.turns, [turn(0, 0, 1.0, 2.9, "One two three four")]);
+}
+
+#[test]
+fn after_a_crash_a_word_that_overlaps_a_stored_turn_keeps_its_own_speaker() {
+    // Bob begins while Ann's last word still sounds, and his first word waits for its Speaker when the app crashes.
+    let voices = [voice(0, 0.85, 3.85), voice(0, 7.85, 8.07), voice(1, 8.07, 8.3)];
+    let words = [token("▁So", 1.0, 1.6), token("▁then", 1.6, 2.2), token("▁I", 2.2, 2.8), token("▁say", 2.8, 3.4)];
+    let last = [token("▁Ann", 8.0, 8.4), token("▁Bob", 8.22, 8.7)];
+    let mut turns = Turns::new(MIC);
+    let mut transcript = Transcript::default();
+    transcript.apply(turns.hear_words(&words, at(7.0)));
+    transcript.apply(turns.hear_words(&last, at(8.8)));
+    let update = turns.hear_voices(&voices, at(8.3));
+    let resume_from = update.resume_from;
+    transcript.apply(update);
+    assert_eq!(transcript.growing.as_ref().map(|turn| turn.text.as_str()), Some("Ann"));
+    let stored: Vec<Turn> = transcript.turns.iter().cloned().chain(transcript.growing.take()).collect();
+
+    let mut resumed = Turns::new(MIC).resume(&stored, resume_from);
+    let mut after = Transcript::default();
+    for (words, until) in [(&words[..], 7.0), (&last[..], 12.0)] {
+        after.apply(resumed.hear_words(words, at(until)));
+    }
+    after.apply(resumed.hear_voices(&voices, at(12.0)));
+    after.apply(resumed.finish());
+    assert_eq!(after.turns, [turn(2, 1, 8.22, 8.7, "Bob")]);
+}
+
+#[test]
+fn the_moment_to_resume_from_leaves_no_word_and_no_voice_out() {
+    let resume_from = |turns: &mut Turns, waits_for_voices: bool| {
+        let mut moments = vec![
+            turns.hear_words(&[token("▁One", 9.0, 9.4)], at(9.6)).resume_from.moment,
+            turns.restart_words(at(10.0)).resume_from.moment,
+            turns.hear_words(&[token("▁two", 10.5, 10.9)], at(11.0)).resume_from.moment,
+        ];
+        if waits_for_voices {
+            moments.push(turns.hear_voices(&[voice(0, 8.8, 10.8)], at(11.0)).resume_from.moment);
+        }
+        moments.push(turns.hear_words(&[token("▁three", 13.0, 13.4)], at(13.5)).resume_from.moment);
+        if waits_for_voices {
+            moments.push(turns.hear_voices(&[voice(0, 12.8, 13.3)], at(14.0)).resume_from.moment);
+        }
+        moments
+    };
+    assert_eq!(resume_from(&mut Turns::one_person(MIC), false), [0, at(10.0), at(10.0), at(10.0)]);
+    // First "One" waits for its Speaker, and then "two", which needs voices from before the model started afresh.
+    assert_eq!(resume_from(&mut Turns::new(MIC), true), [0, 0, 0, 0, at(10.0), at(10.0)]);
 }
 
 #[test]
@@ -249,7 +323,7 @@ fn a_stored_call_goes_on_with_its_own_turns_and_speakers() {
 
     // Where the voices model gets the audio from, and who it then finds.
     for (replayed_from, bob, cas) in [(Some(0.0), 9, 10), (Some(15.0), 9, 10), (None, 10, 11)] {
-        let mut turns = Turns::new(MIC).resume(&stored, at(30.0));
+        let mut turns = Turns::new(MIC).resume(&stored, Checkpoint { moment: at(30.0), words: 0 });
         if let Some(from) = replayed_from {
             turns.restart_voices(at(from));
         }
@@ -261,7 +335,8 @@ fn a_stored_call_goes_on_with_its_own_turns_and_speakers() {
         assert_eq!(transcript.turns, expected, "{replayed_from:?}");
     }
 
-    let mut one_person = Turns::one_person(MIC).resume(&[turn(6, 0, 1.0, 2.0, "Hello")], at(3.0));
+    let mut one_person =
+        Turns::one_person(MIC).resume(&[turn(6, 0, 1.0, 2.0, "Hello")], Checkpoint { moment: at(3.0), words: 0 });
     let update = one_person.hear_words(&[token("▁again", 3.1, 3.5)], at(5.0));
     let next = turn(7, 0, 3.1, 3.5, "again");
     assert_eq!(update.changes, [TurnChange::Started(next.clone()), TurnChange::Finished(next.id)]);

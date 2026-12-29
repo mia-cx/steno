@@ -1,0 +1,19 @@
+{
+  "name": "steno-obsidian",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.31.0",
+  "scripts": {
+    "build": "tsc && esbuild src/main.ts --bundle --format=cjs --target=es2021 --external:obsidian --minify --outfile=main.js",
+    "check": "pnpm build && vitest run",
+    "test": "vitest"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "moment": "^2.31.0",
+    "obsidian": "^1.16.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

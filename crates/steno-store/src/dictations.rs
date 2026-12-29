@@ -1,0 +1,81 @@
+//! What the owner dictated, and what Tab learned from.
+
+use std::time::SystemTime;
+
+use rusqlite::{Row, params};
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::{Result, Store, found, from_millis, to_millis};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DictationId(pub(crate) i64);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dictation {
+    pub id: DictationId,
+    /// The app that the text was for.
+    pub app: String,
+    pub at: SystemTime,
+    /// As the speech model heard it. Empty until it is saved, so after a crash the sound can still become text.
+    pub raw: String,
+    pub cleaned: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LearnedId(i64);
+
+impl Store {
+    /// Call this before recording, so that the sound of a dictation that crashes can be found again.
+    pub fn start_dictation(&self, app: &str, at: SystemTime) -> Result<DictationId> {
+        self.db.execute("INSERT INTO dictations (app, at) VALUES (?1, ?2)", params![app, to_millis(at)])?;
+        Ok(DictationId(self.db.last_insert_rowid()))
+    }
+
+    pub fn save_dictation(&self, id: DictationId, raw: &str, cleaned: &str) -> Result<()> {
+        let sql = "UPDATE dictations SET raw = ?2, cleaned = ?3 WHERE id = ?1";
+        found(self.db.execute(sql, params![id.0, raw, cleaned])?)
+    }
+
+    /// The newest ones first.
+    pub fn dictations(&self, most: usize) -> Result<Vec<Dictation>> {
+        let mut query = self.db.prepare("SELECT * FROM dictations ORDER BY at DESC, id DESC LIMIT ?1")?;
+        Ok(query.query_map([most], dictation)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn dictation(&self, id: DictationId) -> Result<Dictation> {
+        let mut query = self.db.prepare("SELECT * FROM dictations WHERE id = ?1")?;
+        Ok(query.query_row([id.0], dictation)?)
+    }
+
+    /// Keeps something that Tab learned from. What that looks like is up to `steno-tab`.
+    pub fn add_learned(&self, learned: &impl Serialize) -> Result<LearnedId> {
+        self.db.execute("INSERT INTO learned (value) VALUES (?1)", [serde_json::to_string(learned)?])?;
+        Ok(LearnedId(self.db.last_insert_rowid()))
+    }
+
+    /// Everything Tab learned from, the oldest first.
+    pub fn learned<T: DeserializeOwned>(&self) -> Result<Vec<(LearnedId, T)>> {
+        let mut query = self.db.prepare("SELECT id, value FROM learned ORDER BY id")?;
+        let mut rows = query.query([])?;
+        let mut learned = Vec::new();
+        while let Some(row) = rows.next()? {
+            learned.push((LearnedId(row.get(0)?), serde_json::from_str(&row.get::<_, String>(1)?)?));
+        }
+        Ok(learned)
+    }
+
+    pub fn delete_learned(&self, id: LearnedId) -> Result<()> {
+        found(self.db.execute("DELETE FROM learned WHERE id = ?1", [id.0])?)?;
+        self.empty_log()
+    }
+}
+
+fn dictation(row: &Row) -> rusqlite::Result<Dictation> {
+    Ok(Dictation {
+        id: DictationId(row.get("id")?),
+        app: row.get("app")?,
+        at: from_millis(row.get("at")?),
+        raw: row.get("raw")?,
+        cleaned: row.get("cleaned")?,
+    })
+}
