@@ -110,7 +110,10 @@ async fn a_thread_continues_with_only_what_is_new_and_stops() {
             looks.fetch_add(1, Ordering::Relaxed);
             json!({ "status": "interrupt_requested" })
         }
-        "t3_thread_wait" => json!({ "status": if looks.load(Ordering::Relaxed) < 2 { "running" } else { "interrupted" } }),
+        "t3_thread_wait" => {
+            let running = looks.load(Ordering::Relaxed) < 2;
+            json!({ "status": if running { "running" } else { "interrupted" }, "timedOut": running })
+        }
         _ => json!({}),
     })
     .await;
@@ -123,6 +126,58 @@ async fn a_thread_continues_with_only_what_is_new_and_stops() {
     // Not before T3 Code said that the turn ended.
     assert_eq!(calls(&server, "t3_thread_interrupt"), [(); 2].map(|()| json!({ "threadId": "t1", "runId": "r2" })));
     assert!(calls(&server, "t3_thread_read").iter().any(|read| read["afterPosition"] == 7));
+}
+
+/// Proves that a stop also ends what the agent handed to other threads, and waits for that.
+#[tokio::test]
+async fn an_own_thread_stops_with_all_that_it_handed_out() {
+    let stops = AtomicUsize::new(0);
+    let server = t3(move |tool, _| match tool {
+        "t3_thread_launch" => json!({ "threadId": "t1", "runId": "r1" }),
+        "t3_thread_interrupt" => {
+            stops.fetch_add(1, Ordering::Relaxed);
+            json!({ "status": "interrupt_requested" })
+        }
+        // The turn itself ends at once, and the other threads a little later.
+        "t3_thread_wait" => match stops.load(Ordering::Relaxed) {
+            0 => json!({ "status": "running", "timedOut": true }),
+            stops => json!({ "status": "interrupted", "timedOut": stops < 2 }),
+        },
+        _ => json!({ "thread": {}, "items": [] }),
+    })
+    .await;
+    let mut reply = T3::new(&server.url, "token").unwrap().ask(new_thread());
+    assert!(matches!(soon(reply.next()).await, Some(Event::Started(_))));
+    soon(reply.stop()).await.unwrap();
+    assert_eq!(calls(&server, "t3_thread_interrupt"), [(); 2].map(|()| json!({ "threadId": "t1", "stop": true })));
+    assert_eq!(calls(&server, "t3_thread_wait").last().unwrap()["untilDelegatedWorkSettled"], true);
+}
+
+/// Proves that Steno leaves other work in somebody else's thread alone, and says what it couldn't stop.
+#[tokio::test]
+async fn work_handed_out_in_a_continued_thread_may_go_on() {
+    // The second T3 Code doesn't say whether anything goes on.
+    for timed_out in [json!(true), Value::Null] {
+        let stopped = AtomicUsize::new(0);
+        let server = t3(move |tool, _| match tool {
+            "t3_thread_send" => json!({ "threadId": "t1", "runId": "r2" }),
+            "t3_thread_interrupt" => {
+                stopped.store(1, Ordering::Relaxed);
+                json!({ "status": "interrupt_requested" })
+            }
+            "t3_thread_wait" if stopped.load(Ordering::Relaxed) == 1 => {
+                json!({ "status": "interrupted", "timedOut": timed_out })
+            }
+            "t3_thread_wait" => json!({ "status": "running", "timedOut": true }),
+            _ => json!({ "thread": {}, "items": [] }),
+        })
+        .await;
+        let task = T3Task { prompt: "More".into(), thread: T3Thread::Continue("t1".into()) };
+        let mut reply = T3::new(&server.url, "token").unwrap().ask(task);
+        assert!(matches!(soon(reply.next()).await, Some(Event::Started(_))));
+        assert!(matches!(soon(reply.stop()).await, Err(Error::MayStillRun)));
+        assert_eq!(calls(&server, "t3_thread_interrupt"), [json!({ "threadId": "t1", "runId": "r2" })]);
+    }
 }
 
 /// Proves that a stop which T3 Code can't confirm isn't reported as one.
@@ -150,8 +205,11 @@ async fn an_unconfirmed_stop_is_reported() {
         _ => Value::Null,
     })
     .await;
-    let reply = T3::new(&blind.url, "token").unwrap().ask(new_thread());
-    assert!(matches!(failure(reply).await, Error::MayStillRun));
+    let mut reply = T3::new(&blind.url, "token").unwrap().ask(new_thread());
+    assert!(matches!(soon(reply.next()).await, Some(Event::Started(_))));
+    assert!(matches!(soon(reply.next()).await, Some(Event::End(Err(Error::MayStillRun)))));
+    // Reading the end doesn't make it any more certain.
+    assert!(matches!(soon(reply.stop()).await, Err(Error::MayStillRun)));
 }
 
 #[tokio::test]

@@ -25,6 +25,8 @@ const STOPPING: Duration = Duration::from_secs(30);
 ///
 /// It does the work in a thread that the owner can follow there. No mode of T3 Code keeps an agent within one folder,
 /// so this is for work that the owner hands over with a click.
+///
+/// An agent can hand work to other threads, which goes on after its own answer. Only a stop before that answer ends it.
 #[derive(Clone)]
 pub struct T3 {
     client: Client,
@@ -192,6 +194,7 @@ impl Session<'_> {
     /// Hands over the message.
     async fn begin(&self, task: T3Task) -> Result<Turn<'_>, Error> {
         let mut position = json!(-1);
+        let own = matches!(task.thread, T3Thread::New { .. });
         let begun = match task.thread {
             T3Thread::New { title, project, model, mode } => {
                 let mut thread = json!({ "title": title, "message": task.prompt, "runtimeMode": mode.name() });
@@ -214,7 +217,7 @@ impl Session<'_> {
             }
         };
         let thread = text(&begun["threadId"]).into();
-        Ok(Turn { session: self, thread, run: begun["runId"].clone(), position, ended: false })
+        Ok(Turn { session: self, thread, run: begun["runId"].clone(), position, ended: false, own })
     }
 }
 
@@ -227,6 +230,8 @@ struct Turn<'a> {
     position: Value,
     /// Whether T3 Code said that it is over.
     ended: bool,
+    /// Whether Steno started the thread.
+    own: bool,
 }
 
 impl Turn<'_> {
@@ -234,8 +239,8 @@ impl Turn<'_> {
         let mut questions = Questions::default();
         let mut approval = false;
         loop {
-            let status = tokio::select! {
-                status = self.wait() => status?,
+            let state = tokio::select! {
+                state = self.wait() => state?,
                 answer = link.answered() => {
                     if let Some((request, answers)) = questions.answer(answer) {
                         let answer = json!({ "threadId": self.thread, "action": "respond", "requestId": request, "answers": answers });
@@ -244,9 +249,10 @@ impl Turn<'_> {
                     continue;
                 }
             };
-            self.ended = has_ended(&status);
+            let status = text(&state["status"]);
+            self.ended = has_ended(status);
             let thread = self.read(link).await?;
-            match status.as_str() {
+            match status {
                 "completed" => return Ok(false),
                 "failed" => return Err(Error::Failed(NAME)),
                 _ if self.ended => return Err(Error::Stopped),
@@ -273,21 +279,37 @@ impl Turn<'_> {
         }
     }
 
-    /// Waits a while for the end, and returns the status.
-    async fn wait(&self) -> Result<String, Error> {
+    /// Waits a while for the end of the turn, and returns how it stands.
+    async fn wait(&self) -> Result<Value, Error> {
         let wait = json!({ "threadId": self.thread, "runId": self.run, "timeoutMs": LOOK_EVERY.as_millis() as u64 });
-        Ok(text(&self.session.call("t3_thread_wait", wait).await?["status"]).into())
+        self.session.call("t3_thread_wait", wait).await
     }
 
-    /// Stops the agent, or takes the message back when it still waits its turn. T3 Code answers before that is done, so
-    /// this waits for the end itself.
+    /// Stops the agent and waits for the end, because T3 Code answers before that.
+    ///
+    /// Steno's own thread stops as a whole, with everything it handed to other threads. In a thread that Steno only
+    /// continued, somebody else's work can run too. There it stops its own turn, or takes the message back when that
+    /// still waits. What the turn handed out can't be stopped apart, so then the work may go on.
     async fn stop(&self) -> Result<(), Error> {
+        let (order, mut wait) = if self.own {
+            (json!({ "threadId": self.thread, "stop": true }), json!({ "threadId": self.thread }))
+        } else {
+            let turn = json!({ "threadId": self.thread, "runId": self.run });
+            (turn.clone(), turn)
+        };
+        wait["untilDelegatedWorkSettled"] = true.into();
+        wait["timeoutMs"] = (LOOK_EVERY.as_millis() as u64).into();
         loop {
             // Fails when the turn just ended, which the status then tells.
-            let turn = json!({ "threadId": self.thread, "runId": self.run });
-            let _ = self.session.call("t3_thread_interrupt", turn).await;
-            if has_ended(&self.wait().await?) {
-                return Ok(());
+            let _ = self.session.call("t3_thread_interrupt", order.clone()).await;
+            let state = self.session.call("t3_thread_wait", wait.clone()).await?;
+            if has_ended(text(&state["status"])) {
+                if state["timedOut"] == false {
+                    return Ok(());
+                }
+                if !self.own {
+                    return Err(Error::MayStillRun);
+                }
             }
             sleep(LOOK_AGAIN).await;
         }

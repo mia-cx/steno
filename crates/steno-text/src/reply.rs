@@ -43,7 +43,8 @@ pub struct Reply {
     answers: mpsc::UnboundedSender<(String, String)>,
     /// Dropping this is the sign to stop.
     stop: oneshot::Sender<()>,
-    work: JoinHandle<()>,
+    /// Ends with whether the work is really over.
+    work: JoinHandle<Result<(), Error>>,
 }
 
 impl Reply {
@@ -71,15 +72,9 @@ impl Reply {
 
     /// Stops the work. When this returns, nothing of it runs any more. Only T3 Code can fail to confirm that, and then
     /// it is [`Error::MayStillRun`].
-    pub async fn stop(mut self) -> Result<(), Error> {
+    pub async fn stop(self) -> Result<(), Error> {
         drop(self.stop);
-        let _ = self.work.await;
-        while let Some(event) = self.events.recv().await {
-            if let Event::End(Err(Error::MayStillRun)) = event {
-                return Err(Error::MayStillRun);
-            }
-        }
-        Ok(())
+        self.work.await.unwrap_or(Err(Error::MayStillRun))
     }
 
     /// Runs `work`, which says at the end whether the answer was cut off. It gets the sign to stop, and has to clean up
@@ -98,7 +93,9 @@ impl Reply {
         let work = tokio::spawn(async move {
             let (link, result) = work.await;
             let Link { events, text, .. } = link;
+            let over = if matches!(result, Err(Error::MayStillRun)) { Err(Error::MayStillRun) } else { Ok(()) };
             let _ = events.send(Event::End(result.map(|cut_off| Answer { text, cut_off })));
+            over
         });
         Self { events, answers, stop, work }
     }
