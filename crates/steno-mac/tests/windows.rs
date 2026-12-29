@@ -1,8 +1,15 @@
 //! Proves writing, checking, reading and the clipboard's return in windows of our own.
 //!
-//! The windows stay at the back and never take the focus, clipboards are private, and no key is pressed. AppKit needs
-//! the main thread, so this has a `main` of its own. macOS answers questions about our own process on the asking
-//! thread, so those parts stay on the main thread. The parts run side by side, each in its own process.
+//! Somebody works on this Mac meanwhile, so nothing here may take the focus or a key press:
+//! - macOS counts the test as a program without a face, which can't come to the front.
+//! - It handles no events. With them, AppKit brought it to the front by itself right after it launched, now and then,
+//!   though its windows only opened at the back.
+//! - Its windows are never shown, and they refuse to become the active one.
+//! - It looks every 50 milliseconds which app is in front, and ends at once if it is this one.
+//!
+//! Clipboards are private, and no key is pressed. AppKit needs the main thread, so this has a `main` of its own. macOS
+//! answers questions about our own process on the asking thread, so those parts stay on the main thread. The parts run
+//! side by side, each in its own process. Name some to run only those: `-- engine-1 rest`.
 //!
 //! The last part crosses into another process, which needs the owner's permission. Without it, that part is skipped.
 use dispatch2::run_on_main;
@@ -11,10 +18,8 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::ProtocolObject,
 };
 use objc2_app_kit::*;
-use objc2_foundation::{
-    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
-    ns_string,
-};
+use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
+use objc2_foundation::{NSArray, NSData, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string};
 use std::{
     cell::{Cell, RefCell},
     ffi::{CString, c_char, c_void},
@@ -58,6 +63,12 @@ define_class!(
     unsafe impl NSObjectProtocol for Field {}
 
     impl Field {
+        /// No key belongs here, so the first one ends the test. It isn't looked at.
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, _: &NSEvent) {
+            give_up();
+        }
+
         #[unsafe(method(setAccessibilitySelectedText:))]
         fn write(&self, text: Option<&NSString>) {
             WRITES.fetch_add(1, Ordering::Relaxed);
@@ -118,27 +129,54 @@ fn main_thread() -> MainThreadMarker {
     MainThreadMarker::new().expect("main thread")
 }
 
-fn start_app() -> Retained<NSApplication> {
+fn start_app() {
     let app = NSApplication::sharedApplication(main_thread());
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    // Before anything else, so that the launch can't bring it to the front.
+    app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    assert_eq!(app.activationPolicy(), NSApplicationActivationPolicy::Prohibited);
+    std::thread::spawn(|| {
+        loop {
+            if front_process() == Some(std::process::id() as i32) {
+                give_up();
+            }
+            std::thread::sleep(LOOK);
+        }
+    });
+    // Accessibility only answers after this.
     app.finishLaunching();
-    app
 }
 
-/// Lets AppKit work for a while. Off the main thread it only waits.
+/// Ends this process at once, before it can take any more of what the owner types.
+fn give_up() -> ! {
+    println!("FAIL the test came to the front, so it stopped");
+    std::process::exit(1)
+}
+
+const LOOK: Duration = Duration::from_millis(50);
+
+/// Asks macOS itself, because AppKit's answer can be old.
+fn front_process() -> Option<i32> {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn GetFrontProcess(process: *mut [u32; 2]) -> i16;
+        fn GetProcessPID(process: *const [u32; 2], pid: *mut i32) -> i32;
+    }
+    let (mut process, mut pid) = ([0; 2], 0);
+    // SAFETY: both pointers are to values on our stack, of the sizes that these functions fill.
+    let is_known = unsafe { GetFrontProcess(&mut process) == 0 && GetProcessPID(&process, &mut pid) == 0 };
+    is_known.then_some(pid)
+}
+
+/// Lets macOS deliver questions, notices and clipboard requests for a while, but no events such as keys. Off the main
+/// thread it only waits.
 fn pump(time: Duration) {
-    let Some(mtm) = MainThreadMarker::new() else { return std::thread::sleep(time) };
-    let app = NSApplication::sharedApplication(mtm);
+    if MainThreadMarker::new().is_none() {
+        return std::thread::sleep(time);
+    }
     let end = Instant::now() + time;
     while Instant::now() < end {
-        let until = NSDate::dateWithTimeIntervalSinceNow(0.001);
-        // SAFETY: a constant of Foundation.
-        let mode = unsafe { NSDefaultRunLoopMode };
-        if let Some(event) =
-            app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true)
-        {
-            app.sendEvent(&event);
-        }
+        // SAFETY: a constant of Core Foundation.
+        CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.001, false);
     }
 }
 
@@ -151,28 +189,50 @@ fn elsewhere<T: Send + 'static>(ask: impl FnOnce() -> T + Send + 'static) -> T {
     answer.join().expect("no panic in the question")
 }
 
-/// A window behind all others.
-fn window(content: &NSView) -> Retained<NSWindow> {
+define_class!(
+    // SAFETY: the overridden methods keep to AppKit's rules, and the class adds no `drop`.
+    #[unsafe(super(NSWindow))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "StenoTestWindow"]
+    struct HiddenWindow;
+
+    impl HiddenWindow {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main(&self) -> bool {
+            false
+        }
+    }
+);
+
+/// A window that is never shown. Its fields answer accessibility all the same.
+fn window(content: &NSView) -> Retained<HiddenWindow> {
     let mtm = main_thread();
     let frame = NSRect::new(NSPoint::new(200., 260.), SIZE);
-    let (style, backing) = (NSWindowStyleMask::Titled, NSBackingStoreType::Buffered);
-    // SAFETY: we keep the window ourselves, so AppKit may not release it when it closes.
-    let window = unsafe {
-        let window =
-            NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), frame, style, backing, false);
+    let (style, backing) = (NSWindowStyleMask::Borderless, NSBackingStoreType::Buffered);
+    let window = HiddenWindow::alloc(mtm).set_ivars(());
+    // SAFETY: the usual way to make a window. We keep it ourselves, so AppKit may not release it when it closes.
+    let window: Retained<HiddenWindow> = unsafe {
+        let window: Retained<HiddenWindow> =
+            msg_send![super(window), initWithContentRect: frame, styleMask: style, backing: backing, defer: false];
         window.setReleasedWhenClosed(false);
         window
     };
+    window.setAlphaValue(0.);
+    window.setIgnoresMouseEvents(true);
     let page = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0., 0.), SIZE));
     content.setFrame(page.frame());
     page.addSubview(content);
     window.setContentView(Some(&page));
-    window.orderBack(None);
-    pump(Duration::from_millis(200));
+    pump(Duration::from_millis(50));
     window
 }
 
-/// Tells accessibility that this has the focus, without taking it from the owner's app.
+/// Tells accessibility that this has the focus, though it has none and takes none.
 fn focus_on(view: &NSView) {
     let app = NSApplication::sharedApplication(main_thread());
     // SAFETY: a button leaves the answers to a part of itself, and AppKit says which one.
@@ -347,7 +407,8 @@ fn writing(field: &Retained<Field>) {
             field.start(manner, content, at, length);
             let result = fixed().insert(text);
             let is_right = result == Insertion::Confirmed && field.content() == wanted && counts() == way;
-            check(&format!("{name}, {}", if way.0 == 1 { "written" } else { "pasted" }), is_right, (result, counts()));
+            let seen = (result, counts(), field.content() == wanted);
+            check(&format!("{name}, {}", if way.0 == 1 { "written" } else { "pasted" }), is_right, seen);
             board.clearContents();
         }
     }
@@ -532,7 +593,7 @@ fn rest() {
     let result = fixed().insert(SAMPLE);
     // SAFETY: a constant of AppKit.
     let kept = board.stringForType(unsafe { NSPasteboardTypeString }).map(|text| text.to_string());
-    check("a newer copy stays on the clipboard", kept.as_deref() == Some("nieuw"), (result, kept));
+    check("a newer copy stays on the clipboard", kept.as_deref() == Some("nieuw"), result);
     board.clearContents();
 
     // Long texts are read around the cursor only, and never with half an emoji.
@@ -568,7 +629,7 @@ fn rest() {
     NSTextInputClient::unmarkText(&**field);
     let after = fixed().around().expect("a readable field").is_composing;
     let is_right = seen == [(Some(true), "één に".into()), (Some(true), "één にほ".into())] && after != Some(true);
-    check("letters that are being put together are reported", is_right, (seen, after));
+    check("letters that are being put together are reported", is_right, (seen.map(|(composing, _)| composing), after));
 
     // The keys, looked at the way an app sees them, without sending them.
     let events = steno_mac::paste_events(mtm).map(|events| events.map(|event| NSEvent::eventWithCGEvent(&event)));
@@ -693,7 +754,7 @@ fn shortcuts(mtm: MainThreadMarker) {
 
 /// A window in a process of its own, which does what the lines on its input say.
 fn window_process() {
-    let app = start_app();
+    start_app();
     let field = Field::new(true, main_thread());
     let window = window(&field);
     window.makeFirstResponder(Some(&field));
@@ -715,7 +776,7 @@ fn window_process() {
         let order = match orders.try_recv() {
             Ok(order) => order,
             Err(mpsc::TryRecvError::Empty) => continue,
-            Err(mpsc::TryRecvError::Disconnected) => return app.terminate(None),
+            Err(mpsc::TryRecvError::Disconnected) => return,
         };
         match order.split_once(' ').unwrap_or((&order, "")) {
             ("takes", content) => field.start(Manner::Takes, content, 3, 0),
@@ -917,14 +978,19 @@ fn main() {
         }
         "window" => return window_process(),
         "asks" => ask_without_permission(word(1).parse().expect("a process")),
-        "engine-1" => return engine(false),
-        "engine-2" => return engine(true),
-        "rest" => return rest(),
-        "crossing" => return crossing(),
+        "part" => match word(1) {
+            "engine-1" => return engine(false),
+            "engine-2" => return engine(true),
+            "rest" => return rest(),
+            "crossing" => return crossing(),
+            part => panic!("no part is called {part}"),
+        },
         _ => {}
     }
-    let parts = ["engine-1", "engine-2", "rest", "crossing"];
-    let started = parts.map(|part| (part, this_program().arg(part).stdout(Stdio::piped()).spawn().expect("a part")));
+    let wanted = |part: &&str| arguments.is_empty() || arguments.iter().any(|argument| argument == part);
+    let parts: Vec<_> = ["engine-1", "engine-2", "rest", "crossing"].into_iter().filter(wanted).collect();
+    let start = |part| (part, this_program().args(["part", part]).stdout(Stdio::piped()).spawn().expect("a part"));
+    let started: Vec<_> = parts.into_iter().map(start).collect();
     let (mut passed, mut is_right) = (0, true);
     for (part, child) in started {
         let output = child.wait_with_output().expect("its output");
