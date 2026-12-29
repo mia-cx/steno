@@ -230,6 +230,35 @@ async fn a_bot_that_was_moved_while_the_network_was_gone_stops_too() {
     assert!(matches!(heard.events.last(), Some(Event::Ended { end: End::Moved(_), .. })));
 }
 
+/// Then nobody leaves, so Textile says nothing.
+#[tokio::test(start_paused = true)]
+async fn a_bot_that_was_moved_out_of_an_empty_channel_stops_too() {
+    let textile = MadeUp::start().await;
+    let mut recording = textile.record(Instant::now()).await;
+    textile.move_bot(Some(ELSEWHERE));
+    textile.pass(Duration::from_secs(40)).await;
+    let mut heard = Heard::default();
+    heard.rest(&mut recording).await;
+    assert!(matches!(heard.events[..], [Event::Ended { end: End::Moved(_), .. }]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_move_is_noticed_later_when_discord_did_not_answer_at_first() {
+    let textile = MadeUp::start().await;
+    textile.arrive(ANNA);
+    let mut recording = textile.record(Instant::now()).await;
+    let mut heard = Heard::default();
+    heard.until(&mut recording, |event| matches!(event, Event::Joined(_))).await;
+    textile.state().broken = Some(503);
+    textile.move_bot(Some(ELSEWHERE));
+    heard.until(&mut recording, |event| matches!(event, Event::Left(ANNA))).await;
+    textile.reach().await;
+    textile.state().broken = None;
+    textile.pass(Duration::from_secs(40)).await;
+    heard.rest(&mut recording).await;
+    assert!(matches!(heard.events.last(), Some(Event::Ended { end: End::Moved(_), .. })));
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_empty_channel_is_still_recorded() {
     let textile = MadeUp::start().await;

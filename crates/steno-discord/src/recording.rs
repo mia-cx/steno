@@ -7,7 +7,7 @@ use steno_core::SAMPLE_RATE;
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinSet,
-    time::{Duration, Instant, timeout},
+    time::{Duration, Instant, sleep, timeout},
 };
 
 use crate::{
@@ -19,6 +19,8 @@ use crate::{
 
 /// How long sound waits for the name of who said it.
 const NAMING: Duration = Duration::from_secs(10);
+/// How often to look where the bot is while nobody is there. Textile doesn't say so when it is moved then.
+const LOOK: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub enum Event {
@@ -180,6 +182,9 @@ impl Recorder {
                         self.known.insert(person.id, person.clone());
                     }
                     self.introduce(person);
+                }
+                () = sleep(LOOK), if self.people.is_empty() => if let Some(end) = self.gone().await {
+                    return Stop::End(end);
                 }
             }
         }
