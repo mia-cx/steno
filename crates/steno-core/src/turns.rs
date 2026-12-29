@@ -37,8 +37,13 @@ pub struct Turns {
     voices: Voices,
     /// Everybody who said something. Their place in this list is their Speaker number.
     speakers: Vec<Person>,
-    /// Whoever said the last word.
+    /// Whoever said the last word in a turn, and when it ended.
     last_person: Person,
+    last_end: u64,
+    /// Words before this moment come from hearing audio again, and are in a turn already.
+    repeats_until: u64,
+    /// When the words model started afresh, as far as that can still be the moment to resume from. Never empty.
+    starts: VecDeque<u64>,
     /// The turn that can still grow, and when its last word ended.
     turn: Option<(TurnId, u64)>,
     turn_count: u32,
@@ -64,6 +69,9 @@ impl Turns {
             voices: Voices::default(),
             speakers: Vec::new(),
             last_person: 0,
+            last_end: 0,
+            repeats_until: 0,
+            starts: VecDeque::from([0]),
             turn: None,
             turn_count: 0,
         }
@@ -74,12 +82,14 @@ impl Turns {
         Self { is_one_person: true, ..Self::new(source) }
     }
 
-    /// Goes on with a recording after the app itself stopped, from the moment `at`. `turns` are the stored ones of this
-    /// Source, with the Speakers that the builder gave them. Turn and Speaker numbers go on after theirs.
+    /// Goes on with a recording after the app itself stopped. `turns` are the stored ones of this Source, with the Speakers
+    /// that the builder gave them, and `resume_from` is from the last [`Update`] that was stored. Turn and Speaker numbers
+    /// go on after theirs.
     ///
-    /// The voices model starts afresh too. To recognise people, call [`restart_voices`](Self::restart_voices) with an
-    /// earlier moment, and give it the audio from there. Otherwise everybody is a new Speaker.
-    pub fn resume(mut self, turns: &[Turn], at: u64) -> Self {
+    /// Give both models the audio from `resume_from` once more. Words that are in a stored turn already are dropped here.
+    /// People are recognised when they talk in audio that is heard again and in a stored turn, so give the voices model
+    /// more to know everybody: call [`restart_voices`](Self::restart_voices) with an earlier moment, up to a minute.
+    pub fn resume(mut self, turns: &[Turn], resume_from: u64) -> Self {
         // Every stored Speaker is the person with the same number.
         let speaker_count = turns.iter().map(|turn| turn.speaker.number + 1).max().unwrap_or(0);
         self.speakers = (0..speaker_count).collect();
@@ -87,11 +97,15 @@ impl Turns {
             self.turn_count = last.id.number + 1;
             self.last_person = last.speaker.number;
         }
+        self.last_end = turns.iter().map(|turn| turn.end).max().unwrap_or(0);
+        self.repeats_until = self.last_end;
         let talked = turns
             .iter()
             .map(|turn| (turn.speaker.number, turn.start.saturating_sub(LATENESS), turn.end.saturating_sub(LATENESS)));
-        self.voices = Voices::resume(talked, speaker_count, at);
-        self.words_heard = at;
+        self.voices = Voices::resume(talked, speaker_count, resume_from.max(self.last_end.saturating_sub(LATENESS)));
+        self.voices.restart(resume_from);
+        self.words_heard = resume_from;
+        self.starts = VecDeque::from([resume_from]);
         self
     }
 
@@ -130,9 +144,16 @@ impl Turns {
         self.settle(false)
     }
 
-    /// Call this after the words model gave its last words and started afresh. What comes next is then a new word.
-    pub fn restart_words(&mut self) -> Update {
+    /// Call this when the words model started afresh and hears the audio from the moment `at` on. What comes next is then a
+    /// new word. That can be audio which it heard before, when the model crashed: words that are in a turn are dropped when
+    /// they come again, and the others are forgotten until they do.
+    pub fn restart_words(&mut self, at: u64) -> Update {
         self.is_open = false;
+        self.waiting.retain(|word| word.start < at);
+        self.repeats_until = self.last_end;
+        self.words_heard = at;
+        self.starts.retain(|start| *start < at);
+        self.starts.push_back(at);
         self.settle(false)
     }
 
@@ -161,6 +182,10 @@ impl Turns {
         while let Some(word) = self.waiting.front() {
             let start = word.start;
             let is_open = self.is_open && self.waiting.len() == 1;
+            if !is_open && self.is_repeat(word) {
+                self.waiting.pop_front();
+                continue;
+            }
             let person = if is_open { Err(NotHeardYet) } else { self.person_of(word, is_final) };
             self.end_turn_before(start, &mut changes);
             let Ok(person) = person else { break };
@@ -173,10 +198,23 @@ impl Turns {
         }
 
         let oldest = self.waiting.front().map_or(self.words_heard, |word| word.start);
-        self.voices.forget_before(oldest.saturating_sub(LATENESS + SEARCH));
+        let needed = oldest.saturating_sub(LATENESS + SEARCH);
+        self.voices.forget_before(needed);
 
-        let pending: Vec<&str> = self.waiting.iter().map(|w| w.text.as_str()).filter(|text| !text.is_empty()).collect();
-        Update { changes, pending: pending.join(" ") }
+        // The voices around a word have to be heard again too, unless there is only one person.
+        let needed = if self.is_one_person { oldest } else { needed };
+        while self.starts.get(1).is_some_and(|next| *next <= needed) {
+            self.starts.pop_front();
+        }
+        let pending = self.waiting.iter().filter(|word| !word.text.is_empty() && !self.is_repeat(word));
+        let pending: Vec<&str> = pending.map(|word| word.text.as_str()).collect();
+        Update { changes, pending: pending.join(" "), resume_from: self.starts[0] }
+    }
+
+    /// Whether a word is in a turn already, because its audio is heard once more. The middle decides, because a model
+    /// doesn't put a word at exactly the same moment each time.
+    fn is_repeat(&self, word: &Word) -> bool {
+        word.start + word.end < self.repeats_until * 2
     }
 
     /// Finishes the turn when the next word can't come before this moment, and that is too long after the last one.
@@ -191,6 +229,7 @@ impl Turns {
             return;
         }
         let is_same_person = std::mem::replace(&mut self.last_person, person) == person;
+        self.last_end = end;
         if let Some((id, last_end)) = &mut self.turn {
             if is_same_person {
                 *last_end = end;

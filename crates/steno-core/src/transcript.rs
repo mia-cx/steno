@@ -75,6 +75,9 @@ pub struct Update {
     pub changes: Vec<TurnChange>,
     /// Replaces the earlier pending text.
     pub pending: String,
+    /// Where to hear the recording again from after a crash, for [`Turns::resume`](crate::turns::Turns::resume). Save it
+    /// in one step with the changes.
+    pub resume_from: u64,
 }
 
 /// The Raw Transcript of one Source.

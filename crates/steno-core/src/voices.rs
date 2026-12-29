@@ -86,7 +86,7 @@ impl Voices {
     }
 
     /// Goes on after an earlier recording that lasted until this moment, from who talked when in it. Everybody in it is
-    /// below `person_count`. The model numbers people afresh, as after a restart.
+    /// below `person_count`. Call [`restart`](Self::restart) next, because the model numbers people afresh.
     pub fn resume(talked: impl Iterator<Item = (Person, u64, u64)>, person_count: u32, until: u64) -> Self {
         let known = (until / FRAME) as usize;
         let mut voices = Self::starting_at(known.saturating_sub((REMEMBERED / FRAME) as usize));
@@ -99,7 +99,6 @@ impl Voices {
                 (frame.people[0], frame.levels[0]) = (person, 1.0);
             }
         }
-        voices.restart(until);
         voices
     }
 
