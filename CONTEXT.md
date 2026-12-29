@@ -40,6 +40,20 @@ _Avoid_: CLI provider, subscription login
 One kind of model work with its own Provider or Harness setting, such as transcribing, cleaning up, taking Notes or making Artifacts.
 _Avoid_: Step, task, pipeline
 
+### Words
+
+**Dictionary**:
+The names and terms that Steno should recognise, shared by all three Modes.
+_Avoid_: Vocabulary, word list, hotwords
+
+**Correction**:
+A word that Steno keeps getting wrong, with the right one. All three Modes use it.
+_Avoid_: Fix, remapping
+
+**Text Replacement**:
+A short spoken phrase that Talk turns into a longer text.
+_Avoid_: Snippet, shortcut, macro
+
 ### Calls
 
 **Call**:

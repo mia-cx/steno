@@ -15,7 +15,7 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - Models run in a helper that Steno starts, so a crashing model doesn't stop a recording.
 - Each Mode can be turned off by itself, which frees its memory and its shortcut. One menu bar icon covers everything, and each Mode can get its own.
 - Other programs can't use Steno's models. Sharing works the other way: Steno uses a model server that already runs.
-- The build order is Talk, then Call, then Tab. Talk proves the mic, local model, clean-up and text insertion. Call builds on it.
+- The build order is Talk, the iPhone app, Call, then Tab. Talk proves the mic, local model, clean-up and text insertion. The iPhone app adds in-person Calls, and Call on the Mac builds on both.
 - Tab replaces StenoTab, the Swift autocomplete app. StenoTab stays as it is until Tab can take over.
 - Steno's settings window and menu bar menu start as copies of StenoTab's, rebuilt in GPUI. Menu items show their current state.
 - macOS on Apple Silicon comes first. Windows and Linux follow, so platform code stays behind a clear boundary.
@@ -25,11 +25,14 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 
 ### iPhone
 
-- The first version is dictation for notes: the owner speaks, and a cleaned note lands in Obsidian or Apple Notes.
+- The first version does two things: dictated notes and in-person Calls.
+- For a dictated note, the owner speaks and a cleaned note lands in Obsidian or Apple Notes.
+- An in-person Call records the people around the phone. It transcribes and separates the Speakers on the phone itself.
+- Speech models on the iPhone run as Core ML on the Neural Engine, because iOS blocks the graphics chip while an app is in the background or the phone is locked. The models are the same as on the Mac: Nemotron Labs Unified for words and Nemotron 3 Diarization for Speakers. This still needs a test on a real iPhone ([issue 26](https://github.com/mia-cx/steno/issues/26)).
 - The Action button is the main way to start a note, from any app and without opening Steno. This still needs a test on a real iPhone.
 - An Obsidian community plugin puts the text at the cursor. Apple Notes has no known plugin system, so Shortcuts adds the text to the end of a chosen note.
 - The Steno app does the recording, because an Obsidian plugin stops recording when the phone locks or Obsidian leaves the screen.
-- In-person Calls, synced transcripts and a dictation keyboard with swipe typing come after that.
+- Synced transcripts and a dictation keyboard with swipe typing come after that.
 - The iPhone app does not record phone or video calls, because iOS gives other apps silence during them.
 - What Steno learns syncs between devices with end-to-end encryption. What the iPhone keyboard learns stays with that keyboard, because App Store rules limit how a keyboard uses what people type.
 - The platform findings are in [issue 24](https://github.com/mia-cx/steno/issues/24).
@@ -38,12 +41,14 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 
 - Everything is local unless the owner picks a cloud model.
 - A default model only has to be good enough for most people: accurate in English, wide in languages, small, and working without setup. No single other language decides it. The owner can switch any model at any time.
+- On first start Steno checks the machine and picks the defaults that suit it, the way games set their video quality on "auto". The owner can run the check again or choose by hand.
+- The default speech model is Nemotron Labs Unified, for both Talk and live Calls. Really limited machines get Whisper small.
 - The default models fit an 8 GB MacBook Air. The candidates are in the [small-model research](https://github.com/mia-cx/steno/blob/research/small-models/docs/research/small-models/small-models.md).
 - For text models, Steno uses a llama server that already runs on this Mac and starts its own when there is none. It checks that the port really answers as llama. A shared llama service gets asked to load Steno's model. A plain server without that model is left alone, and Steno starts its own beside it. Settings can force either choice or name an OpenAI-compatible server elsewhere.
 - Speech models always run inside Steno.
 - Every Stage has its own setting, such as local transcription with cloud Artifacts.
 - The Models page is one table of supported Hugging Face models. It greys out or hides what doesn't work for a Mode or doesn't fit the Mac, and shows which models can learn the owner's style on it.
-- Local speech and text models run from GGUF files, with many models to choose from. Apple Silicon is supported from the start.
+- On the Mac, local speech and text models run from GGUF files, with many models to choose from. Apple Silicon is supported from the start.
 - Cloud models are reached with the owner's API key, or through a Harness such as Claude Code, Codex or T3 Code.
 - Steno drives a Harness the way T3 Code does: it sends context and prompts to the installed tool and never handles its Claude or ChatGPT login.
 - T3 Code is a full Harness. Steno starts a thread in the picked project, or a scratch thread without one, and picks its model and permission mode. The owner approves Steno once inside T3 Code.
@@ -54,6 +59,12 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - Steno keeps everything in one database on the Mac. An optional folder, such as an Obsidian vault, also gets every Call as a Markdown file.
 - The database and the audio are encrypted in a way that works on macOS, Windows and Linux. The key sits in the system's own password store. The Markdown files are plain text.
 - Steno offers to bring over StenoTab's writing history on first start.
+- Dictated text is kept for 90 days and its audio for 7 days. Both can be changed.
+
+### Privacy
+
+- The owner chooses what Steno hides before text goes to a cloud model, with a switch per kind of text. Passwords, keys, bank details, payment cards and ID numbers are hidden by default. Names, dates, addresses, phone numbers and e-mail addresses can be hidden too.
+- The patterns, country formats, name lists and switches come from [topdesk-mcp](https://github.com/mia-cx/topdesk-mcp), ported to Rust.
 
 ### Learning
 
@@ -71,6 +82,7 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - Steno follows the call app's own mute. Muted speech stays out of the Call, so the owner can mute and dictate elsewhere. Unmuted speech goes in, also while dictating.
 - When Steno can't read the mute, it keeps recording, says so, and offers its own mute for that Call.
 - Tab pauses during a Call only when memory is short. Notes then follow after the Call. Larger Macs keep everything on.
+- When a Call starts, Steno reminds the owner to tell people about the recording, with a sentence to paste into the chat. The reminder can be turned off.
 - After a crash, Steno reopens by itself, continues the same Call and marks the gap. It asks before quitting during a Call.
 - The Call window is made of panes that dock, split and stack as tabs, like Ditherette's.
 - It shows the transcript with a switch between raw and cleaned, live Notes, and Artifacts.
@@ -82,7 +94,8 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 ### Talk
 
 - One person speaks, and Steno inserts cleaned text in whichever app has the cursor.
-- Talk has a dictionary, corrections and text replacements, like Wispr Flow and Hex.
+- Talk has a dictionary, corrections and text replacements, like Wispr Flow and Hex. The dictionary holds names and terms to recognise. Corrections fix words that Steno keeps getting wrong. Text replacements turn a short phrase into a longer text.
+- Call and Tab also use the dictionary and corrections. Steno asks before it saves a correction it noticed.
 
 ## Later, not decided
 
