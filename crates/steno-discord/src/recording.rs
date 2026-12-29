@@ -80,6 +80,7 @@ impl Recording {
             people: HashMap::new(),
             known: HashMap::new(),
             asking: JoinSet::new(),
+            looking: JoinSet::new(),
         };
         tokio::spawn(recorder.run(socket, stopped));
         Self { events, stop: Some(stop) }
@@ -123,6 +124,8 @@ struct Recorder {
     /// Everybody whose name was found.
     known: HashMap<Id, Person>,
     asking: JoinSet<Person>,
+    /// The last look at where the bot is. It runs beside the listening, because sound that is read late gets a late place.
+    looking: JoinSet<Option<End>>,
 }
 
 impl Recorder {
@@ -155,9 +158,7 @@ impl Recorder {
             };
             self.send(Event::Back { at: self.samples(socket.heard) });
             // Nobody says so when the bot was moved meanwhile.
-            if let Some(end) = self.gone().await {
-                return end;
-            }
+            self.look();
         }
     }
 
@@ -171,10 +172,8 @@ impl Recorder {
                         self.send_sounds(sounds);
                     }
                     // Anything else is from a newer Textile.
-                    Ok(Message::Text(text)) => if let Ok(change) = serde_json::from_str(&text)
-                        && let Some(end) = self.change(change).await
-                    {
-                        return Stop::End(end);
+                    Ok(Message::Text(text)) => if let Ok(change) = serde_json::from_str(&text) {
+                        self.change(change);
                     }
                 },
                 Some(Ok(person)) = self.asking.join_next() => {
@@ -183,14 +182,13 @@ impl Recorder {
                     }
                     self.introduce(person);
                 }
-                () = sleep(LOOK), if self.people.is_empty() => if let Some(end) = self.gone().await {
-                    return Stop::End(end);
-                }
+                Some(Ok(Some(end))) = self.looking.join_next() => return Stop::End(end),
+                () = sleep(LOOK), if self.people.is_empty() => self.look(),
             }
         }
     }
 
-    async fn change(&mut self, change: Change) -> Option<End> {
+    fn change(&mut self, change: Change) {
         match change {
             Change::Join { user_id } => {
                 self.timeline.join(user_id);
@@ -207,7 +205,7 @@ impl Recorder {
                 self.part(user_id);
                 // Everybody seems to leave when somebody moves the bot.
                 if !is_anybody_left {
-                    return self.gone().await;
+                    self.look();
                 }
             }
             Change::Speaking { user_id, speaking: false } => {
@@ -216,16 +214,12 @@ impl Recorder {
             }
             Change::Speaking { .. } => {}
         }
-        None
     }
 
-    /// Whether the bot is still in the channel. When that can't be asked, the recording goes on.
-    async fn gone(&mut self) -> Option<End> {
-        match self.textile.bot_channel(self.place.server).await {
-            Ok(None) => Some(End::Removed),
-            Ok(Some(channel)) if channel != self.place.channel => Some(End::Moved(Place { channel, ..self.place })),
-            _ => None,
-        }
+    /// Looks whether the bot is still in the channel. An older look doesn't count any more.
+    fn look(&mut self) {
+        self.looking = JoinSet::new();
+        self.looking.spawn(gone(self.textile.clone(), self.place));
     }
 
     /// Tries until it works, or until there is no point.
@@ -267,6 +261,7 @@ impl Recorder {
 
     /// Gives what still waited, and lets everybody leave.
     fn lose(&mut self) {
+        self.looking = JoinSet::new();
         let rest = self.timeline.lose();
         self.send_sounds(rest);
         for who in self.people.keys().copied().collect::<Vec<_>>() {
@@ -291,6 +286,15 @@ impl Recorder {
     fn samples(&self, at: Instant) -> u64 {
         let micros = at.saturating_duration_since(self.began).as_micros() as u64;
         micros * u64::from(SAMPLE_RATE) / 1_000_000
+    }
+}
+
+/// Why the bot isn't in the channel any more. When that can't be asked, the recording goes on.
+async fn gone(textile: Arc<Textile>, place: Place) -> Option<End> {
+    match textile.bot_channel(place.server).await {
+        Ok(None) => Some(End::Removed),
+        Ok(Some(channel)) if channel != place.channel => Some(End::Moved(Place { channel, ..place })),
+        _ => None,
     }
 }
 

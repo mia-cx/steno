@@ -50,6 +50,10 @@ pub struct State {
     pub access_keys: usize,
     /// Answers this instead of anything else.
     pub broken: Option<u16>,
+    /// How many requests got that.
+    pub refused: usize,
+    /// Doesn't say yet where the bot is.
+    pub is_slow: bool,
     /// Why Textile may not listen, as when it can't post its own notice.
     pub refusal: Option<&'static str>,
     /// Knows nothing about when sound was made, like Textile today.
@@ -319,6 +323,9 @@ impl MadeUp {
     async fn serve(self, mut stream: TcpStream) {
         while let Some((path, headers, body)) = request(&mut stream).await {
             let url = Url::parse("http://textile").unwrap().join(&path).unwrap();
+            if body.contains("get_self_voice_state") {
+                self.wait_until(|state| !state.is_slow).await;
+            }
             let is_socket = headers.contains_key("upgrade");
             match self.answer(&url, &headers, &body) {
                 Ok(_) if is_socket => return self.open(stream, &url, &headers["sec-websocket-key"]).await,
@@ -332,6 +339,7 @@ impl MadeUp {
         let mut state = self.state();
         state.access_keys += usize::from(headers.get("cf-access-client-secret").is_some_and(|key| key == "secret"));
         if let Some(status) = state.broken {
+            state.refused += 1;
             return Err(status);
         }
         match url.path() {
@@ -504,7 +512,7 @@ impl State {
 }
 
 pub fn notice() -> Notice {
-    Notice { owner: "Anna".into(), sound_days: Some(30), text_days: None }
+    Notice { owner: "Anna".into(), sound_days: Some(30), text_days: None, cloud: None }
 }
 
 /// Carries bytes one way. While the cable is out they wait, as they do in a real network.

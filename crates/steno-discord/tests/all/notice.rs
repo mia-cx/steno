@@ -7,13 +7,13 @@ use crate::textile::{ANNA, BOT_TOKEN, MadeUp, PLACE, notice};
 
 #[test]
 fn the_notice_says_what_the_settings_say() {
-    let text = |sound_days, text_days| Notice { owner: "Anna".into(), sound_days, text_days }.text();
+    let text = |sound_days, text_days| Notice { sound_days, text_days, ..notice() }.text();
     assert_eq!(
         text(Some(30), None),
         "**Steno is recording this voice channel for Anna.** It writes down who says what.\n\
         - The sound is deleted 30 days after the call.\n\
-        - The text of it is kept until it is deleted by hand.\n\
-        To stay out, press **Opt out here** in the next message. From then on Steno doesn't hear you. What you said \
+        - The transcript, with its notes, is kept until it is deleted by hand.\n\
+        To stay out, press **Opt out here** under this bot's other message. From then on Steno doesn't hear you. What you said \
         before that stays, unless you ask Anna to delete it."
     );
     assert!(text(None, None).contains("The sound is kept until"));
@@ -38,6 +38,23 @@ async fn the_channel_reads_the_notice_before_anybody_is_heard() {
     assert_eq!(message["body"]["content"], notice().text());
     // A name in it can't call anybody.
     assert_eq!(message["body"]["allowed_mentions"]["parse"], serde_json::json!([]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_channel_reads_it_when_text_starts_going_to_a_cloud_model() {
+    let textile = MadeUp::start().await;
+    let _recording = textile.record(Instant::now()).await;
+    let changed = Notice { cloud: Some("Anthropic".into()), ..notice() };
+    textile.steno().tell(PLACE, &changed).await.unwrap();
+    let calls = textile.state().calls.clone();
+    let messages: Vec<_> = calls.iter().filter(|(name, _)| name == "create_message").map(|(_, call)| call).collect();
+    assert_eq!(messages.len(), 2);
+    let sentence = "\n- The transcript is sent to Anthropic to make notes.\nTo stay out";
+    assert!(!messages[0]["body"]["content"].as_str().unwrap().contains("sent to"));
+    assert!(messages[1]["body"]["content"].as_str().unwrap().contains(sentence));
+    assert_eq!(messages[1]["path"]["channel_id"], PLACE.channel.to_string());
+    // The bot goes on listening.
+    assert_eq!(textile.state().bot_channel, Some(PLACE.channel));
 }
 
 #[tokio::test(start_paused = true)]

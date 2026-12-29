@@ -252,11 +252,32 @@ async fn a_move_is_noticed_later_when_discord_did_not_answer_at_first() {
     textile.state().broken = Some(503);
     textile.move_bot(Some(ELSEWHERE));
     heard.until(&mut recording, |event| matches!(event, Event::Left(ANNA))).await;
-    textile.reach().await;
+    textile.wait_until(|state| state.refused > 0).await;
     textile.state().broken = None;
     textile.pass(Duration::from_secs(40)).await;
     heard.rest(&mut recording).await;
     assert!(matches!(heard.events.last(), Some(Event::Ended { end: End::Moved(_), .. })));
+}
+
+#[tokio::test(start_paused = true)]
+async fn looking_where_the_bot_is_holds_up_no_sound() {
+    let textile = MadeUp::start().await;
+    let began = Instant::now();
+    let mut recording = textile.record(began).await;
+    textile.state().is_slow = true;
+    textile.pass(Duration::from_secs(35)).await;
+    textile.arrive(BEN);
+    let spoke = began.elapsed().as_millis() as u64 * 16;
+    let packets = tone(300.0, 50);
+    Speaker::new(BEN).speak(&textile, &packets).await;
+    textile.state().is_slow = false;
+
+    recording.stop();
+    let mut heard = Heard::default();
+    heard.rest(&mut recording).await;
+    assert!(heard.sound(BEN) == decoded(&packets));
+    assert!(heard.starts(BEN)[0].abs_diff(spoke) <= CLOSE);
+    assert!(!heard.events.iter().any(|event| matches!(event, Event::Lost { .. })));
 }
 
 #[tokio::test(start_paused = true)]

@@ -184,6 +184,14 @@ impl Textile {
         }
     }
 
+    /// Posts a new notice in a channel that is being recorded, when something in it changes. Do this before the change, and
+    /// leave things as they are when it fails: nothing may go to a cloud model that people don't know about.
+    pub async fn tell(&self, place: Place, notice: &Notice) -> Result<(), Error> {
+        let body = json!({ "content": notice.text(), "allowed_mentions": { "parse": [] } });
+        let message = json!({ "operationId": "create_message", "path": { "channel_id": place.channel }, "body": body });
+        self.call::<Value>("discord_api_write", message).await.map(|_| ())
+    }
+
     /// Brings the bot into the channel and listens. Everything that can fail comes before the notice, so that the channel
     /// rarely reads about a recording that doesn't start.
     pub(crate) async fn enter(&self, place: Place, notice: Option<&Notice>) -> Result<Socket, Error> {
@@ -199,10 +207,7 @@ impl Textile {
         join(false).await?;
         let socket = self.listen(place.server).await?;
         if let Some(notice) = notice {
-            let body = json!({ "content": notice.text(), "allowed_mentions": { "parse": [] } });
-            let message =
-                json!({ "operationId": "create_message", "path": { "channel_id": place.channel }, "body": body });
-            self.call::<Value>("discord_api_write", message).await?;
+            self.tell(place, notice).await?;
         }
         match join(true).await? {
             Joined { receiving: true, .. } => Ok(socket),
