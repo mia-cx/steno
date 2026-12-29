@@ -22,7 +22,7 @@ pub use listener::{Company, Heard, Listener, Settings};
 pub use recording::RecordingModel;
 pub use speakers::LiveSpeakers;
 pub use voice::LiveVoice;
-pub use words::{Delay, LiveWords};
+pub use words::{Delay, LiveWords, Words};
 
 pub type Result<T> = std::result::Result<T, Error>;
 

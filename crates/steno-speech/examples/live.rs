@@ -65,12 +65,12 @@ fn main() -> Result<()> {
         }
         let new = listener.hear(part)?;
         let arrived = if has("fast") { now } else { start.elapsed() }.as_secs_f64();
-        delays.extend(new.tokens.iter().map(|token| arrived - seconds(token.end)));
+        delays.extend(new.tokens().map(|token| arrived - seconds(token.end)));
         if let Some(second) = &mut second {
             second.hear(part)?;
         }
         if !has("json") {
-            print!("{}", new.tokens.iter().map(|token| token.text.as_str()).collect::<String>());
+            print!("{}", new.tokens().map(|token| token.text.as_str()).collect::<String>());
             std::io::Write::flush(&mut std::io::stdout())?;
         }
         new.tell(&mut turns).into_iter().for_each(|update| transcript.apply(update));

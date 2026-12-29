@@ -15,7 +15,7 @@ use steno_core::{
 };
 
 use crate::{
-    Company, Heard, Settings,
+    Company, Heard, Settings, Words,
     message::{self, FromHelper, Stream, ToHelper, VERSION},
 };
 
@@ -87,7 +87,7 @@ enum Inbox {
         source: SourceId,
         settings: Settings,
         from: u64,
-        known: Option<u64>,
+        earliest: u64,
     },
     Audio(SourceId, Vec<f32>),
     StartAfresh(SourceId),
@@ -145,12 +145,14 @@ impl Client {
         self.send(Inbox::Unload(model));
     }
 
-    /// Starts to listen to a Source, and ends what it heard before. Audio follows from sample `from`.
+    /// Starts to listen to a Source, and ends what it heard before. The words begin at `from`, and so does the audio that
+    /// follows.
     ///
-    /// To go on after the app itself stopped, pass the stored `resume_from` as `from`, and where the last stored token
-    /// starts as `known`. Tokens up to there aren't given again.
-    pub fn listen(&self, source: SourceId, settings: Settings, from: u64, known: Option<u64>) {
-        self.send(Inbox::Start { source, settings, from, known });
+    /// `earliest` is the first moment that the caller has audio of. To go on after the app itself stopped, `from` is the
+    /// moment of the stored [`Checkpoint`](steno_core::transcript::Checkpoint). The client then reads up to a minute
+    /// before that too, to recognise the Speakers.
+    pub fn listen(&self, source: SourceId, settings: Settings, from: u64, earliest: u64) {
+        self.send(Inbox::Start { source, settings, from, earliest });
     }
 
     /// The next audio of a Source, without gaps. After a gap, [`finish`](Self::finish) and listen again.
@@ -290,7 +292,7 @@ impl<O: FnMut(SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Event)> Su
         self.crashes += 1;
         for live in self.streams.values_mut() {
             self.runs += 1;
-            live.helper_lost(self.runs);
+            live.start_over(self.runs);
         }
         for recording in self.recordings.values_mut().filter(|recording| recording.sent.is_some()) {
             recording.sent = None;
@@ -347,9 +349,9 @@ impl<O: FnMut(SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Event)> Su
                 }
                 self.models.remove(&model);
             }
-            Inbox::Start { source, settings, from, known } => {
+            Inbox::Start { source, settings, from, earliest } => {
                 self.runs += 1;
-                self.streams.insert(source, Live::new(self.runs, settings, from, known));
+                self.streams.insert(source, Live::new(self.runs, settings, from, earliest));
             }
             Inbox::Audio(source, samples) => {
                 if let Some(live) = self.streams.get_mut(&source) {
@@ -436,7 +438,7 @@ struct Live {
     settings: Settings,
     started: bool,
     /// There is no audio from before this moment.
-    first: u64,
+    earliest: u64,
     /// The newest audio, up to `end`.
     kept: VecDeque<f32>,
     end: u64,
@@ -452,23 +454,17 @@ struct Live {
     told_afresh: Option<u64>,
     finishing: bool,
     told_finish: bool,
-    /// Where the last token starts that the app has.
-    last: Option<u64>,
-    /// The same when this helper started. It gives the tokens up to there once more.
-    again_until: Option<u64>,
     /// The latest `heard_until` that the app was told.
     told_until: u64,
-    /// What the app still has to hear about the Speakers model.
-    voices_restarted: Option<u64>,
 }
 
 impl Live {
-    fn new(run: u64, settings: Settings, from: u64, known: Option<u64>) -> Self {
+    fn new(run: u64, settings: Settings, from: u64, earliest: u64) -> Self {
         let mut live = Self {
             run,
             settings,
             started: false,
-            first: if known.is_some() { 0 } else { from },
+            earliest,
             kept: VecDeque::new(),
             end: from,
             began: from,
@@ -480,14 +476,9 @@ impl Live {
             told_afresh: None,
             finishing: false,
             told_finish: false,
-            last: known,
-            again_until: known,
             told_until: from,
-            voices_restarted: None,
         };
-        if known.is_some() {
-            live.helper_lost(run);
-        }
+        live.start_over(run);
         live
     }
 
@@ -514,20 +505,19 @@ impl Live {
         }
     }
 
-    fn helper_lost(&mut self, run: u64) {
+    /// Gets ready for a new helper.
+    fn start_over(&mut self, run: u64) {
         self.run = run;
         (self.started, self.told_afresh, self.told_finish) = (false, None, false);
         self.began = self.speakers_from();
         (self.sent, self.heard) = (self.began, self.began);
-        self.again_until = self.last;
-        self.voices_restarted = matches!(self.settings.company, Company::Several { .. }).then_some(self.began);
     }
 
     /// Where a new helper has to begin so that it recognises everybody.
     fn speakers_from(&self) -> u64 {
         match self.settings.company {
             Company::Alone { .. } => self.resume_from,
-            Company::Several { .. } => self.resume_from.saturating_sub(RECOGNISE).max(self.first),
+            Company::Several { .. } => self.resume_from.saturating_sub(RECOGNISE).max(self.earliest),
         }
     }
 
@@ -581,17 +571,18 @@ impl Live {
         Ok(self.kept.range(place(wanted.start)..place(wanted.end)).copied().collect())
     }
 
-    /// Takes in what the helper found, and leaves out what the app already has.
+    /// Takes in what the helper found.
     fn take(&mut self, mut heard: Heard) -> Heard {
-        heard.tokens.retain(|token| self.again_until.is_none_or(|last| token.start > last));
-        self.last = heard.tokens.last().map(|token| token.start).or(self.last);
         self.heard = heard.heard_until;
         self.last_sign = Instant::now();
         self.told_until = self.told_until.max(heard.heard_until);
         heard.heard_until = self.told_until;
-        self.resume_from = heard.resume_from;
-        self.afresh.retain(|moment| *moment > heard.resume_from);
-        heard.voices_restarted = self.voices_restarted.take();
+        for words in &heard.words {
+            if let Words::StartedAfresh(at) = words {
+                self.resume_from = *at;
+            }
+        }
+        self.afresh.retain(|moment| *moment > self.resume_from);
         let kept_from = self.end - self.kept.len() as u64;
         self.kept.drain(..(self.speakers_from().saturating_sub(kept_from) as usize).min(self.kept.len()));
         heard

@@ -12,11 +12,11 @@ use std::{
 };
 
 use steno_core::{
-    transcript::{Activity, SourceId, Token, Transcript},
+    transcript::{Activity, Checkpoint, SourceId, Token, Transcript, Turn},
     turns::Turns,
 };
 use steno_speech::{
-    Client, Company, Delay, Event, Heard, Helper, Settings,
+    Client, Company, Delay, Event, Heard, Helper, Settings, Words,
     message::{self, FromHelper, Stream, ToHelper, VERSION},
 };
 
@@ -64,46 +64,56 @@ fn accidents_lose_no_words() {
 
 fn a_restarted_app_goes_on_where_it_stopped() {
     let (client, events) = client(0);
-    client.listen(SOURCES[0], settings(), 0, None);
+    client.listen(SOURCES[0], settings(), 0, 0);
     client.hear(SOURCES[0], sound(SOURCES[0], 0..LENGTH / 2));
-    let mut tokens = Vec::new();
-    let mut resume_from = 0;
-    while tokens.len() < 95 {
+    let mut turns = Turns::new(SOURCES[0]);
+    let mut stored = Transcript::default();
+    let mut resume_from = Checkpoint::default();
+    // It stops where some words since the last fresh start are in a turn already.
+    while resume_from.moment < TOKEN as u64 * 90 || resume_from.words < 2 {
         let Event::Heard(heard) = next(&events) else { continue };
-        tokens.extend(heard.tokens);
-        resume_from = heard.resume_from;
+        for update in heard.tell(&mut turns) {
+            resume_from = update.resume_from;
+            stored.apply(update);
+        }
     }
     drop(client);
+    stored.turns.extend(stored.growing.take());
 
     let (client, events) = self::client(0);
-    client.listen(SOURCES[0], settings(), resume_from, tokens.last().map(|token: &Token| token.start));
-    client.hear(SOURCES[0], sound(SOURCES[0], resume_from as usize..LENGTH));
+    client.listen(SOURCES[0], settings(), resume_from.moment, 0);
+    client.hear(SOURCES[0], sound(SOURCES[0], resume_from.moment as usize..LENGTH));
     client.finish(SOURCES[0]);
-    let before: String = tokens.into_iter().map(|token| token.text).collect();
-    let after = words(&collect(&events, 1)[&SOURCES[0]]);
-    // The app can stop in the middle of a word.
-    assert_eq!((before + &after).replace(' ', ""), words(&listen_to_everything(0)[0]).replace(' ', ""));
+    let resumed = Turns::new(SOURCES[0]).resume(&stored.turns, resume_from);
+    let after = collect(&events, HashMap::from([(SOURCES[0], resumed)])).remove(&SOURCES[0]).unwrap();
+    stored.turns.extend(after.turns);
+    let who_said_what = |turns: &[Turn]| -> Vec<(u32, String)> {
+        let words =
+            |turn: &Turn| turn.text.split(' ').map(|word| (turn.speaker.number, word.into())).collect::<Vec<_>>();
+        turns.iter().flat_map(words).collect()
+    };
+    assert_eq!(who_said_what(&stored.turns), who_said_what(&listen_to_everything(0)[0].turns));
 }
 
 /// The client keeps 10 minutes. This source is 15 minutes ahead before the helper hears anything.
 fn audio_that_is_too_old_to_keep_comes_from_the_caller() {
     const QUARTER: usize = 900 * 16_000;
     let (client, events) = client(0);
-    client.listen(SOURCES[0], settings(), 0, None);
+    client.listen(SOURCES[0], settings(), 0, 0);
     client.hear(SOURCES[0], sound(SOURCES[0], 0..QUARTER));
     client.finish(SOURCES[0]);
-    let heard = words(&collect(&events, 1)[&SOURCES[0]]);
+    let heard = words(&collect(&events, new_turns(1))[&SOURCES[0]]);
     assert_eq!(heard, (0..QUARTER / TOKEN).map(|number| text(SOURCES[0], number)).collect::<String>());
 }
 
 fn a_cancelled_source_says_nothing_more() {
     let (client, events) = client(0);
-    client.listen(SOURCES[0], settings(), 0, None);
+    client.listen(SOURCES[0], settings(), 0, 0);
     client.hear(SOURCES[0], sound(SOURCES[0], 0..LENGTH));
     // Something of the first run is under way when it is cancelled.
     next(&events);
     client.cancel(SOURCES[0]);
-    client.listen(SOURCES[0], settings(), TOKEN as u64 * 1_000, None);
+    client.listen(SOURCES[0], settings(), TOKEN as u64 * 1_000, TOKEN as u64 * 1_000);
     client.hear(SOURCES[0], sound(SOURCES[0], TOKEN * 1_000..TOKEN * 1_001));
     client.finish(SOURCES[0]);
     let second = |event| match event {
@@ -131,7 +141,7 @@ fn another_version_is_a_clear_error() {
 fn listen_to_everything(seed: u64) -> Vec<Transcript> {
     let (client, events) = client(seed);
     for source in SOURCES {
-        client.listen(source, settings(), 0, None);
+        client.listen(source, settings(), 0, 0);
     }
     // In pieces that match nothing else.
     for from in (0..LENGTH).step_by(7_001) {
@@ -143,7 +153,7 @@ fn listen_to_everything(seed: u64) -> Vec<Transcript> {
         }
     }
     SOURCES.iter().for_each(|source| client.finish(*source));
-    let mut heard = collect(&events, SOURCES.len());
+    let mut heard = collect(&events, new_turns(SOURCES.len()));
     SOURCES.iter().map(|source| heard.remove(source).unwrap()).collect()
 }
 
@@ -173,29 +183,31 @@ fn next(events: &Receiver<Event>) -> Event {
     events.recv_timeout(Duration::from_secs(60)).expect("the client went silent")
 }
 
+fn new_turns(sources: usize) -> HashMap<SourceId, Turns> {
+    SOURCES.into_iter().take(sources).map(|source| (source, Turns::new(source))).collect()
+}
+
 /// The transcripts of these sources when they are finished. Checks on the way that time only goes forward.
-fn collect(events: &Receiver<Event>, sources: usize) -> HashMap<SourceId, Transcript> {
-    let mut turns: HashMap<SourceId, (Turns, Transcript, u64)> = HashMap::new();
-    let mut finished = HashMap::new();
-    while finished.len() < sources {
+fn collect(events: &Receiver<Event>, mut turns: HashMap<SourceId, Turns>) -> HashMap<SourceId, Transcript> {
+    let mut transcripts: HashMap<SourceId, Transcript> = HashMap::new();
+    let mut until: HashMap<SourceId, u64> = HashMap::new();
+    while !turns.is_empty() {
         match next(events) {
             Event::Heard(heard) => {
-                let source = heard.source;
-                let (turns, transcript, until) =
-                    turns.entry(source).or_insert_with(|| (Turns::new(source), Transcript::default(), 0));
+                let until = until.entry(heard.source).or_default();
                 assert!(heard.heard_until >= *until, "it went back in time");
                 *until = heard.heard_until;
-                heard.tell(turns).into_iter().for_each(|update| transcript.apply(update));
+                let transcript = transcripts.entry(heard.source).or_default();
+                let updates = heard.tell(turns.get_mut(&heard.source).unwrap());
+                updates.into_iter().for_each(|update| transcript.apply(update));
             }
             Event::Finished(source) => {
-                let (turns, mut transcript, _) = turns.remove(&source).unwrap();
-                transcript.apply(turns.finish());
-                finished.insert(source, transcript);
+                transcripts.entry(source).or_default().apply(turns.remove(&source).unwrap().finish());
             }
             other => panic!("unexpected: {other:?}"),
         }
     }
-    finished
+    transcripts
 }
 
 fn words(transcript: &Transcript) -> String {
@@ -257,7 +269,9 @@ fn simulated_helper(seed: u64) {
             }
             ToHelper::Cancel(stream) => drop(models.remove(&stream.source)),
             ToHelper::Transcribe { stream, model, .. } => {
-                assert!(!model.ends_with("deadly"));
+                if model.ends_with("deadly") {
+                    std::process::exit(1);
+                }
                 message::write(&mut output, &FromHelper::Transcribed { stream, tokens: Vec::new() }).unwrap();
             }
             ToHelper::Load(_) | ToHelper::Unload(_) => {}
@@ -282,7 +296,11 @@ fn accident(chance: &mut Chance, output: &mut impl Write, models: &HashMap<Sourc
             for model in models.values() {
                 let run = model.stream.run - 1;
                 let old = Token { text: " old".into(), start: u64::MAX - 1, end: u64::MAX };
-                message::write(output, &FromHelper::Heard { run, heard: model.report(vec![old], Vec::new()) }).unwrap();
+                message::write(
+                    output,
+                    &FromHelper::Heard { run, heard: model.report(vec![Words::Heard(vec![old])], Vec::new()) },
+                )
+                .unwrap();
                 message::write(output, &FromHelper::Finished(Stream { run, ..model.stream })).unwrap();
             }
         }
@@ -296,7 +314,8 @@ struct Model {
     /// How many tokens and voices it has worked through, counted from the start of the recording.
     written: usize,
     listened: usize,
-    resume_from: usize,
+    /// Where the voices and the words began, until that is told.
+    began: Option<(u64, u64)>,
     voices: Vec<usize>,
 }
 
@@ -304,7 +323,8 @@ impl Model {
     fn new(stream: Stream, from: usize, words_from: usize) -> Self {
         // A token that started before the last fresh start was written down then.
         let written = words_from.div_ceil(TOKEN);
-        Self { stream, end: from, written, listened: from / TOKEN, resume_from: words_from, voices: Vec::new() }
+        let began = Some((from as u64, words_from as u64));
+        Self { stream, end: from, written, listened: from / TOKEN, began, voices: Vec::new() }
     }
 
     fn hear(&mut self, samples: &[f32]) -> FromHelper {
@@ -312,11 +332,11 @@ impl Model {
             assert_eq!(*heard, sample(self.stream.source, self.end + index), "this is other audio");
         }
         self.end += samples.len();
-        let mut tokens = Vec::new();
+        let mut words = Vec::new();
         while (self.written + 1) * TOKEN <= self.end {
-            tokens.push(self.write());
+            words.push(Words::Heard(vec![self.write()]));
             if self.written.is_multiple_of(REFRESH) {
-                self.resume_from = self.written * TOKEN;
+                words.push(Words::StartedAfresh((self.written * TOKEN) as u64));
             }
         }
         let mut activity = Vec::new();
@@ -330,15 +350,14 @@ impl Model {
             activity.push(Activity { voice: voice as u32, start, end: start + TOKEN as u64, level: 1.0 });
             self.listened += 1;
         }
-        self.answer(tokens, activity)
+        self.answer(words, activity)
     }
 
     /// Writes the token that this cuts in two, and goes on with the one after it.
     fn start_afresh(&mut self) -> FromHelper {
         let cut = self.written * TOKEN < self.end;
         let tokens = if cut { vec![self.write()] } else { Vec::new() };
-        self.resume_from = self.end;
-        self.answer(tokens, Vec::new())
+        self.answer(vec![Words::Heard(tokens), Words::StartedAfresh(self.end as u64)], Vec::new())
     }
 
     fn write(&mut self) -> Token {
@@ -347,21 +366,22 @@ impl Model {
         Token { text: text(self.stream.source, self.written - 1), start, end: start + TOKEN as u64 }
     }
 
-    fn answer(&self, tokens: Vec<Token>, activity: Vec<Activity>) -> FromHelper {
-        FromHelper::Heard { run: self.stream.run, heard: self.report(tokens, activity) }
+    fn answer(&mut self, mut words: Vec<Words>, activity: Vec<Activity>) -> FromHelper {
+        let began = self.began.take();
+        words.splice(0..0, began.map(|(_, words_from)| Words::StartedAfresh(words_from)));
+        let heard = Heard { voices_from: began.map(|(from, _)| from), ..self.report(words, activity) };
+        FromHelper::Heard { run: self.stream.run, heard }
     }
 
-    fn report(&self, tokens: Vec<Token>, activity: Vec<Activity>) -> Heard {
+    fn report(&self, words: Vec<Words>, activity: Vec<Activity>) -> Heard {
         Heard {
             source: self.stream.source,
-            tokens,
+            words,
             words_until: (self.written * TOKEN) as u64,
+            voices_from: None,
             activity,
-            last_word_ended: false,
             voices_until: (self.listened * TOKEN) as u64,
-            voices_restarted: None,
             heard_until: self.end as u64,
-            resume_from: self.resume_from as u64,
         }
     }
 }

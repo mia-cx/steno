@@ -8,7 +8,7 @@ use steno_core::{
     turns::Turns,
 };
 
-use crate::{Delay, LiveSpeakers, LiveVoice, LiveWords, Result};
+use crate::{Delay, LiveSpeakers, LiveVoice, LiveWords, Result, Words};
 
 /// How to listen to one Source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,37 +35,46 @@ pub enum Company {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Heard {
     pub source: SourceId,
-    /// New and final. Each is given once, in order.
-    pub tokens: Vec<Token>,
+    pub words: Vec<Words>,
     /// The moment before which no more words come.
     pub words_until: u64,
-    /// The words model started afresh after the last token, so nothing more follows that belongs to the same word.
-    pub last_word_ended: bool,
+    /// When the Speakers model starts afresh and hears the audio from this moment on. Its numbers have changed then.
+    pub voices_from: Option<u64>,
     pub activity: Vec<Activity>,
     /// The moment before which no more voices come.
     pub voices_until: u64,
-    /// When the Speakers model started afresh and heard the audio from this moment again, so its numbers changed.
-    pub voices_restarted: Option<u64>,
     /// How far the models have listened, silence included.
     pub heard_until: u64,
-    /// The words before this moment are final. After a crash, listening goes on from here.
-    pub resume_from: u64,
 }
 
 impl Heard {
     /// Adds this to the turns of its Source, and gives what that changed.
     pub fn tell(&self, turns: &mut Turns) -> Vec<Update> {
-        if let Some(from) = self.voices_restarted {
+        if let Some(from) = self.voices_from {
             turns.restart_voices(from);
         }
-        let mut updates = vec![
-            turns.hear_words(&self.tokens, self.words_until),
-            turns.hear_voices(&self.activity, self.voices_until),
-        ];
-        if self.last_word_ended {
-            updates.push(turns.restart_words());
+        let mut updates = Vec::new();
+        for (index, words) in self.words.iter().enumerate() {
+            updates.push(match words {
+                Words::Heard(tokens) => {
+                    let until = match self.words.get(index + 1) {
+                        Some(Words::StartedAfresh(at)) => *at,
+                        _ => self.words_until,
+                    };
+                    turns.hear_words(tokens, until)
+                }
+                Words::StartedAfresh(at) => turns.restart_words(*at),
+            });
         }
+        updates.push(turns.hear_voices(&self.activity, self.voices_until));
         updates
+    }
+
+    pub fn tokens(&self) -> impl Iterator<Item = &Token> {
+        self.words.iter().flat_map(|words| match words {
+            Words::Heard(tokens) => &tokens[..],
+            Words::StartedAfresh(_) => &[],
+        })
     }
 }
 
@@ -81,8 +90,8 @@ pub struct Listener {
     /// Sound that doesn't fill a step yet.
     waiting: Vec<f32>,
     heard: u64,
-    /// The one that was reported last.
-    resume_from: u64,
+    /// Where the models began, until that is reported.
+    began: Option<(u64, u64)>,
 }
 
 enum Models {
@@ -100,7 +109,7 @@ impl Listener {
         };
         let language = settings.language.as_deref();
         let words = LiveWords::load(&settings.words, settings.delay, language, &settings.terms, from, words_from)?;
-        Ok(Self { source, words, company, waiting: Vec::new(), heard: from, resume_from: words_from })
+        Ok(Self { source, words, company, waiting: Vec::new(), heard: from, began: Some((from, words_from)) })
     }
 
     pub fn hear(&mut self, samples: &[f32]) -> Result<Heard> {
@@ -138,7 +147,7 @@ impl Listener {
 
     fn step(&mut self, samples: &[f32], at: u64, heard: &mut Found) -> Result<()> {
         let early = (self.words.first_audio().saturating_sub(at) as usize).min(samples.len());
-        heard.tokens.extend(self.words.hear(&samples[early..])?);
+        heard.words.extend(self.words.hear(&samples[early..])?);
         match &mut self.company {
             Models::Several(speakers) => heard.activity.extend(speakers.hear(samples)?),
             Models::Alone(voice, pauses) => {
@@ -158,7 +167,7 @@ impl Listener {
     }
 
     fn words_afresh(&mut self, heard: &mut Found) -> Result<()> {
-        heard.tokens.extend(self.words.start_afresh()?);
+        heard.words.extend(self.words.start_afresh()?);
         if let Models::Alone(voice, pauses) = &mut self.company {
             voice.start_afresh();
             *pauses = Pauses::default();
@@ -166,29 +175,30 @@ impl Listener {
         Ok(())
     }
 
-    fn report(&mut self, Found { tokens, activity }: Found) -> Heard {
-        let resume_from = self.words.resume_from();
-        let is_afresh = std::mem::replace(&mut self.resume_from, resume_from) != resume_from;
+    fn report(&mut self, Found { mut words, activity }: Found) -> Heard {
+        let mut voices_from = None;
+        if let Some((from, words_from)) = self.began.take() {
+            words.insert(0, Words::StartedAfresh(words_from));
+            voices_from = matches!(self.company, Models::Several(_)).then_some(from);
+        }
         let voices_until = match &self.company {
             Models::Several(speakers) => speakers.known_until(),
             Models::Alone(..) => self.heard,
         };
         Heard {
             source: self.source,
+            words,
             words_until: self.words.known_until(),
-            last_word_ended: is_afresh && tokens.last().is_none_or(|token| token.start < resume_from),
-            tokens,
+            voices_from,
             activity,
             voices_until,
-            voices_restarted: None,
             heard_until: self.heard,
-            resume_from,
         }
     }
 }
 
 #[derive(Default)]
 struct Found {
-    tokens: Vec<Token>,
+    words: Vec<Words>,
     activity: Vec<Activity>,
 }

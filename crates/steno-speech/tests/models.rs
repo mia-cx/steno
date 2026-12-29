@@ -9,7 +9,10 @@ use std::{
     time::Duration,
 };
 
-use steno_core::transcript::{SourceId, Token};
+use steno_core::{
+    transcript::{SourceId, Transcript},
+    turns::Turns,
+};
 use steno_speech::{Client, Company, Delay, Event, Helper, ModelFile, Settings};
 
 const SOURCE: SourceId = SourceId(0);
@@ -49,12 +52,13 @@ fn listen(models: &Path, company: Company, sound: &[f32], kill_at: Option<usize>
     let client = Client::start(helper, |_, _| unreachable!(), move |event| drop(sender.send(event)));
     let words = models.join(ModelFile::WORDS.name);
     let settings = Settings { words, delay: Delay::Long, language: None, terms: Vec::new(), company };
-    client.listen(SOURCE, settings, 0, None);
+    client.listen(SOURCE, settings, 0, 0);
     let (before, after) = sound.split_at(kill_at.unwrap_or(0));
     client.hear(SOURCE, before.to_vec());
-    let mut tokens = Vec::new();
+    let mut turns = Turns::one_person(SOURCE);
+    let mut transcript = Transcript::default();
     if kill_at.is_some() {
-        while hear(&events, &mut tokens).is_some_and(|heard_until| heard_until < before.len() as u64) {}
+        while hear(&events, &mut turns, &mut transcript).is_some_and(|heard_until| heard_until < before.len() as u64) {}
         // Only this test's own helpers.
         let me = std::process::id().to_string();
         let killed = Command::new("pkill").args(["-9", "-P", &me, "steno-speech"]).status().unwrap();
@@ -62,15 +66,16 @@ fn listen(models: &Path, company: Company, sound: &[f32], kill_at: Option<usize>
     }
     client.hear(SOURCE, after.to_vec());
     client.finish(SOURCE);
-    while hear(&events, &mut tokens).is_some() {}
-    tokens.into_iter().map(|token| token.text).collect()
+    while hear(&events, &mut turns, &mut transcript).is_some() {}
+    transcript.apply(turns.finish());
+    transcript.turns.into_iter().map(|turn| turn.text + "\n").collect()
 }
 
 /// How far the helper has listened, or nothing when it is finished.
-fn hear(events: &Receiver<Event>, tokens: &mut Vec<Token>) -> Option<u64> {
+fn hear(events: &Receiver<Event>, turns: &mut Turns, transcript: &mut Transcript) -> Option<u64> {
     match events.recv_timeout(Duration::from_secs(90)).expect("the client went silent") {
         Event::Heard(heard) => {
-            tokens.extend(heard.tokens);
+            heard.tell(turns).into_iter().for_each(|update| transcript.apply(update));
             Some(heard.heard_until)
         }
         Event::Finished(_) => None,
