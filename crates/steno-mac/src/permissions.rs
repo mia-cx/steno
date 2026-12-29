@@ -1,4 +1,5 @@
 //! What the owner lets Steno do, and the way to the settings for it.
+use crate::Error;
 use block2::RcBlock;
 use objc2::runtime::Bool;
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
@@ -32,15 +33,26 @@ pub enum Control {
     Everywhere,
 }
 
+/// Recording what an app plays. Apple has no public question for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppSound {
+    NotAsked,
+    Allowed,
+    Denied,
+    /// This macOS doesn't tell. Without the permission, an app is recorded as silence.
+    Unknown,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Permissions {
     pub microphone: Microphone,
+    pub app_sound: AppSound,
     pub control: Control,
 }
 
 impl Permissions {
     pub fn now() -> Self {
-        Self { microphone: microphone(), control: control() }
+        Self { microphone: microphone(), app_sound: app_sound(), control: control() }
     }
 
     /// Calls back with the state now and after every change, from a thread of its own.
@@ -93,6 +105,44 @@ pub fn ask_for_microphone() {
     }
 }
 
+/// Asks the part of macOS that keeps the permissions, without showing anything. Apple doesn't document it, so it is
+/// looked up by name.
+fn app_sound() -> AppSound {
+    type Ask = unsafe extern "C" fn(*const CFString, *const CFDictionary) -> i32;
+    static LIBRARY: &CStr = c"/System/Library/PrivateFrameworks/TCC.framework/TCC";
+    // SAFETY: AudioCap (github.com/insidegui/AudioCap) declares it with this type. The second argument may be null.
+    let answer = unsafe {
+        let library = libc::dlopen(LIBRARY.as_ptr(), libc::RTLD_LAZY);
+        let ask = if library.is_null() { library } else { libc::dlsym(library, c"TCCAccessPreflight".as_ptr()) };
+        std::mem::transmute::<*mut libc::c_void, Option<Ask>>(ask)
+            .map(|ask| ask(&*CFString::from_static_str("kTCCServiceAudioCapture"), std::ptr::null()))
+    };
+    match answer {
+        Some(0) => AppSound::Allowed,
+        Some(1) => AppSound::Denied,
+        Some(2) => AppSound::NotAsked,
+        _ => AppSound::Unknown,
+    }
+}
+
+/// Whether a Call may hear an app without macOS asking anything.
+pub(crate) fn check_app_sound() -> Result<(), Error> {
+    if NSProcessInfo::processInfo().operatingSystemVersion().majorVersion < 15 {
+        return Err(Error::NeedsMacOs15);
+    }
+    match app_sound() {
+        AppSound::Allowed | AppSound::Unknown => Ok(()),
+        AppSound::NotAsked | AppSound::Denied => Err(Error::NoAppSoundPermission),
+    }
+}
+
+/// Lets macOS ask the owner whether Steno may record what apps play. [`Permissions::watch`] reports the answer. The app
+/// needs `NSAudioCaptureUsageDescription` in its `Info.plist`.
+pub fn ask_for_app_sound() {
+    // It blocks while the question is open. An answer of no shows in the state, so the error says nothing new.
+    std::thread::spawn(|| drop(crate::call::make_macos_ask()));
+}
+
 /// A text constant that only macOS 27.3 and later have.
 fn constant(name: &CStr) -> Option<&'static CFString> {
     // SAFETY: the name belongs to a constant that points to a text and lives as long as the process.
@@ -143,6 +193,7 @@ fn may_control_an_open_app() -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
     Microphone,
+    AppSound,
     Control,
 }
 
@@ -156,6 +207,7 @@ impl Pane {
     fn name_on(self, major: isize, minor: isize) -> &'static str {
         match (self, major, minor) {
             (Self::Microphone, ..) => "Microphone",
+            (Self::AppSound, ..) => "Screen & System Audio Recording",
             (Self::Control, ..27, _) => "Accessibility",
             (Self::Control, 27, ..3) => "Device Control and Data Access",
             (Self::Control, ..) => "System & App Protection Override",
@@ -167,6 +219,8 @@ impl Pane {
     pub fn open(self) {
         let page = match self {
             Self::Microphone => "Privacy_Microphone",
+            // It has a list for sound alone below the one for the screen.
+            Self::AppSound => "Privacy_ScreenCapture",
             // The link kept its old name. On 27.3 `Privacy_AccessibilityApps` is the page for assistive tools.
             Self::Control => "Privacy_Accessibility",
         };

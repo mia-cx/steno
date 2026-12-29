@@ -1,11 +1,12 @@
 //! Everything that only macOS can do for Steno: other apps' text fields, shortcuts, the clipboard, permissions, the
-//! microphone and Apple's own language model. It shows nothing itself and logs nothing.
+//! microphone, both sides of a call and Apple's own language model. It shows nothing itself and logs nothing.
 //!
 //! Questions to other apps can take a moment, so ask them off the main thread. The clipboard and the keyboard layout
 //! belong to the main thread, and [`Destination::insert`] goes there by itself. That thread has to run its event loop.
 
 pub mod apple_model;
 mod ax;
+pub mod call;
 mod clipboard;
 mod field;
 mod insert;
@@ -14,6 +15,7 @@ pub mod microphone;
 mod notices;
 pub mod permissions;
 mod shortcuts;
+mod sound;
 
 #[doc(hidden)]
 pub use field::Hands;
@@ -29,6 +31,10 @@ pub use shortcuts::{Press, Shortcut, Shortcuts};
 pub enum Error {
     #[error("Steno may not use the microphone")]
     NoMicrophonePermission,
+    #[error("Steno may not record what apps play")]
+    NoAppSoundPermission,
+    #[error("recording an app needs macOS 15")]
+    NeedsMacOs15,
     #[error("another app uses this shortcut")]
     ShortcutTaken,
     #[error("this shortcut can't be used: {0}")]

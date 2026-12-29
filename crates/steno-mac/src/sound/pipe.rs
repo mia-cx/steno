@@ -1,133 +1,10 @@
-//! Core Audio: which microphones there are, and what one of them delivers.
-use super::track::Packet;
+//! The way from a device's callback to the rest of Steno.
+use super::{core_audio::check, track::Packet};
 use crate::Error;
 use objc2_core_audio::*;
-use objc2_core_audio_types::{
-    AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags, kAudioFormatFlagIsFloat,
-};
-use objc2_core_foundation::{CFRetained, CFString};
+use objc2_core_audio_types::{AudioBufferList, AudioTimeStamp, AudioTimeStampFlags};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::{ffi::c_void, ptr::NonNull};
-
-/// A microphone that the owner can choose. The ID stays the same when it is unplugged and comes back.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Device {
-    pub id: String,
-    pub name: String,
-}
-
-const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
-const DOING: &str = "read the microphone";
-
-fn address(selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope) -> AudioObjectPropertyAddress {
-    AudioObjectPropertyAddress { mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain }
-}
-
-fn check(doing: &'static str, code: i32) -> Result<(), Error> {
-    if code == 0 { Ok(()) } else { Err(Error::Os { doing, code }) }
-}
-
-/// Reads a list of plain values.
-///
-/// # Safety
-/// `T` has to be the type that Core Audio documents for this property, and any bytes have to be a valid `T`.
-unsafe fn list<T: Copy>(
-    object: AudioObjectID,
-    selector: AudioObjectPropertySelector,
-    scope: AudioObjectPropertyScope,
-) -> Result<Vec<T>, Error> {
-    let mut address = address(selector, scope);
-    let address = NonNull::from(&mut address);
-    let mut size = 0u32;
-    // SAFETY: both pointers are to values on our stack.
-    check(DOING, unsafe {
-        AudioObjectGetPropertyDataSize(object, address, 0, std::ptr::null(), NonNull::from(&mut size))
-    })?;
-    let mut values = Vec::<T>::with_capacity(size as usize / size_of::<T>());
-    let mut size = (values.capacity().min(size as usize / size_of::<T>()) * size_of::<T>()) as u32;
-    let out = NonNull::new(values.as_mut_ptr().cast::<c_void>()).expect("a vector's pointer is never null");
-    // SAFETY: `size` is the room in `values`, and Core Audio changes it to what it filled.
-    unsafe {
-        check(DOING, AudioObjectGetPropertyData(object, address, 0, std::ptr::null(), NonNull::from(&mut size), out))?;
-        values.set_len(size as usize / size_of::<T>());
-    }
-    Ok(values)
-}
-
-/// Reads one plain value.
-///
-/// # Safety
-/// As for [`list`].
-unsafe fn one<T: Copy>(
-    object: AudioObjectID,
-    selector: AudioObjectPropertySelector,
-    scope: AudioObjectPropertyScope,
-) -> Result<T, Error> {
-    // SAFETY: the caller promises it.
-    unsafe { list::<T>(object, selector, scope) }?.first().copied().ok_or(Error::Os { doing: DOING, code: 0 })
-}
-
-fn text(object: AudioObjectID, selector: AudioObjectPropertySelector) -> Result<String, Error> {
-    // SAFETY: only used for names and IDs, which are texts that the caller has to release.
-    let text = unsafe { one::<*mut CFString>(object, selector, kAudioObjectPropertyScopeGlobal) }?;
-    let text = NonNull::new(text).ok_or(Error::Os { doing: DOING, code: 0 })?;
-    // SAFETY: as above, so it is ours.
-    Ok(unsafe { CFRetained::from_raw(text) }.to_string())
-}
-
-fn all() -> Vec<AudioObjectID> {
-    // SAFETY: this property is a list of object IDs, and so is the list of streams.
-    let devices = unsafe { list(SYSTEM, kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal) };
-    let hears = |device: &AudioObjectID| unsafe {
-        list::<AudioObjectID>(*device, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput)
-            .is_ok_and(|streams| !streams.is_empty())
-    };
-    devices.unwrap_or_default().into_iter().filter(hears).collect()
-}
-
-/// Every microphone that is connected now. Looking doesn't open any.
-pub fn devices() -> Vec<Device> {
-    let describe = |device| {
-        Some(Device {
-            id: text(device, kAudioDevicePropertyDeviceUID).ok()?,
-            name: text(device, kAudioObjectPropertyName).ok()?,
-        })
-    };
-    all().into_iter().filter_map(describe).collect()
-}
-
-/// A device and how it delivers. When any of it changes, it has to be opened again.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Setup {
-    pub device: AudioObjectID,
-    pub name: String,
-    pub rate: f64,
-    pub channels: u32,
-}
-
-/// The chosen device when it is there, or else the Mac's default input.
-pub fn find(chosen: Option<&str>) -> Option<Setup> {
-    let is_chosen = |device: &AudioObjectID| {
-        chosen.is_some_and(|id| text(*device, kAudioDevicePropertyDeviceUID).is_ok_and(|found| found == id))
-    };
-    let chosen = chosen.and_then(|_| all().into_iter().find(is_chosen));
-    // SAFETY: the property is one object ID, and it is 0 when there is no microphone.
-    let default = || unsafe {
-        one::<AudioObjectID>(SYSTEM, kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal).ok()
-    };
-    let device = chosen.or_else(default).filter(|device| *device != kAudioObjectUnknown)?;
-    // SAFETY: the property is this description.
-    let format: AudioStreamBasicDescription =
-        unsafe { one(device, kAudioDevicePropertyStreamFormat, kAudioObjectPropertyScopeInput) }.ok()?;
-    let is_float = format.mFormatFlags & kAudioFormatFlagIsFloat != 0 && format.mBitsPerChannel == 32;
-    let name = text(device, kAudioObjectPropertyName).ok()?;
-    (is_float && format.mSampleRate > 0.).then_some(Setup {
-        device,
-        name,
-        rate: format.mSampleRate,
-        channels: format.mChannelsPerFrame,
-    })
-}
 
 unsafe extern "C" {
     safe fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
@@ -204,7 +81,7 @@ pub unsafe extern "C-unwind" fn take(
     if input.mNumberBuffers == 0 || buffer.mData.is_null() || buffer.mNumberChannels == 0 {
         return 0;
     }
-    // SAFETY: `find` checked that the device gives 32-bit floats, and the size is that of the buffer.
+    // SAFETY: `input_format` checked that the device gives 32-bit floats, and the size is that of the buffer.
     let samples = unsafe { std::slice::from_raw_parts(buffer.mData.cast::<f32>(), buffer.mDataByteSize as usize / 4) };
     let has_time = heard.mFlags.contains(AudioTimeStampFlags::HostTimeValid);
     let time = if has_time { with_sleep(heard.mHostTime) } else { now() };
@@ -223,18 +100,23 @@ pub struct Stream {
     inlet: *mut Inlet,
 }
 
+// SAFETY: only `drop` uses the pointer, and it waits for the callback first. Core Audio takes calls on any thread.
+unsafe impl Send for Stream {}
+
 impl Stream {
-    /// Never changes the device's rate or takes it for itself, so other apps notice nothing.
-    pub fn open(setup: &Setup, inlet: Inlet) -> Result<Self, Error> {
+    /// Never changes the device's rate or takes it for itself, so other apps notice nothing. The device has to deliver
+    /// 32-bit floats, as [`input_format`](super::core_audio::input_format) checks.
+    pub fn open(device: AudioObjectID, rate: f64) -> Result<(Self, Outlet), Error> {
+        let (inlet, outlet) = pipe(rate);
         let inlet = Box::into_raw(Box::new(inlet));
-        let mut stream = Self { device: setup.device, callback: None, inlet };
+        let mut stream = Self { device, callback: None, inlet };
         // SAFETY: `inlet` stays alive until `drop` has stopped the callback, and `take` has the right type.
         unsafe {
             let out = NonNull::from(&mut stream.callback);
-            check("open the microphone", AudioDeviceCreateIOProcID(setup.device, Some(take), inlet.cast(), out))?;
-            check("start the microphone", AudioDeviceStart(setup.device, stream.callback))?;
+            check("open a sound device", AudioDeviceCreateIOProcID(device, Some(take), inlet.cast(), out))?;
+            check("start a sound device", AudioDeviceStart(device, stream.callback))?;
         }
-        Ok(stream)
+        Ok((stream, outlet))
     }
 }
 
