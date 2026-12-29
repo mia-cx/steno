@@ -170,10 +170,9 @@ impl Main {
                         .child(
                             div()
                                 .flex()
-                                .flex_wrap()
                                 .items_center()
-                                .gap_x(px(4.))
-                                .child(look.headline(name.clone()))
+                                .gap(px(4.))
+                                .child(look.headline(name.clone()).min_w_0())
                                 .children(page),
                         )
                         .when(!about.is_empty(), |text| text.child(look.caption(sentence(about)))),

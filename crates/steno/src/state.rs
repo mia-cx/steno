@@ -362,11 +362,13 @@ impl State {
     }
 }
 
+type Send = dyn Fn(Action, &mut App);
+
 /// The state and the way to change it, handed to every view.
 #[derive(Clone)]
 pub struct Steno {
     pub state: Entity<State>,
-    send: Rc<dyn Fn(Action, &mut App)>,
+    send: Rc<Send>,
 }
 
 impl Steno {

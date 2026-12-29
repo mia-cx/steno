@@ -113,7 +113,7 @@ impl Look {
 /// Gives GPUI Kit's own controls the same colours, in the mode that macOS is in.
 pub fn apply(cx: &mut App) {
     let set: ThemeSet = serde_json::from_str(include_str!("../theme.json")).expect("a theme");
-    let [light, dark] = <[_; 2]>::try_from(set.themes).ok().expect("a light and a dark theme").map(Rc::new);
+    let [light, dark] = <[_; 2]>::try_from(set.themes).expect("a light and a dark theme").map(Rc::new);
     Theme::update(cx, |theme| (theme.light_theme, theme.dark_theme) = (light, dark));
     Theme::sync_system_appearance(None, cx);
 }
@@ -165,8 +165,11 @@ pub fn choice(
         .into_any_element()
 }
 
+/// Pictures that were drawn before, by name, size and tint.
+type Drawn = HashMap<(String, [u8; 4]), Arc<Image>>;
+
 thread_local! {
-    static DRAWN: RefCell<HashMap<(String, [u8; 4]), Arc<Image>>> = RefCell::default();
+    static DRAWN: RefCell<Drawn> = RefCell::default();
 }
 
 /// Draws at three times the shown size, which is sharp on every screen.

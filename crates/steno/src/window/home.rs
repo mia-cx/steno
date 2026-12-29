@@ -16,6 +16,9 @@ use gpui_kit::{
 };
 use jiff::{ToSpan, ZonedDateTime, civil::Date};
 
+/// The width of the column with the three dots.
+const MENU: f32 = 24.;
+
 impl Main {
     pub(super) fn home(&self, cx: &mut Context<Self>) -> AnyElement {
         let search = self.searched(cx);
@@ -69,11 +72,14 @@ impl Main {
                 .accessibility_label(format!("Copy {what}, {time}"))
                 .value(text.to_string())
         };
+        // In the same columns as the text above it.
         let raw = open.then(|| {
             div()
                 .flex()
-                .gap(px(8.))
-                .mt(px(6.))
+                .items_start()
+                .gap(px(12.))
+                .pl(px(40.))
+                .pr(px(MENU + 12.))
                 .child(
                     div()
                         .flex_1()
@@ -81,7 +87,7 @@ impl Main {
                         .child(look.caption("Raw"))
                         .child(div().text_color(look.secondary).child(entry.raw.clone())),
                 )
-                .child(copy(format!("copy raw {id}"), "raw text", &entry.raw))
+                .child(copy(format!("copy raw {id}"), "raw text", &entry.raw).label("Copy"))
         });
         let more = entry.cleaned.is_some().then(|| {
             let label = if open { "Hide Raw" } else { "Show Raw" };
@@ -98,7 +104,7 @@ impl Main {
                     cx.notify();
                 }))
         });
-        div()
+        let row = div()
             .flex()
             .items_start()
             .gap(px(12.))
@@ -120,12 +126,11 @@ impl Main {
                             .h(px(18.))
                             .child(look.caption(format!("{time}, {about}")).truncate())
                             .children(more),
-                    )
-                    .children(raw),
+                    ),
             )
             .child(copy(format!("copy {id}"), "text", text).label("Copy"))
-            .child(self.entry_menu(entry, app, &time))
-            .into_any_element()
+            .child(div().flex_none().w(px(MENU)).flex().justify_end().child(self.entry_menu(entry, app, &time)));
+        div().flex().flex_col().gap(px(8.)).child(row).children(raw).into_any_element()
     }
 
     fn entry_menu(&self, entry: &Entry, app: Option<&AppRule>, time: &str) -> impl IntoElement + use<> {

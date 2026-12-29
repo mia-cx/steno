@@ -4,7 +4,10 @@ use crate::{
     look::{Look, push, symbol},
     state::{Action, Permission},
 };
-use gpui_kit::{component::button::ButtonVariants, *};
+use gpui_kit::{
+    component::{Sizable, button::ButtonVariants, clipboard::Clipboard},
+    *,
+};
 use std::path::PathBuf;
 
 impl Permission {
@@ -103,10 +106,8 @@ impl Main {
     fn steps(&self) -> Vec<AnyElement> {
         let look = self.look;
         let path = app_path();
-        let copy = component::clipboard::Clipboard::new("path")
-            .label("Copy Path")
-            .value(path.display().to_string())
-            .into_any_element();
+        let copy =
+            Clipboard::new("path").small().label("Copy Path").value(path.display().to_string()).into_any_element();
         let show = push("finder", "Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&path)).into_any_element();
         [
             ("Click Open Settings above, then + under the list".to_string(), vec![]),

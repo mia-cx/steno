@@ -34,18 +34,17 @@ struct View {
 }
 
 impl View {
-    /// The loudness as height, or as strength when motion is reduced.
     fn meter(&self, level: f32, look: Look, cx: &App) -> Div {
-        let still = cx.reduce_motion();
         div().flex().items_center().gap(px(3.)).children(METER.map(|share| {
-            let height = 4. + 20. * share * if still { 0.6 } else { level };
-            div().w(px(3.)).h(px(height)).rounded(px(2.)).bg(if still {
-                look.accent_ink.opacity(0.3 + 0.7 * level)
-            } else {
-                look.accent_ink
-            })
+            let (height, strength) = line(share, level, cx.reduce_motion());
+            div().w(px(3.)).h(px(height)).rounded(px(2.)).bg(look.accent_ink.opacity(strength))
         }))
     }
+}
+
+/// The height and strength of one line of the meter. With reduced motion only the strength follows the voice.
+fn line(share: f32, level: f32, is_still: bool) -> (f32, f32) {
+    if is_still { (4. + 12. * share, 0.3 + 0.7 * level) } else { (4. + 20. * share * level, 1.) }
 }
 
 /// Two lines at most, and the newest words when there are more.
@@ -165,6 +164,10 @@ pub fn open(steno: &Steno, cx: &mut App) {
         cx.update(|cx| {
             let follow = move |state: &Entity<crate::state::State>, cx: &mut App| {
                 let bar = state.read(cx).bar.clone();
+                if bar.is_some() && !panel.isVisible() {
+                    // GPUI Kit reads this once at the start, and the owner can change it any time.
+                    base::apply_system_reduce_motion(cx);
+                }
                 show(&panel, bar.as_ref());
                 if let Some(bar) = bar {
                     view.update(cx, |view, cx| {
@@ -210,4 +213,18 @@ fn show(panel: &NSWindow, bar: Option<&Bar>) {
         panel.setFrameOrigin(NSPoint::new(x, room.origin.y + MARGIN));
     }
     crate::show(panel);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_reduced_motion_the_meter_changes_without_moving() {
+        for share in METER {
+            let [(quiet, faint), (loud, strong)] = [0., 1.].map(|level| line(share, level, true));
+            assert!(quiet == loud && faint < strong);
+            assert!(line(share, 0., false).0 < line(share, 1., false).0);
+        }
+    }
 }
