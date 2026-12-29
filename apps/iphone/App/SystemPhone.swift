@@ -7,12 +7,14 @@ import UIKit
 final class SystemPhone: Phone {
     /// The Live Activity that shows now.
     private var shown: String?
+    private var status: Status?
 
     var isOpen: Bool { UIApplication.shared.applicationState == .active }
 
     func open(_ link: URL) async -> Bool { await UIApplication.shared.open(link) }
 
     func show(_ status: Status?) async {
+        self.status = status
         if let shown {
             await Self.change(status) { $0 == shown }
             if status == nil { self.shown = nil }
@@ -41,7 +43,15 @@ final class SystemPhone: Phone {
             more = .invalid
         }
         // When the time is up iOS pauses the app. The rest follows when it is opened, also when it was ended meanwhile.
-        more = UIApplication.shared.beginBackgroundTask { MainActor.assumeIsolated { end() } }
+        more = UIApplication.shared.beginBackgroundTask { [weak self] in
+            Task { @MainActor in
+                if var status = self?.status, status.phase == .writing {
+                    status.phase = .waiting
+                    await self?.show(status)
+                }
+                end()
+            }
+        }
         Task {
             await work()
             end()

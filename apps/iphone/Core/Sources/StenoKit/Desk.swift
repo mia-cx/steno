@@ -51,7 +51,7 @@ public final class Desk {
 
     /// Goes on with what an earlier run of the app left behind, and gets the models ready.
     public func begin() async {
-        if await speech.isDownloaded { loadingAllowed = true } else { models = .missing }
+        if await speech.isDownloaded { allowLoading() } else { models = .missing }
         for recording in steno.unfinished() { add(Session(recording, startedAt: .now, isRecording: false)) }
         await refresh()
         if queue.isEmpty, loadingAllowed { try? await load(tellsSpeakersApart: true) }
@@ -60,10 +60,15 @@ public final class Desk {
 
     /// The owner wants the models, 0.7 GB.
     public func downloadModels() async {
+        allowLoading()
+        if queue.isEmpty { try? await load(tellsSpeakersApart: true) }
+    }
+
+    /// A recording can wait for this already, because a button can start one before the app itself is ready.
+    private func allowLoading() {
         loadingAllowed = true
         waitingForModels.forEach { $0.resume() }
         waitingForModels = []
-        if queue.isEmpty { try? await load(tellsSpeakersApart: true) }
     }
 
     /// Call this when the app comes on screen.
@@ -171,6 +176,7 @@ public final class Desk {
         do { try await away { try session.recording.stop() } } catch { problem = Self.problem(for: error) }
         await showStatus()
         session.changed()
+        await refresh()
         phone?.finishInBackground { [weak self] in await self?.finish(session) }
     }
 
@@ -186,7 +192,7 @@ public final class Desk {
     private func showStatus() async {
         guard let session else { return }
         var phase: Status.Phase? = session.isRecording ? (session.isPaused ? .paused : .recording) : .writing
-        if session.isFinished { phase = await waitingMemo() == nil ? nil : .ready }
+        if session.isFinished { phase = await waitingMemo() == nil ? nil : .waiting }
         await phone?.show(phase.map { Status(isMemo: session.isMemo, startedAt: session.startedAt, phase: $0) })
     }
 

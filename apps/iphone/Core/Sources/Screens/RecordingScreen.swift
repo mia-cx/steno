@@ -42,6 +42,13 @@ public struct RecordingScreen: View {
 
     private func controls(for session: Session) -> some View {
         VStack(spacing: 12) {
+            if let problem = desk.problem {
+                VStack {
+                    Label(problem.title, systemImage: "exclamationmark.triangle.fill").font(.headline)
+                    Text(problem.advice).font(.subheadline).foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.center)
+            }
             if session.isPaused {
                 Label("Paused by another app", systemImage: "pause.fill")
             } else {
@@ -55,7 +62,7 @@ public struct RecordingScreen: View {
             .controlSize(.large)
         }
         .padding()
-        .background(.bar)
+        .background(.background)
     }
 }
 

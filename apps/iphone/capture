@@ -1,5 +1,5 @@
 #!/bin/bash
-# Draws every screen into a folder: light, dark, and with the largest text. Needs build-core first.
+# Draws every screen into a folder: light, dark, with the largest text, and with its toolbar. Needs build-core first.
 # It runs the iPhone's interface on the Mac, through Catalyst, and never shows a window.
 set -euo pipefail
 BUILD="${STENO_BUILD_DIR:-/Volumes/Daedalus/steno-scratch}"
@@ -11,4 +11,23 @@ if (( free < 6 )); then echo "Only $free GiB is free on this disk. Nothing start
 lockf -k "$BUILD/build.lock" xcodebuild -quiet -jobs 4 -scheme captures -configuration Debug \
   -destination 'platform=macOS,variant=Mac Catalyst' -clonedSourcePackagesDirPath "$BUILD/iphone-build/packages" \
   -derivedDataPath "$BUILD/iphone-build/captures" build
-exec "$BUILD/iphone-build/captures/Build/Products/Debug-maccatalyst/captures" "$FOLDER"
+
+OUT="$BUILD/iphone-build/captures"
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+clang -dynamiclib -target arm64-apple-ios26.0-macabi -isysroot "$SDK" \
+  -iframework "$SDK/System/iOSSupport/System/Library/Frameworks" -framework CoreText -framework CoreFoundation \
+  largest-text.c -o "$OUT/largest-text.dylib"
+
+# The build says that this is a program for iOS 13, and then everything has its old look.
+stamp() {
+  vtool -set-build-version maccatalyst 26.0 "$1" -replace -output "$OUT/captures-$1" \
+    "$OUT/Build/Products/Debug-maccatalyst/captures" 2>/dev/null
+  codesign -fs - "$OUT/captures-$1" 2>/dev/null
+}
+stamp 27.0
+stamp 18.5
+"$OUT/captures-27.0" "$FOLDER" &
+DYLD_INSERT_LIBRARIES="$OUT/largest-text.dylib" "$OUT/captures-27.0" "$FOLDER" largest &
+# Glass can't be drawn without a window, and since iOS 26 toolbar buttons are glass. This shows them as iOS 18 does.
+"$OUT/captures-18.5" "$FOLDER" toolbars &
+wait

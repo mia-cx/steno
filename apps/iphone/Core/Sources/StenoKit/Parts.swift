@@ -64,7 +64,8 @@ public struct HeldBack: Error {
     func open(_ link: URL) async -> Bool
     /// iOS only lets a recording start in the background when this shows, and stops one when it goes away.
     func show(_ status: Status?) async
-    /// Asks for a little more time after a recording, when the app isn't open. Runs until the work is done.
+    /// Asks for a little more time after a recording, for when the app isn't open. When that isn't enough, it shows that Steno
+    /// has to be opened.
     func finishInBackground(_ work: @escaping @MainActor () async -> Void)
 }
 

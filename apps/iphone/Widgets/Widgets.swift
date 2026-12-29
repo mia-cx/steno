@@ -35,16 +35,7 @@ struct CallControl: ControlWidget {
 struct RecordingActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RecordingAttributes.self) { context in
-            HStack(spacing: 12) {
-                Image(systemName: context.state.icon).font(.title2).foregroundStyle(context.state.color)
-                VStack(alignment: .leading) {
-                    Text(context.state.title).font(.headline)
-                    detail(context.state)
-                }
-                Spacer()
-                stop(context.state)
-            }
-            .padding()
+            Banner(status: context.state) { stop(context.state) }
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -53,31 +44,18 @@ struct RecordingActivity: Widget {
                 DynamicIslandExpandedRegion(.center) {
                     VStack {
                         Text(context.state.title).font(.headline)
-                        detail(context.state)
+                        Detail(status: context.state)
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) { stop(context.state) }
             } compactLeading: {
                 Image(systemName: context.state.icon).foregroundStyle(context.state.color)
             } compactTrailing: {
-                if context.state.phase == .recording { timer(context.state).frame(maxWidth: 52) }
+                if context.state.phase == .recording { Detail(status: context.state).frame(maxWidth: 52) }
             } minimal: {
                 Image(systemName: context.state.icon).foregroundStyle(context.state.color)
             }
         }
-    }
-
-    @ViewBuilder private func detail(_ state: Status) -> some View {
-        switch state.phase {
-        case .recording: timer(state)
-        case .paused: Text("Paused by another app").foregroundStyle(.secondary)
-        case .writing: Text("Writing").foregroundStyle(.secondary)
-        case .ready: Text("Tap to put it in Obsidian").foregroundStyle(.secondary)
-        }
-    }
-
-    private func timer(_ state: Status) -> some View {
-        Text(state.startedAt, style: .timer).monospacedDigit().foregroundStyle(.secondary)
     }
 
     @ViewBuilder private func stop(_ state: Status) -> some View {
@@ -86,19 +64,4 @@ struct RecordingActivity: Widget {
                 .tint(.red)
         }
     }
-}
-
-extension Status {
-    var title: LocalizedStringKey { isMemo ? "Memo" : "Call" }
-
-    var icon: String {
-        switch phase {
-        case .recording: isMemo ? "mic.fill" : "person.2.fill"
-        case .paused: "pause.fill"
-        case .writing: "text.append"
-        case .ready: "checkmark"
-        }
-    }
-
-    var color: Color { phase == .recording ? .red : .primary }
 }

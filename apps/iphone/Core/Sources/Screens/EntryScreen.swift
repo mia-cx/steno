@@ -10,6 +10,8 @@ public struct EntryScreen: View {
     @State private var lines: [Line] = []
     @State private var renaming: Line?
     @State private var name = ""
+    @State private var deleting: Entry?
+    @Environment(\.dismiss) private var dismiss
 
     public init(desk: Desk, entry: Entry, showsRaw: Bool = false) {
         (self.desk, self.entry) = (desk, entry)
@@ -46,9 +48,13 @@ public struct EntryScreen: View {
         .navigationTitle(current.at.formatted(date: .abbreviated, time: .shortened))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }.disabled(text.isEmpty)
-            ShareLink(item: text).disabled(text.isEmpty)
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }.disabled(text.isEmpty)
+                ShareLink(item: text).disabled(text.isEmpty)
+                Button("Delete", systemImage: "trash", role: .destructive) { deleting = current }
+            }
         }
+        .deletes($deleting, from: desk) { dismiss() }
         .onChange(of: current) { reload() }
         .alert("Name This Speaker", isPresented: .init(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $name)

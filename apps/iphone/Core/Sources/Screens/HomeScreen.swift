@@ -12,18 +12,33 @@ public struct HomeScreen: View {
             History(desk: desk)
                 .navigationTitle("Steno")
                 .toolbar {
-                    NavigationLink { WordsScreen(steno: desk.steno) } label: { Label("Words", systemImage: "character.book.closed") }
-                    NavigationLink { SettingsScreen(steno: desk.steno) } label: { Label("Settings", systemImage: "gearshape") }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        NavigationLink { WordsScreen(steno: desk.steno) } label: { Label("Words", systemImage: "character.book.closed") }
+                        NavigationLink { SettingsScreen(steno: desk.steno) } label: { Label("Settings", systemImage: "gearshape") }
+                    }
                 }
                 .safeAreaInset(edge: .bottom) { RecordButtons(desk: desk) }
         }
         .fullScreenCover(isPresented: .constant(desk.isRecording)) { RecordingScreen(desk: desk) }
-        .problemAlert($desk.problem)
+        // The recording screen shows its own, because nothing can open over it.
+        .problemAlert(.init(get: { desk.isRecording ? nil : desk.problem }, set: { desk.problem = $0 }))
+        // The first time takes most of a minute, and iOS pauses it when the screen turns off.
+        .onChange(of: desk.isLoading, initial: true) { UIApplication.shared.isIdleTimerDisabled = desk.isLoading }
+    }
+}
+
+extension Desk {
+    fileprivate var isLoading: Bool {
+        switch models {
+        case .downloading, .preparing: true
+        case .missing, .ready, .failed: false
+        }
     }
 }
 
 struct History: View {
     let desk: Desk
+    @State private var deleting: Entry?
 
     var body: some View {
         List {
@@ -32,12 +47,13 @@ struct History: View {
                 Section(day.start.day) {
                     ForEach(day.entries) { entry in
                         NavigationLink { EntryScreen(desk: desk, entry: entry) } label: { EntryRow(entry: entry) }
-                            .swipeActions { Button("Delete", role: .destructive) { Task { await desk.delete(entry) } } }
+                            .swipeActions(allowsFullSwipe: false) { Button("Delete", role: .destructive) { deleting = entry } }
                     }
                 }
             }
         }
         .listStyle(.plain)
+        .deletes($deleting, from: desk)
         .overlay {
             if desk.hasEntries, desk.entries.isEmpty, desk.models == .ready || desk.models == .preparing {
                 ContentUnavailableView("Nothing Said Yet", systemImage: "waveform")
@@ -140,7 +156,7 @@ struct RecordButtons: View {
         .controlSize(.large)
         .padding(.horizontal)
         .padding(.vertical, 10)
-        .background(.bar)
+        .background(.background)
     }
 
     private func label(_ title: LocalizedStringKey, _ icon: String) -> some View {

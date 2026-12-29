@@ -92,9 +92,9 @@ final class Launch {
     private func press(isMemo: Bool) async throws -> Buttons.AfterPress {
         let desk = try readyDesk()
         if desk.isRecording {
-            let goesToObsidian = try desk.session?.isMemo == true && desk.steno.place() != .elsewhere
+            let id = desk.session?.recording.memoId()
             await desk.stop()
-            return goesToObsidian ? .openSteno : .stay
+            return id.flatMap(desk.memo)?.link == nil ? .stay : .openSteno
         }
         do {
             if isMemo { try await desk.startMemo() } else { try await desk.startCall() }

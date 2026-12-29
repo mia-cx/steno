@@ -1,6 +1,6 @@
 // Draws every screen into pictures: light and dark, and with the largest text. No window ever shows, and nothing plays or
 // listens. The words in them are made up.
-// usage: captures <folder>
+// usage: captures <folder> [largest | toolbars]
 #if os(iOS)
 import Screens
 import StenoKit
@@ -61,7 +61,7 @@ func call(in steno: Steno) throws -> UInt32 {
         case .words(let samples, _, _):
             let tokens = talk.enumerated().flatMap { turn, said in
                 said.raw.split(separator: " ").enumerated().map { place, word in
-                    let start = UInt64(turn * 80_000 + place * 4_800)
+                    let start = UInt64(turn * 80_000 + place * 4_800 + 4_800)
                     return Token(text: " \(word)", start: start, end: start + 4_800)
                 }
             }
@@ -85,7 +85,7 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
     .memo(memo: Memo(id: id, at: at, raw: raw, cleaned: cleaned, place: place, delivery: delivery, isFinished: true))
 }
 
-@MainActor func captureAll(to folder: URL) async throws {
+@MainActor func captureAll(to folder: URL, as variant: String?) async throws {
     let store = URL.temporaryDirectory.appending(path: "steno-captures-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: store) }
     let steno = try Steno.open(folder: store.path, keys: Keys())
@@ -136,7 +136,30 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
     dictating.session?.lines = [Line(number: 0, speaker: 0, name: nil, start: 0, raw: "", cleaned: "Remember to ask Sam about the projector cable.")]
     dictating.session?.pending = "and bring the"
 
-    let screens: [(String, AnyView)] = [
+    let isFull = desk()
+    isFull.models = .ready
+    isFull.session = Session(waiting, startedAt: .now, isRecording: true)
+    isFull.session?.lines = dictating.session?.lines ?? []
+    isFull.problem = .diskFull
+
+    let noted = try Steno.open(folder: store.appending(path: "notes").path, keys: Keys())
+    try noted.setPlace(place: .elsewhere)
+
+    let banners = VStack(spacing: 12) {
+        ForEach([Status.Phase.recording, .paused, .writing, .waiting], id: \.self) { phase in
+            Banner(status: Status(isMemo: phase != .writing, startedAt: .now, phase: phase)) {
+                if phase == .recording || phase == .paused {
+                    Button {} label: { Label("Stop", systemImage: "stop.fill").labelStyle(.iconOnly) }.tint(.red).buttonStyle(.bordered)
+                }
+            }
+            .background(.background, in: .rect(cornerRadius: 24))
+        }
+    }
+    .padding()
+    .frame(maxHeight: .infinity)
+    .background(.gray.opacity(0.3))
+
+    var screens: [(String, AnyView)] = [
         ("home", AnyView(HomeScreen(desk: full))),
         ("home-empty", AnyView(HomeScreen(desk: empty))),
         ("home-first-start", AnyView(HomeScreen(desk: first))),
@@ -148,14 +171,17 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
         ("call", AnyView(NavigationStack { EntryScreen(desk: full, entry: garden) })),
         ("words", AnyView(NavigationStack { WordsScreen(steno: steno) })),
         ("settings", AnyView(NavigationStack { SettingsScreen(steno: steno) })),
+        ("settings-apple-notes", AnyView(NavigationStack { SettingsScreen(steno: noted) })),
+        ("recording-full-iphone", AnyView(RecordingScreen(desk: isFull))),
+        ("lock-screen", AnyView(banners)),
         ("locked", AnyView(LaunchProblem(problem: .KeyMissing(message: "")) {})),
     ]
+    if variant == "toolbars" { screens.removeAll { !["home", "memo", "call"].contains($0.0) } }
+    let size: UIContentSizeCategory = variant == "largest" ? .accessibilityExtraExtraExtraLarge : .large
     for (name, screen) in screens {
-        for (look, style, size) in [
-            ("light", UIUserInterfaceStyle.light, UIContentSizeCategory.large), ("dark", .dark, .large),
-            ("light-largest", .light, .accessibilityExtraExtraExtraLarge), ("dark-largest", .dark, .accessibilityExtraExtraExtraLarge),
-        ] {
-            try await capture(screen, style, size).write(to: folder.appending(path: "\(name)-\(look).png"))
+        for (look, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
+            let file = [name, look, variant].compactMap(\.self).joined(separator: "-")
+            try await capture(screen, style, size).write(to: folder.appending(path: "\(file).png"))
         }
     }
 }
@@ -163,16 +189,17 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
 /// As large as the screen of an iPhone 15 Pro Max.
 @MainActor func capture(_ screen: AnyView, _ style: UIUserInterfaceStyle, _ size: UIContentSizeCategory) async throws -> Data {
     let frame = CGRect(x: 0, y: 0, width: 430, height: 932)
-    let controller = UIHostingController(rootView: screen)
     let window = UIWindow(frame: frame)
     window.overrideUserInterfaceStyle = style
     window.traitOverrides.preferredContentSizeCategory = size
     window.traitOverrides.userInterfaceIdiom = .phone
     window.traitOverrides.horizontalSizeClass = .compact
-    window.rootViewController = controller
+    window.rootViewController = UIHostingController(rootView: screen)
+    // It has no Mac window behind it, so this only makes SwiftUI draw.
     window.isHidden = false
+    precondition(macWindows() == 0, "Nothing may show on this Mac.")
     window.layoutIfNeeded()
-    try await Task.sleep(for: .milliseconds(150))
+    try await Task.sleep(for: .milliseconds(100))
     window.layoutIfNeeded()
     let format = UIGraphicsImageRendererFormat()
     format.scale = 2
@@ -182,11 +209,17 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
     return data
 }
 
-// Catalyst draws through AppKit. As a prohibited app this one never gets a window, a place in the Dock, or the focus.
+// Catalyst draws through AppKit. As a prohibited app this one never gets a place in the Dock, or the focus.
 let app = (NSClassFromString("NSApplication") as? NSObject.Type)?.value(forKey: "sharedApplication") as? NSObject
 app?.setValue(2, forKey: "activationPolicy")
+@MainActor func macWindows() -> Int { (app?.value(forKey: "windows") as? [NSObject])?.count ?? 0 }
+
+// UIKit wants to tell AppKit about every new scene, and fails because this one isn't on a screen.
+let helper: AnyClass? = NSClassFromString("UINSUIKitBackgroundingController")
+let nothing: @convention(block) (AnyObject, AnyObject) -> Void = { _, _ in }
+class_replaceMethod(helper, NSSelectorFromString("_sceneWillConnect:"), imp_implementationWithBlock(nothing), "v@:@")
 
 let folder = URL(fileURLWithPath: CommandLine.arguments[1])
 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-try await captureAll(to: folder)
+try await captureAll(to: folder, as: CommandLine.arguments.dropFirst(2).first)
 #endif

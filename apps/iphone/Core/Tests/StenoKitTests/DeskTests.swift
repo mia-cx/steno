@@ -27,6 +27,16 @@ private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
     #expect(desk.session?.lines.map(\.raw).joined(separator: " ") == (0..<30).map { "word\($0)" }.joined(separator: " "))
 }
 
+/// Proves that the Action button works while iOS still starts the app for it.
+@Test @MainActor func aButtonStartsAMemoBeforeTheAppIsReady() async throws {
+    let world = World(MadeUpSpeech(bread))
+    let desk = try world.desk()
+    try await record(desk, world, to: .elsewhere)
+    await desk.begin()
+    await eventually("the Memo is finished") { desk.memos.first?.isFinished == true }
+    #expect(desk.memos.map(\.raw) == ["buy bread"])
+}
+
 /// Proves that a phone call leaves a gap as long as it took, and that both sides of it are kept.
 @Test @MainActor func aPhoneCallInterrupts() async throws {
     let room = Room(
@@ -115,7 +125,7 @@ private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
     let desk = try await world.start()
     world.phone.isOpen = false
     try await record(desk, world, to: .dailyNote)
-    await eventually("the Lock Screen says that it's ready") { world.phone.phases.last == .ready }
+    await eventually("the Lock Screen asks to open Steno") { world.phone.phases.last == .waiting }
     #expect(world.phone.opened.isEmpty)
     world.phone.isOpen = true
     await desk.opened()

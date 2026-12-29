@@ -37,7 +37,8 @@ extension Line {
     private static let colors: [Color] = [.blue, .orange, .green, .purple, .pink, .teal, .brown, .indigo]
 
     var speakerName: String { name ?? "Speaker \(speaker + 1)" }
-    var speakerColor: Color { Self.colors[Int(speaker) % Self.colors.count] }
+    /// Darker in light mode and lighter in dark mode, because names are small.
+    var speakerColor: Color { Self.colors[Int(speaker) % Self.colors.count].mix(with: .primary, by: 0.4) }
 }
 
 extension Date {
@@ -75,6 +76,21 @@ extension Desk.Problem {
 }
 
 extension View {
+    /// Asks first, because nothing brings it back.
+    func deletes(_ entry: Binding<Entry?>, from desk: Desk, then: @escaping () -> Void = {}) -> some View {
+        let isMemo = if case .memo = entry.wrappedValue { true } else { false }
+        return confirmationDialog(
+            isMemo ? "Delete This Memo?" : "Delete This Call?",
+            isPresented: .init(get: { entry.wrappedValue != nil }, set: { if !$0 { entry.wrappedValue = nil } }),
+            titleVisibility: .visible, presenting: entry.wrappedValue
+        ) { chosen in
+            Button(isMemo ? "Delete Memo" : "Delete Call", role: .destructive) {
+                then()
+                Task { await desk.delete(chosen) }
+            }
+        }
+    }
+
     func problemAlert(_ problem: Binding<Desk.Problem?>) -> some View {
         alert(
             problem.wrappedValue?.title ?? "", isPresented: .init(get: { problem.wrappedValue != nil }, set: { if !$0 { problem.wrappedValue = nil } }),

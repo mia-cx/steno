@@ -175,11 +175,15 @@ final class Keys: KeyStore, @unchecked Sendable {
 
     /// Starts the app, as if for the first time or after iOS ended it.
     func start(waits: Bool = true) async throws -> Desk {
-        let desk = Desk(
-            steno: try open(), microphone: microphone, speech: speech, cleaner: cleaner, phone: phone, retry: .milliseconds(20))
+        let desk = try desk()
         let beginning = Task { await desk.begin() }
         if waits { await beginning.value }
         return desk
+    }
+
+    /// The app before it has begun.
+    func desk() throws -> Desk {
+        Desk(steno: try open(), microphone: microphone, speech: speech, cleaner: cleaner, phone: phone, retry: .milliseconds(20))
     }
 }
 

@@ -4,8 +4,8 @@ import Foundation
 public struct Status: Codable, Hashable, Sendable {
     public enum Phase: String, Codable, Sendable {
         case recording, paused, writing
-        /// A Memo is ready for Obsidian, and Steno has to be opened to bring it there.
-        case ready
+        /// Steno has to be opened for the rest: to bring a Memo to Obsidian, or to go on after iOS paused it.
+        case waiting
     }
 
     public var isMemo: Bool
