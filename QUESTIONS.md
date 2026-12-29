@@ -4,17 +4,16 @@ Answer by number. "Yes to all" accepts every pick.
 
 ## Models
 
-**19. Which speech model does Steno use by default?**
-One model for both dictation and live Calls means one download and one thing in memory. Nemotron Labs Unified (0.74 GB) does both, in Dutch and English, and gets about 8 in 100 Dutch words wrong. Cohere Nano (0.53 GB) gets about 5 wrong, but can't transcribe live and takes no word list.
-Pick: Nemotron, unless Nano clearly wins on Mia's own voice.
+**19. Which speech model does everyone start with?**
+Pick: Nemotron Labs Unified (0.74 GB) for both dictation and live Calls. It covers 25 European languages, gets about 5 in 100 English words wrong, transcribes live and takes a word list on finished recordings. One model for both means one download.
 
-**24. Does Steno pick the best model that fits each Mac?**
-The other choice is the 8 GB model for everyone, with larger ones picked by hand.
-Pick: yes. An 8 GB Air gets the small one and a larger Mac gets a better one.
+**24. Does everyone get the same defaults?**
+The other choice is a different default for every size of Mac.
+Pick: yes, the same for everyone. Steno steps down to a smaller model only when the default doesn't fit.
 
 **25. Which speech model do really limited machines get?**
-Whistle is only 17 MB, but in our test it got 30 in 100 Dutch words wrong and 14 in 100 English ones. Cohere Nano gets about 5 and 4 wrong in its 528 MB version. Its 335 MB version is as good in English, but nobody has published Dutch for it.
-Pick: the 335 MB Cohere Nano as the small default, once a Dutch test confirms it. Whistle becomes an optional download, labelled as less accurate, if adding its separate engine turns out to be easy.
+Pick: Whisper small (171 MB). It covers 98 languages, gets about 7 in 100 English words wrong and already runs in the engine Steno uses. It has no live text, so a Call is transcribed in pieces.
+Whistle is far smaller (17 MB) and does have live text, but it covers 7 languages, gets 14 in 100 English words wrong and needs its own engine.
 
 ## Dictation
 
