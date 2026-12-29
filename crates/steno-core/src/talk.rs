@@ -359,7 +359,8 @@ impl Talk {
         let idle = (self.is_loaded && !self.is_busy()).then_some(self.last_used + IDLE);
         let bar = self.bar_until.filter(|_| self.bar.is_some());
         let dictation = self.current.as_ref().map(|dictation| {
-            let show = (!dictation.is_shown).then_some(dictation.began + SHOW_AFTER);
+            let is_tapped = matches!(dictation.key, Key::Tapped { .. });
+            let show = (!dictation.is_shown && !is_tapped).then_some(dictation.began + SHOW_AFTER);
             let key = match dictation.key {
                 Key::Tapped { until } => Some(until),
                 Key::Held { .. } | Key::HandsFree => Some(dictation.began + LONGEST),
@@ -548,9 +549,8 @@ impl Talk {
             }
             dictation.clean_until.get_or_insert(now + CLEANING);
         }
-        if !dictation.is_shown && dictation.began + SHOW_AFTER <= now {
-            dictation.is_shown = true;
-        }
+        // After a tap it is only a dictation when the second one comes.
+        dictation.is_shown |= dictation.began + SHOW_AFTER <= now && !matches!(dictation.key, Key::Tapped { .. });
         if dictation.is_shown {
             let bar = dictation.bar();
             self.show(bar, None, todo);

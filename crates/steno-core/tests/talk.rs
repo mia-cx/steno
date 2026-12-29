@@ -194,7 +194,7 @@ fn a_tap_does_nothing_and_two_go_on_until_the_next_press() {
     world.release();
     world.wait(1_000);
     assert!(world.did(&Action::Delete { id: 1 }) && world.written().is_empty());
-    assert_eq!(world.count(|did| matches!(did, Action::Show(_))), 2, "the bar came at 0.15 s and went");
+    assert_eq!(world.count(|did| matches!(did, Action::Show(_))), 0, "the bar flashed");
 
     world.heard = 0;
     world.press();
