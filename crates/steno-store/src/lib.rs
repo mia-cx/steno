@@ -25,6 +25,7 @@ mod calls;
 mod dictations;
 mod keep;
 mod key;
+mod markdown;
 mod recording;
 mod search;
 
