@@ -9,7 +9,7 @@ use steno_core::{
     transcript::{SpeakerId, TurnId},
     word_lists::{Pair, WordLists},
 };
-use steno_store::{Artifact, Audio, Error, Note, Store};
+use steno_store::{Artifact, Audio, Delivery, Destination, Error, Note, Store};
 
 /// In every text and name below.
 const SECRET: &str = "Quokka";
@@ -26,6 +26,11 @@ fn fill(store: &mut Store) {
     let mut recorder = store.record(Audio::Dictation(dictation)).unwrap();
     recorder.append(&sound()).unwrap();
     recorder.finish().unwrap();
+    store.start_memo(&secret("memo"), Destination::Cursor, day(0)).unwrap();
+    let memo = store.memo(&secret("memo")).unwrap().id;
+    store.record(Audio::Dictation(memo)).unwrap().append(&sound()).unwrap();
+    store.set_delivery(&secret("memo"), Delivery::Sent).unwrap();
+    store.finish_memo(&secret("memo")).unwrap();
     store.add_learned(&secret("writing")).unwrap();
     let pairs = || vec![Pair { from: secret("from"), to: secret("to") }];
     let lists = WordLists { dictionary: vec![secret("term")], corrections: pairs(), replacements: pairs() };
