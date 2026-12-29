@@ -74,6 +74,14 @@ fn the_guard_undoes_changes_that_turn_the_meaning_around() {
         ("dat is niet", "dat is wel"),
         ("het is geen", "het is een"),
         ("het is een", "het is geen"),
+        ("das ist kein", "das ist ein"),
+        ("mit einem", "mit keinem"),
+        ("ce sera dans", "ce sera sans"),
+        ("il dit bas", "il dit pas"),
+        ("it is possible", "it is impossible"),
+        ("it is uncommon", "it is common"),
+        ("they all disagree", "they all agree"),
+        ("dat is mogelijk", "dat is onmogelijk"),
         ("i like it", "i it"),
         ("looks like, well", "looks well"),
     ];
@@ -92,6 +100,9 @@ fn the_guard_keeps_what_only_looks_like_another_meaning() {
         ("we cant paint the 4.5 metres (today)", "We can't paint the 4.5 metres, today."),
         ("it takes 5 days, don’t worry", "It takes 5 days. Don't worry!"),
         ("we use gpt-4 for that", "We use GPT 4 for that."),
+        // Two forms of one negation, and a prefix that was heard as a word.
+        ("wir haben keine blauen und keinen roten", "Wir haben keinen blauen und keinen roten."),
+        ("we walk in to an un common house", "We walk into an uncommon house."),
         // "Like" that is only a hesitation, and a stutter.
         ("it was, like, really big and i i like it", "It was really big and I like it."),
         ("i like like the blue one", "I like the blue one."),

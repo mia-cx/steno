@@ -14,15 +14,20 @@ You correct a live transcript made by speech recognition. You get a dictionary, 
 Return only the corrected piece.";
 
 const HESITATIONS: [&str; 10] = ["uh", "uhm", "um", "uhh", "eh", "ehm", "euh", "euhm", "hm", "hmm"];
-/// Words that turn a sentence around, in English and Dutch, without apostrophes. They often sound like their opposite:
-/// "can" and "can't", or "een" and "geen".
+/// Words that turn a sentence around, in English, Dutch, German and French, without apostrophes. They often sound like
+/// their opposite: "can" and "can't", or "ein" and "kein".
 #[rustfmt::skip]
-const NEGATIONS: [&str; 40] = [
+const NEGATIONS: &[&str] = &[
     "no", "not", "never", "none", "nothing", "nobody", "nowhere", "neither", "nor", "without", "cannot",
     "aint", "arent", "cant", "couldnt", "didnt", "doesnt", "dont", "hadnt", "hasnt", "havent", "isnt", "mustnt", "neednt",
     "shouldnt", "wasnt", "werent", "wont", "wouldnt",
-    "nee", "niet", "niets", "niks", "geen", "nooit", "niemand", "nergens", "noch", "zonder", "nimmer",
+    "nee", "niet", "niets", "niks", "geen", "nooit", "niemand", "nergens", "noch", "zonder",
+    "nein", "nicht", "nichts", "nie", "niemals", "nirgends", "weder", "ohne",
+    "kein", "keine", "keinen", "keinem", "keiner", "keines",
+    "non", "ne", "ni", "pas", "jamais", "rien", "aucun", "aucune", "sans",
 ];
+/// What turns a word around when it stands in front of it: "possible" and "impossible".
+const OPPOSITES: [&str; 8] = ["un", "in", "im", "ir", "il", "dis", "non", "on"];
 /// How alike two words have to be, from 0 to 1, to be the same word misheard.
 const ALIKE: f64 = 0.7;
 /// The part of the words that the model may want to change wrongly before the whole piece stays as it was. It then
@@ -116,9 +121,15 @@ fn keys(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| sound::key(word)).collect()
 }
 
-/// The part of a word that has to stay exactly as it was, because another one means something else: a number or a negation.
+/// What has to stay the same about a word, because it would mean something else: its number, or that it is a negation.
 fn exact(word: &str) -> Option<String> {
-    sound::number(word).or_else(|| Some(sound::key(word)).filter(|key| NEGATIONS.contains(&key.as_str())))
+    sound::number(word).or_else(|| NEGATIONS.contains(&sound::key(word).as_str()).then(|| "not".to_owned()))
+}
+
+/// Whether one of these keys is the other with "un", "im" or the like in front.
+fn is_opposite(a: &str, b: &str) -> bool {
+    let is_around = |long: &str, short: &str| OPPOSITES.iter().any(|prefix| long.strip_prefix(prefix) == Some(short));
+    is_around(a, b) || is_around(b, a)
 }
 
 /// Whether the last of these words is only a hesitation. "Like" is one between commas: "it was, like, big".
@@ -142,10 +153,14 @@ fn allows(lists: &WordLists, before: &[&str], from: &[&str], to: &[&str]) -> boo
     if from.is_empty() || !from.iter().filter_map(|word| exact(word)).eq(to.iter().filter_map(|word| exact(word))) {
         return false;
     }
+    let has_opposite = old.iter().any(|a| new.iter().any(|b| is_opposite(a, b)));
     let old: String = (0..old.len()).filter(|i| !is_hesitation(*i)).map(|i| old[i].as_str()).collect();
     let joined = new.concat();
     if old == joined {
         return true;
+    }
+    if has_opposite {
+        return false;
     }
     // A term from the dictionary may sound a bit less like what was heard.
     let is_term = || {
