@@ -1,0 +1,12 @@
+[package]
+name = "steno-core"
+description = "What every part of Steno shares: transcripts, word lists, clean-up rules. No I/O and nothing about one platform."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

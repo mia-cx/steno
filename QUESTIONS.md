@@ -1,0 +1,24 @@
+# Choices to check
+
+Claire made these so the build could go on. Each one is easy to change. Say which one is wrong and what it should be.
+
+## Talk
+
+1. **Key:** hold Option+Space to talk. A short tap starts hands-free, and the next press stops it. Escape throws it away.
+2. **While you talk:** a small bar at the bottom of the screen shows the sound level and the words so far.
+3. **Clean-up:** on or off, also per app. No writing styles per app yet.
+4. **No text field:** the bar offers Copy, and the text stays in the history with its raw version.
+5. **Noticed corrections:** when you change a word right after dictating, the bar asks whether Steno should always write it that way.
+6. **Spoken commands:** none. Text replacements cover "my address" and such.
+
+## Call
+
+7. **Notes** update at the end of a turn, at most once a minute. Every line links to where it was said. A line you edit yourself is never changed by Steno again.
+8. **After the Call** the Notes and Artifacts get one last pass over the full transcript.
+9. **Voices** are not remembered between Calls, because a stored voice is biometric data. You name a Speaker once per Call.
+10. **Artifacts** start with two kinds: Markdown documents and whiteboards. PDF comes later, as an export.
+
+## iPhone
+
+11. A dictated note is called a **Memo**, because "Notes" already means the running page in a Call.
+12. A Memo goes to a new note in one Obsidian folder unless you choose the daily note, the cursor, or Apple Notes.

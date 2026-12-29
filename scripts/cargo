@@ -1,0 +1,18 @@
+#!/bin/bash
+# Runs cargo for Steno: scripts/cargo test -p steno-core
+#
+# On a Mac, one build runs at a time, with 4 jobs. All worktrees share one folder for compiled
+# dependencies, and nothing starts when the disk is nearly full. Set STENO_BUILD_DIR to move that folder.
+set -euo pipefail
+[[ "$(uname)" == Darwin ]] || exec cargo "$@"
+
+LEAST_FREE_GIB=6
+BUILD_DIR="${STENO_BUILD_DIR:-/Volumes/Daedalus/steno-scratch}"
+[[ -d "$BUILD_DIR" ]] || exec cargo "$@"
+export CARGO_HOME="$BUILD_DIR/cargo" CARGO_TARGET_DIR="$BUILD_DIR/target" CARGO_BUILD_JOBS=4
+free=$(df -g "$BUILD_DIR" | awk 'END { print $4 }')
+if (( free < LEAST_FREE_GIB )); then
+  echo "Only $free GiB is free on this disk, and a build needs $LEAST_FREE_GIB. Nothing started." >&2
+  exit 1
+fi
+exec lockf -k "$BUILD_DIR/build.lock" cargo "$@"

@@ -1,0 +1,10 @@
+#!/bin/bash
+# Everything that has to pass before a merge. Name crates to check only those: scripts/check steno-core
+set -euo pipefail
+cd "$(dirname "$0")/.."
+packages=()
+for name in "$@"; do packages+=(-p "$name"); done
+if (( $# == 0 )); then packages=(--workspace); [[ "$(uname)" == Darwin ]] || packages+=(--exclude steno --exclude steno-mac --exclude steno-speech); fi
+cargo fmt --all --check
+./scripts/cargo clippy "${packages[@]}" --all-targets -- -D warnings
+./scripts/cargo test "${packages[@]}"

@@ -14,3 +14,8 @@ Wayfinding operations:
 - Blocking uses GitHub's issue dependencies: `gh api repos/mia-cx/steno/issues/<n>/dependencies/blocked_by`.
 - A ticket is ready when it is open, unassigned, and every ticket that blocks it is closed. Assign it before you start.
 - Research findings go in `docs/research/<name>.md` on a `research/<name>` branch, linked from the ticket.
+
+## Code
+
+- Read `docs/architecture.md` before you change code. It says which crate does what, and the rules between them.
+- Build with `scripts/cargo`, never with `cargo` itself. Run `scripts/check` before every PR, because GitHub Actions isn't used here.
