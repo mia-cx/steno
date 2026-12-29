@@ -1,0 +1,11 @@
+#!/bin/bash
+# Draws every screen into a folder: light, dark, and with the largest text. Needs build-core first.
+# It runs the iPhone's interface on the Mac, through Catalyst, and never shows a window.
+set -euo pipefail
+BUILD="${STENO_BUILD_DIR:-/Volumes/Daedalus/steno-scratch}"
+mkdir -p "$1"
+FOLDER="$(cd "$1" && pwd)"
+cd "$(dirname "$0")/Core"
+lockf -k "$BUILD/build.lock" xcodebuild -quiet -jobs 4 -scheme captures -configuration Debug \
+  -destination 'platform=macOS,variant=Mac Catalyst' -derivedDataPath "$BUILD/iphone-build/captures" build
+exec "$BUILD/iphone-build/captures/Build/Products/Debug-maccatalyst/captures" "$FOLDER"

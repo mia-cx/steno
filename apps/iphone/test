@@ -1,0 +1,5 @@
+#!/bin/bash
+# Runs the tests of the iPhone app on the Mac. Needs build-core first.
+set -euo pipefail
+BUILD="${STENO_BUILD_DIR:-/Volumes/Daedalus/steno-scratch}"
+exec lockf -k "$BUILD/build.lock" swift test -j 4 --package-path "$(dirname "$0")/Core" --scratch-path "$BUILD/iphone-build/swift" "$@"

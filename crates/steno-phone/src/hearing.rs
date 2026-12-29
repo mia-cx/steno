@@ -89,9 +89,10 @@ struct Ahead {
 const MOST_AHEAD: usize = 300;
 
 impl Ahead {
+    /// Whether these are enough for a whole step. Otherwise there can be more in the store by now.
     fn has(&self, moment: u64) -> bool {
-        let start = self.pieces.first().is_some_and(|piece| piece.start <= moment);
-        start && self.pieces.last().is_some_and(|piece| moment < end_of(piece))
+        let starts = self.pieces.first().is_some_and(|piece| piece.start <= moment);
+        starts && (self.is_end || self.pieces.last().is_some_and(|last| end_of(last) >= moment + LONGEST_STEP as u64))
     }
 }
 

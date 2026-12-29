@@ -1,0 +1,392 @@
+import Foundation
+import NaturalLanguage
+import Observation
+
+/// Everything the app does: it records, lets the models hear and clean, and brings Memos to Obsidian. What to hear and what
+/// to keep is up to Rust.
+@MainActor @Observable
+public final class Desk {
+    public enum Models: Equatable {
+        case missing, downloading(Double), preparing, ready
+        case failed
+    }
+
+    public enum Problem: Equatable {
+        case microphoneNotAllowed, microphoneFailed, cutOff, diskFull, noObsidian, notSaved
+    }
+
+    /// What is recorded now, or was last.
+    public package(set) var session: Session?
+    public package(set) var models = Models.preparing
+    public var problem: Problem?
+    public package(set) var entries: [Entry] = []
+    /// Whether the first look at the store is done, so an empty list means that there is nothing.
+    public package(set) var hasEntries = false
+
+    public let steno: Steno
+    private let microphone: any Microphone
+    private let speech: any SpeechModels
+    private let cleaner: any CleaningModel
+    private weak var phone: (any Phone)?
+    /// How long to wait before asking a model again.
+    private let retry: Duration
+
+    /// What the speech models still have to hear, the oldest first.
+    private var queue: [Session] = []
+    private var hearing: Task<Void, Never>?
+    private var listening: Task<Void, Never>?
+    private var isStarting = false
+    private var loadingAllowed = false
+    private var waitingForModels: [CheckedContinuation<Void, Never>] = []
+
+    public init(
+        steno: Steno, microphone: any Microphone, speech: any SpeechModels, cleaner: any CleaningModel, phone: any Phone,
+        retry: Duration = .seconds(5)
+    ) {
+        (self.steno, self.microphone, self.speech, self.cleaner, self.phone) = (steno, microphone, speech, cleaner, phone)
+        self.retry = retry
+    }
+
+    // MARK: Starting the app
+
+    /// Goes on with what an earlier run of the app left behind, and gets the models ready.
+    public func begin() async {
+        if await speech.isDownloaded { loadingAllowed = true } else { models = .missing }
+        for recording in steno.unfinished() { add(Session(recording, startedAt: .now, isRecording: false)) }
+        await refresh()
+        if queue.isEmpty, loadingAllowed { try? await load(tellsSpeakersApart: true) }
+        try? await away { [steno] in try steno.clearOld() }
+    }
+
+    /// The owner wants the models, 0.7 GB.
+    public func downloadModels() async {
+        loadingAllowed = true
+        waitingForModels.forEach { $0.resume() }
+        waitingForModels = []
+        if queue.isEmpty { try? await load(tellsSpeakersApart: true) }
+    }
+
+    /// Call this when the app comes on screen.
+    public func opened() async {
+        await refresh()
+        await deliverNext()
+    }
+
+    /// Call this when the app leaves the screen. iOS ends big apps in the background first.
+    public func closed() async {
+        if queue.isEmpty, !isRecording { await speech.unload() }
+    }
+
+    public func refresh() async {
+        guard let entries = try? await away({ [steno] in try steno.history() }) else { return }
+        (self.entries, hasEntries) = (entries, true)
+    }
+
+    // MARK: Recording
+
+    public var isRecording: Bool { session?.isRecording ?? false }
+
+    /// Starts the microphone at once. The models catch up when they are ready. `place` is where the owner wants all Memos
+    /// when it is `nil`. Does nothing when there is a Memo with this name already.
+    public func startMemo(id: String = UUID().uuidString, to place: Place? = nil) async throws {
+        try await start { [steno] in try steno.startMemo(id: id, place: place ?? steno.place()) }
+    }
+
+    public func startCall() async throws {
+        try await start { [steno] in try steno.startCall() }
+    }
+
+    private func start(_ make: @escaping @Sendable () throws -> Recording?) async throws {
+        // A second press can come in before the first one has started the microphone.
+        guard !isRecording, !isStarting else { return }
+        isStarting = true
+        defer { isStarting = false }
+        problem = nil
+        do {
+            guard let recording = try await away(make) else { return }
+            let session = Session(recording, startedAt: .now, isRecording: true)
+            await phone?.show(Status(isMemo: session.isMemo, startedAt: session.startedAt, phase: .recording))
+            let sounds: AsyncStream<Sound>
+            do { sounds = try await microphone.start() } catch {
+                await phone?.show(nil)
+                try? await away { [steno] in
+                    try recording.stop()
+                    if let id = recording.memoId() { try steno.deleteMemo(id: id) }
+                    if let id = recording.callId() { try steno.deleteCall(call: id) }
+                }
+                throw error
+            }
+            self.session = session
+            listening = Task { await save(sounds, of: session) }
+            add(session)
+        } catch {
+            problem =
+                switch error {
+                case is MicrophoneNotAllowed: .microphoneNotAllowed
+                case StenoError.DiskFull: .diskFull
+                case is StenoError: .notSaved
+                default: .microphoneFailed
+                }
+            throw error
+        }
+    }
+
+    /// Puts all sound in the store, and nowhere else. The models read it from there.
+    private func save(_ sounds: AsyncStream<Sound>, of session: Session) async {
+        let recording = session.recording
+        for await sound in sounds {
+            do {
+                switch sound {
+                case .samples(let samples): try await away { try recording.append(samples: samples) }
+                case .paused: session.isPaused = true
+                case .resumed(let seconds):
+                    session.isPaused = false
+                    try await away { try recording.pause(seconds: seconds) }
+                }
+                if problem == .diskFull { problem = nil }
+            } catch {
+                // The sound is still in memory, and the next piece tries again.
+                problem = Self.problem(for: error)
+            }
+            if case .samples = sound {} else { await showStatus() }
+            session.changed()
+        }
+        // Without a press on Stop, iOS did it.
+        if session.isRecording {
+            problem = .cutOff
+            await end(session)
+        }
+    }
+
+    public func stop() async {
+        guard let session, session.isRecording else { return }
+        session.isRecording = false
+        await microphone.stop()
+        await listening?.value
+        await end(session)
+    }
+
+    private func end(_ session: Session) async {
+        (session.isRecording, session.isPaused) = (false, false)
+        do { try await away { try session.recording.stop() } } catch { problem = Self.problem(for: error) }
+        await showStatus()
+        session.changed()
+        phone?.finishInBackground { [weak self] in await self?.finish(session) }
+    }
+
+    /// Waits until a recording is heard, clean and, when that is possible now, on its way.
+    private func finish(_ session: Session) async {
+        while !session.isFinished { await session.change(since: session.version) }
+    }
+
+    private static func problem(for error: any Error) -> Problem {
+        if case StenoError.DiskFull = error { .diskFull } else { .notSaved }
+    }
+
+    private func showStatus() async {
+        guard let session else { return }
+        var phase: Status.Phase? = session.isRecording ? (session.isPaused ? .paused : .recording) : .writing
+        if session.isFinished { phase = await waitingMemo() == nil ? nil : .ready }
+        await phone?.show(phase.map { Status(isMemo: session.isMemo, startedAt: session.startedAt, phase: $0) })
+    }
+
+    /// The text of the last Memo, for Shortcuts. iOS may hold back clean-up for as long as the app isn't open, so after a
+    /// while this gives the text with only the owner's own words corrected.
+    public func textOfLastMemo(within patience: Duration = .seconds(8)) async -> String? {
+        guard let session, session.isMemo, !session.isRecording else { return nil }
+        while !session.isHeard { await session.change(since: session.version) }
+        let tooLate = Task {
+            try await Task.sleep(for: patience)
+            session.changed()
+        }
+        defer { tooLate.cancel() }
+        let clock = ContinuousClock()
+        let end = clock.now + patience
+        while !session.isFinished, clock.now < end { await session.change(since: session.version) }
+        return session.lines.first?.cleaned
+    }
+
+    // MARK: Hearing
+
+    private func add(_ session: Session) {
+        queue.append(session)
+        Task { await clean(session) }
+        if hearing == nil { hearing = Task { await hearAll() } }
+    }
+
+    private func hearAll() async {
+        defer { hearing = nil }
+        // What is recorded now goes first.
+        while let session = queue.first(where: \.isRecording) ?? queue.first {
+            if await hear(session) { queue.removeAll { $0 === session } }
+        }
+        if phone?.isOpen == false { await speech.unload() }
+    }
+
+    /// Does what Rust says. Gives `false` when it isn't done, because a new recording goes first or a model failed. Then the
+    /// next time goes on from what is stored.
+    private func hear(_ session: Session) async -> Bool {
+        let recording = session.recording
+        do {
+            try await load(tellsSpeakersApart: !session.isMemo)
+            session.take(try await away { try recording.startHearing() })
+            while true {
+                if !session.isRecording, queue.contains(where: { $0.isRecording && $0 !== session }) { return false }
+                let version = session.version
+                switch try await away({ try recording.nextStep() }) {
+                case .words(let samples, let isFirst, let isLast):
+                    let heard = try await speech.hearWords(samples, isFirst: isFirst, isLast: isLast)
+                    session.take(try await away { try recording.hearWords(tokens: heard.tokens, until: heard.until) })
+                case .speakers(let samples, let isFirst, let isLast):
+                    let levels = try await speech.hearSpeakers(samples, isFirst: isFirst, isLast: isLast)
+                    session.take(try await away { try recording.hearSpeakers(levels: levels) })
+                case .voice(let samples, let isFirst):
+                    let chances = try await speech.hearVoice(samples, isFirst: isFirst)
+                    try await away { recording.hearVoice(chances: chances) }
+                case .wait:
+                    await session.change(since: version)
+                case .done(let heard):
+                    session.take(heard)
+                    session.isHeard = true
+                    session.changed()
+                    return true
+                }
+            }
+        } catch StenoError.NotFound {
+            // The owner deleted it meanwhile.
+            session.isFinished = true
+            session.changed()
+            return true
+        } catch {
+            if error is StenoError { problem = Self.problem(for: error) } else { models = .failed }
+            await speech.unload()
+            try? await Task.sleep(for: retry)
+            return false
+        }
+    }
+
+    private func load(tellsSpeakersApart: Bool) async throws {
+        if !loadingAllowed { await withCheckedContinuation { waitingForModels.append($0) } }
+        if models != .ready { models = .preparing }
+        do {
+            try await speech.load(tellsSpeakersApart: tellsSpeakersApart) { [weak self] step in
+                Task { @MainActor in self?.show(step) }
+            }
+            models = .ready
+        } catch {
+            models = .failed
+            throw error
+        }
+    }
+
+    private func show(_ step: LoadStep) {
+        // A step can arrive after the end.
+        guard models != .ready, models != .failed else { return }
+        switch step {
+        case .downloading(let part): models = .downloading(part)
+        case .preparing: models = .preparing
+        }
+    }
+
+    // MARK: Cleaning
+
+    private func clean(_ session: Session) async {
+        let recording = session.recording
+        while true {
+            let version = session.version
+            if recording.isFinished() || session.isFinished { break }
+            guard let piece = recording.nextPiece() else {
+                await session.change(since: version)
+                continue
+            }
+            var answer: String?
+            if cleaner.isAvailable {
+                do {
+                    let prompt = recording.prompt(language: Self.language(of: piece))
+                    answer = try await cleaner.answer(prompt, instructions: cleaningInstructions())
+                } catch is HeldBack {
+                    try? await Task.sleep(for: retry)
+                    continue
+                } catch {
+                    // It refuses some texts, and doesn't know every language. Those stay as they were heard.
+                }
+            }
+            do {
+                session.take(try await away { [answer] in try recording.clean(answer: answer) })
+            } catch {
+                problem = .notSaved
+                try? await Task.sleep(for: retry)
+            }
+        }
+        session.isFinished = true
+        session.changed()
+        await refresh()
+        if session === self.session { await showStatus() }
+        await deliverNext()
+    }
+
+    private static func language(of text: String) -> String? {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        return recognizer.dominantLanguage.flatMap { Locale(identifier: "en").localizedString(forLanguageCode: $0.rawValue) }
+    }
+
+    // MARK: Delivering
+
+    public func open(_ link: Link) async {
+        switch link {
+        case .memo(let id): try? await startMemo(id: id, to: .cursor)
+        case .delivered(let id):
+            try? await away { [steno] in try steno.delivered(id: id) }
+            await refresh()
+            // The owner started this one in Obsidian, and wants to write on there.
+            if let memo = memo(id), memo.place == .cursor, memo.delivery == .done, let app = URL(string: "obsidian://") {
+                _ = await phone?.open(app)
+            } else {
+                await deliverNext()
+            }
+        }
+    }
+
+    public func memo(_ id: String) -> Memo? {
+        for case .memo(let memo) in entries where memo.id == id { return memo }
+        return nil
+    }
+
+    private func waitingMemo() async -> Memo? {
+        await refresh()
+        for case .memo(let memo) in entries.reversed()
+        where memo.isFinished && memo.delivery == .waiting && !memo.cleaned.isEmpty { return memo }
+        return nil
+    }
+
+    /// Brings the oldest Memo that still waits to Obsidian. That one's answer brings the next.
+    private func deliverNext() async {
+        guard phone?.isOpen == true, !isRecording, !isStarting, let memo = await waitingMemo() else { return }
+        await send(memo)
+    }
+
+    /// Also for the button that sends it again. The plugin doesn't add the same Memo twice.
+    public func send(_ memo: Memo) async {
+        guard let link = memo.link else { return }
+        // First, because the answer can come before `open` returns.
+        try? await away { [steno] in try steno.sent(id: memo.id) }
+        if await phone?.open(link) == false { problem = .noObsidian }
+        await refresh()
+        if session?.isFinished == true { await showStatus() }
+    }
+
+    // MARK: Changing
+
+    public func delete(_ entry: Entry) async {
+        do {
+            try await away { [steno] in
+                switch entry {
+                case .memo(let memo): try steno.deleteMemo(id: memo.id)
+                case .call(let call): try steno.deleteCall(call: call.id)
+                }
+            }
+        } catch { problem = .notSaved }
+        await refresh()
+    }
+}

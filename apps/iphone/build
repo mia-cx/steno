@@ -1,0 +1,6 @@
+#!/bin/bash
+# Builds and signs the iPhone app. Needs build-core first. It installs nothing.
+set -euo pipefail
+BUILD="${STENO_BUILD_DIR:-/Volumes/Daedalus/steno-scratch}"
+exec lockf -k "$BUILD/build.lock" xcodebuild -jobs 4 -project "$(dirname "$0")/Steno.xcodeproj" -scheme Steno \
+  -destination 'generic/platform=iOS' -derivedDataPath "$BUILD/iphone-build/xcode" -allowProvisioningUpdates "$@" build

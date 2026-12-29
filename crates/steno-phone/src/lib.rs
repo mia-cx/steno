@@ -21,7 +21,7 @@ uniffi::setup_scaffolding!();
 /// What the app can tell its owner apart. No message holds what somebody said.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
-pub enum Error {
+pub enum StenoError {
     #[error("the key of the database is not on this iPhone")]
     KeyMissing,
     /// Also until the first unlock after the iPhone starts.
@@ -37,9 +37,9 @@ pub enum Error {
     Other(String),
 }
 
-pub type Result<T> = std::result::Result<T, Error>;
+pub type Result<T> = std::result::Result<T, StenoError>;
 
-impl From<steno_store::Error> for Error {
+impl From<steno_store::Error> for StenoError {
     fn from(error: steno_store::Error) -> Self {
         match error {
             steno_store::Error::KeyMissing | steno_store::Error::KeyWrong => Self::KeyMissing,

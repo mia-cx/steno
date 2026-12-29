@@ -341,7 +341,12 @@ fn a_memo_starts_afresh_after_a_pause_and_is_cleaned_with_the_owners_words() {
         ..Room::default()
     };
     let mut models = Models::new(&room);
-    memo.append(sound(0.0, 12.5)).unwrap();
+    for second in 0..12 {
+        memo.append(sound(f64::from(second), f64::from(second) + 1.0)).unwrap();
+        assert!(!models.hear(&memo, 100));
+    }
+    assert_eq!(models.texts(), [(0, "uh text aisle Naar my address")]);
+    memo.append(sound(12.0, 12.5)).unwrap();
     memo.stop().unwrap();
     assert!(models.hear(&memo, 100));
     assert_eq!((models.restarts, models.texts()), (3, vec![(0, "uh text aisle Naar my address")]));

@@ -12,7 +12,7 @@ use steno_core::{
 };
 use steno_store::{Audio, CallId, CallState, Store};
 
-use crate::{Error, Line, Recording, Result, hearing::MIC, lock};
+use crate::{Line, Recording, Result, StenoError, hearing::MIC, lock};
 
 /// Where the app keeps keys: its Keychain.
 #[uniffi::export(with_foreign)]
@@ -331,7 +331,7 @@ impl Steno {
     }
 
     fn call_at(&self, number: u32) -> Result<CallId> {
-        lock(&self.calls).get(number as usize).copied().ok_or(Error::NotFound)
+        lock(&self.calls).get(number as usize).copied().ok_or(StenoError::NotFound)
     }
 }
 
