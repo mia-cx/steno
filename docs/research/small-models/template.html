@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Local models by Mode and Mac</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--ink:#17211f;--soft:#52605d;--line:#d5dcda;--field:#eef2f1;--link:#0a5c52;--mark:#dcefeb;--thumb:#fff;--shadow:0 1px 3px #0003}
+@media(prefers-color-scheme:dark){:root{--bg:#121716;--ink:#e6ecea;--soft:#a3b0ad;--line:#33403d;--field:#1e2624;--link:#7fd3c5;--mark:#1f3a35;--thumb:#3a4844;--shadow:none}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;padding:24px clamp(16px,2.5vw,40px) 64px}
+h1{font-size:26px;line-height:1.2;margin:0 0 18px}
+a{color:var(--link);text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--link);outline-offset:2px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+[hidden]{display:none!important}
+
+.controls{display:grid;gap:12px}
+.line{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center}
+fieldset{border:0;margin:0;padding:0;min-width:0;display:flex;align-items:center;gap:10px}
+legend,.name{float:left;font-weight:600;padding:0}
+.seg{position:relative;display:flex;background:var(--field);border-radius:10px;padding:3px}
+.seg .thumb{position:absolute;top:3px;bottom:3px;left:0;width:0;background:var(--thumb);box-shadow:var(--shadow);border-radius:7px;transition:transform .2s ease-out,width .2s ease-out}
+.seg label{position:relative;cursor:pointer}
+.seg input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
+.seg span{display:block;min-width:44px;padding:8px 13px;text-align:center;border-radius:7px;color:var(--soft);font-variant-numeric:tabular-nums}
+.seg input:checked+span{color:var(--ink);font-weight:600}
+.seg input:focus-visible+span{outline:3px solid var(--link);outline-offset:1px}
+.check{display:inline-flex;gap:8px;align-items:center;min-height:44px;cursor:pointer}
+.check input{width:19px;height:19px;margin:0;accent-color:var(--link)}
+select,input[type=search]{font:inherit;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 12px}
+input[type=search]{width:220px}
+button{font:inherit;color:inherit;cursor:pointer}
+.plain{background:none;border:0;color:var(--link);text-decoration:underline;text-underline-offset:3px;min-height:44px;padding:0 4px}
+.count{margin:18px 0 6px;display:flex;flex-wrap:wrap;gap:4px 18px;align-items:center;min-height:44px}
+.count output{font-weight:600}
+
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;vertical-align:top;padding:11px 16px 11px 0;border-bottom:1px solid var(--line);font-weight:400}
+thead th{padding:0 16px 0 0;vertical-align:bottom;background:var(--bg);z-index:1}
+thead button{font:600 13px/1.3 system-ui,sans-serif;color:var(--soft);background:none;border:0;padding:10px 0;min-height:44px;text-align:left;width:100%}
+thead button::after{content:"\2195";margin-left:4px;opacity:.55}
+[aria-sort] button{color:var(--ink)}
+[aria-sort=ascending] button::after{content:"\2191";opacity:1}
+[aria-sort=descending] button::after{content:"\2193";opacity:1}
+tbody th{min-width:210px}
+tbody th a{font-weight:650}
+tbody th span,td:not(.status) a{white-space:nowrap}
+.status{min-width:150px;max-width:230px}
+small{display:block;color:var(--soft);font-size:12.5px;line-height:1.4;max-width:30ch}
+.pick{display:inline-block;margin-right:6px;padding:1px 7px;border-radius:4px;background:var(--mark);font-size:12.5px;font-weight:600;white-space:nowrap}
+.off td,.off th,.off a{color:var(--soft)}
+.off a{text-decoration-color:var(--line)}
+.off th a{font-weight:450}
+.off .pick{background:none;box-shadow:inset 0 0 0 1px var(--line)}
+.off .status{color:var(--ink)}
+#sortbox{display:none}
+@media(min-width:1300px){.scroll{overflow:visible}thead th{position:sticky;top:0;box-shadow:inset 0 -1px var(--line)}}
+@media(max-width:760px){
+ fieldset{flex-wrap:wrap;gap:4px 10px}legend,.name{width:100%}
+ .line{gap:10px 20px}.seg span{padding:9px 11px}input[type=search]{width:100%}.search{width:100%}
+ #sortbox{display:flex;gap:10px;align-items:center;width:100%}#sortbox select{flex:1;min-width:0}
+ .scroll{overflow:visible}table,tbody,tr,tbody th,tbody td{display:block;min-width:0;max-width:none}thead{display:none}
+ tbody tr{border-top:2px solid var(--line);padding:12px 0}tbody th,tbody td{border:0;padding:4px 0}
+ tbody td{display:grid;grid-template-columns:40% 1fr;column-gap:12px}tbody td::before{content:attr(data-label);color:var(--soft);grid-row:1/9}tbody td>*{grid-column:2}
+ tbody .status{max-width:none}.seg span,.plain{min-height:44px}
+ small{max-width:none}a{overflow-wrap:anywhere}
+}
+@media(prefers-reduced-motion:reduce){.seg .thumb{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>Local models by Mode and Mac</h1>
+<form class="controls" id="form">
+ <div class="line">
+  <fieldset><legend>Mode</legend><div class="seg" data-seg="mode"></div></fieldset>
+  <fieldset><legend>This Mac, GB</legend><div class="seg" data-seg="mac"></div></fieldset>
+  <fieldset><legend>Doesn't fit</legend><div class="seg" data-seg="rest"></div></fieldset>
+ </div>
+ <div class="line">
+  <label class="check" id="jobbox"><span>Job</span><select name="job"></select></label>
+  <label class="check"><input type="checkbox" name="nl">Dutch</label>
+  <label class="check"><input type="checkbox" name="en">English</label>
+  <label class="check"><span class="vh">Another language</span><select name="lang"></select></label>
+  <label class="check"><input type="checkbox" name="learn">Can learn on this Mac</label>
+  <label class="check"><input type="checkbox" name="live">Live text</label>
+  <label class="check"><input type="checkbox" name="words">Word list</label>
+  <label class="check"><input type="checkbox" name="today">Works today</label>
+  <label class="search"><span class="vh">Search models</span><input type="search" name="q" placeholder="Search models" autocomplete="off"></label>
+ </div>
+</form>
+<div class="count"><output id="count" aria-live="polite"></output><button type="button" class="plain" id="reset">Reset filters</button>
+ <label id="sortbox"><span>Sort by</span><select id="sort"></select></label></div>
+<div class="scroll"><table><caption class="vh">Models</caption><thead><tr id="head"></tr></thead><tbody id="body"></tbody></table></div>
+<p id="empty" hidden></p>
+</main>
+<script>
+const DATA = /*DATA*/null;
+const {rules, macs, models} = DATA, $ = id => document.getElementById(id), form = $("form");
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
+const cap = s => s[0].toUpperCase() + s.slice(1), gb = n => n.toFixed(1) + " GB";
+const link = (text, href) => href ? `<a href="${esc(href)}">${esc(text)}</a>` : esc(text);
+const small = text => text ? `<small>${esc(text)}</small>` : "";
+const languageName = (names => code => { try { return names.of(code) } catch { return code } })(new Intl.DisplayNames(["en"], {type: "language"}));
+
+/* ---- choices, kept in the URL ---- */
+const START = {mode: "all", mac: "8", rest: "grey", job: "", nl: "", en: "", lang: "", learn: "", live: "", words: "", today: "", q: "", sort: ""};
+const MODES = {all: "All", tab: "Tab", talk: "Talk", call: "Call"};
+let state = {...START};
+const readUrl = () => {
+  const given = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));
+  state = {...START, ...Object.fromEntries(Object.entries(given).filter(([k]) => k in START))};
+  if (!MODES[state.mode]) state.mode = START.mode;
+  if (!macs.some(m => m.ram == state.mac)) state.mac = START.mac;
+  if (state.rest !== "hide") state.rest = START.rest;
+  if (rules.jobs[state.job]?.mode !== state.mode) state.job = "";
+};
+let urlTimer;
+const writeUrl = () => {  // waits for a pause, because browsers limit how often a page may change its URL
+  clearTimeout(urlTimer);
+  urlTimer = setTimeout(() => history.replaceState(null, "", "#" + new URLSearchParams(Object.entries(state).filter(([k, v]) => v !== START[k]))), 150);
+};
+
+/* ---- one model against the choices ---- */
+const scope = () => Object.keys(rules.jobs).filter(id => state.job ? id === state.job : state.mode === "all" || rules.jobs[id].mode === state.mode);
+const MARKS = ["Default", "Runner-up"];
+
+function judge(model, jobs, mac) {
+  const why = [], able = jobs.filter(id => model.jobs[id].ok);
+  const marks = jobs.map(id => model.jobs[id].mark && {job: id, mark: model.jobs[id].mark}).filter(Boolean).sort((a, b) => MARKS.indexOf(a.mark) - MARKS.indexOf(b.mark));
+  let use = null;
+  if (!able.length) why.push(model.jobs[jobs.find(id => rules.jobs[id].kind === model.kind) ?? jobs[0]].reason);
+  else {
+    const options = able.map(id => {
+      const files = model.jobs[id].memory, fits = files.find(f => f.gb <= mac.free_gb);
+      return {job: id, fits: !!fits, ...(fits ?? files.at(-1))};
+    });
+    use = options.find(o => o.fits && o.job === marks[0]?.job) ?? options.filter(o => o.fits).sort((a, b) => a.gb - b.gb)[0] ?? options.sort((a, b) => a.gb - b.gb)[0];
+    if (!use.fits) why.push(`Needs ${gb(use.gb)}, ${gb(mac.free_gb)} free`);
+  }
+  if (!model.works_today.ok) why.push(model.works_today.reason);
+  const speaks = code => (model.languages.list ?? [code]).includes(code) || model.languages.tested.includes(code);
+  for (const code of [state.nl && "nl", state.en && "en", state.lang]) if (code && !speaks(code)) why.push(`No ${languageName(code)}`);
+  if (state.live && !model.live && !why.includes("No live text")) why.push("No live text");
+  if (state.words) {
+    const {finished, live} = model.word_list;
+    if (state.job === "call_live" ? !live : !finished && !live) why.push(finished ? "Word list only for finished recordings" : "No word list");
+  }
+  if (state.learn) {
+    const {possible, peak, reason} = model.learning;
+    if (!possible) why.push(model.kind === "speech" ? "Speech model, can't learn your style" : reason);
+    else if (peak.value > mac.free_for_training_gb) why.push(`Learning needs ${gb(peak.value)}, ${gb(mac.free_for_training_gb)} free`);
+  }
+  // "Works today" is about support, so an unsupported model stays usable only while nobody asks for today
+  const blocked = why.filter(reason => reason !== model.works_today.reason || state.today);
+  return {model, use, why, usable: !blocked.length, marks, learns: model.learning.possible && model.learning.peak.value <= mac.free_for_training_gb, tight: use?.fits && use.gb > mac.free_gb * rules.memory.tight_above_share_of_free};
+}
+
+/* ---- columns ---- */
+const number = (value, format = v => v.toFixed(2) + (value.unit === "GB" || value.unit === "B" ? " " + value.unit : value.unit)) =>
+  value ? link(format(value.value), value.source) + small(cap(value.label) + (value.note ? ". " + value.note : "")) : "Unknown";
+const NONE = `<span aria-hidden="true">–</span><span class="vh">Doesn't apply</span>`;
+const only = (applies, column) => ({...column, cell: r => applies(r.model) ? column.cell(r) : NONE});
+const field = (key, label, applies = () => true) => only(applies, {label, sort: r => r.model[key]?.value, cell: r => number(r.model[key])});
+const writes = m => m.kind === "text", listens = m => m.transcribes;
+const COLUMNS = {
+  name: {label: "Model", sort: r => r.model.name.toLowerCase(), cell: r => {
+    const seen = new Set(), marks = r.marks.filter(m => !seen.has(m.mark) && seen.add(m.mark));
+    const tag = m => ` <b class="pick">${m.mark}${scope().length > 1 ? " for " + esc(jobName(m.job)) : ""}</b>`;
+    const about = [r.model.kind === "text" ? cap(r.model.variant) : "Speech", r.model.parameters && r.model.parameters.value.toFixed(2) + "B parameters", r.model.added].filter(Boolean);
+    return link(r.model.name, r.model.url) + marks.map(tag).join("") + `<small>${about.map((part, i) => `<span>${esc(part)}${i < about.length - 1 ? "," : ""}</span>`).join(" ")}</small>`;
+  }},
+  status: {label: "On this Mac", sort: r => r.usable ? (r.tight ? 1 : 0) : 2, cell: r => {
+    const note = r.use && r.model.jobs[r.use.job].note;
+    if (r.usable && r.why.length) return (r.tight ? "Just fits" : "Fits") + "<br>" + link(r.why[0], r.model.works_today.source);
+    return r.usable ? (r.tight ? "Just fits" : "Fits") + small(note) : r.why.map(w => w === r.model.works_today.reason ? link(w, r.model.works_today.source) : esc(w)).join("<br>");
+  }},
+  jobs: {label: "Jobs", sort: r => -scope().filter(id => r.model.jobs[id].ok).length, cell: r => esc(scope().filter(id => r.model.jobs[id].ok).map(jobName).join(", ") || "None")},
+  memory: {label: "Memory", sort: r => r.use?.gb, cell: r => !r.use ? NONE :
+    link(`${r.use.gb.toFixed(2)} GB`, r.use.source ?? r.model.cache_source ?? r.model.q8?.source ?? r.model.q4.source)
+    + small(`${cap(r.use.label ?? "estimated")}, ${r.use.file}${scope().length > 1 ? ", " + jobName(r.use.job).toLowerCase() : ""}${r.use.note ? ". " + r.use.note : ""}${r.model.memory_note ? ". " + r.model.memory_note : ""}`)},
+  learn: only(writes, {label: "Can learn", sort: r => r.model.learning.peak?.value, cell: r => r.model.learning.possible ? (r.learns ? "Yes, " : "Too big, ") + number(r.model.learning.peak) : "No" + small(r.model.learning.reason)}),
+  rank: field("dutch_rank", "Dutch rank, low is good", writes),
+  multi: {...field("multilingual", "Multilingual score", writes), high: true},
+  nlErr: field("dutch_errors", "Dutch errors, finished", listens), enErr: field("english_errors", "English errors, finished", listens),
+  nlLive: field("dutch_live", "Dutch errors, live", m => m.live && m.transcribes), enLive: field("english_live", "English errors, live", m => m.live && m.transcribes),
+  mixed: field("mixed_errors", "Mixed-language errors", listens), speakers: field("speaker_errors", "Voice errors", m => m.separates_voices),
+  live: only(m => !writes(m), {label: "Live", sort: r => r.model.live ? 0 : 1, cell: r => r.model.live ? "Yes" : "No"}),
+  words: only(listens, {label: "Word list", sort: r => r.model.word_list.live ? 0 : r.model.word_list.finished ? 1 : 2, cell: r => {
+    const {finished, live} = r.model.word_list, own = !r.model.works_today.ok;
+    return live ? "Finished and live" : finished ? link("Finished only", r.model.live ? rules.word_list.live_fix : own ? r.model.url : rules.word_list.source) : "No";
+  }}),
+  q4: field("q4", "Q4 file"), q8: field("q8", "Q8 file"),
+  licence: {label: "Licence", sort: r => r.model.licence.toLowerCase(), cell: r => esc(r.model.licence)},
+};
+const jobName = id => (rules.jobs[id].mode === "call" && id !== "call_live" ? "Call " + rules.jobs[id].label.toLowerCase() : rules.jobs[id].label);
+const START_COLUMNS = ["name", "status", "memory"], END_COLUMNS = ["q4", "q8", "licence"];
+const VIEWS = {
+  all: ["jobs", "learn", "nlErr", "rank"], tab: ["rank", "multi", "learn"], talk: ["jobs", "nlErr", "enErr", "words", "rank", "learn"], call: ["jobs", "nlErr", "nlLive", "words", "rank"],
+  talk_speech: ["nlErr", "enErr", "mixed", "live", "words"], talk_cleanup: ["rank", "multi", "learn"], call_live: ["nlLive", "enLive", "nlErr", "words"],
+  call_second_pass: ["nlErr", "enErr", "mixed", "words"], call_voices: ["speakers", "live"], call_notes: ["rank", "learn"],
+};
+const FIRST_SORT = {all: "nlErr", talk: "nlErr", call: "nlErr", tab: "rank", talk_speech: "nlErr", talk_cleanup: "rank", call_live: "nlLive", call_second_pass: "nlErr", call_voices: "speakers", call_notes: "rank"};
+const view = () => state.job || state.mode;
+const columns = () => [...START_COLUMNS, ...VIEWS[view()], ...END_COLUMNS];
+const isMissing = v => v === undefined || v === null;
+const compare = (a, b) => typeof a === "string" ? a.localeCompare(b) : a - b;
+
+function sorted(rows) {
+  const chosen = state.sort.replace("-", ""), key = columns().includes(chosen) ? chosen : null;
+  const by = COLUMNS[key ?? FIRST_SORT[view()] ?? "name"], down = key ? state.sort.startsWith("-") : by.high;
+  const rank = r => r.marks.length ? MARKS.indexOf(r.marks[0].mark) : MARKS.length;
+  return rows.sort((a, b) => (b.usable - a.usable) || (key ? 0 : rank(a) - rank(b)) || order(by.sort(a), by.sort(b), down) || order(COLUMNS.rank.sort(a), COLUMNS.rank.sort(b)) || a.model.name.localeCompare(b.model.name));
+}
+const order = (a, b, down) => isMissing(a) || isMissing(b) ? isMissing(a) - isMissing(b) : (down ? -1 : 1) * compare(a, b);
+
+/* ---- drawing ---- */
+function draw() {
+  const mac = macs.find(m => m.ram == state.mac), jobs = scope(), wanted = state.q.trim().toLowerCase().split(/\s+/);
+  const found = models.filter(m => wanted.every(w => `${m.name} ${m.id} ${m.licence}`.toLowerCase().includes(w))).map(m => judge(m, jobs, mac));
+  const rows = sorted(found.filter(r => r.usable || state.rest === "grey")), usable = found.filter(r => r.usable).length, keys = columns();
+  $("head").innerHTML = keys.map(k => {
+    const on = state.sort.replace("-", "") === k;
+    return `<th scope="col"${on ? ` aria-sort="${state.sort[0] === "-" ? "descending" : "ascending"}"` : ""}><button type="button" data-key="${k}">${COLUMNS[k].label}</button></th>`;
+  }).join("");
+  $("body").innerHTML = rows.map(r => `<tr data-id="${esc(r.model.id)}"${r.usable ? "" : ' class="off"'}>` + keys.map(k =>
+    k === "name" ? `<th scope="row">${COLUMNS.name.cell(r)}</th>` : `<td data-label="${COLUMNS[k].label}"${k === "status" ? ' class="status"' : ""}><div>${COLUMNS[k].cell(r)}</div></td>`).join("") + "</tr>").join("");
+  $("count").textContent = `${usable} of ${found.length} ${found.length === 1 ? "model" : "models"} fit`;
+  $("empty").hidden = rows.length > 0;
+  $("empty").textContent = found.length ? "Nothing fits these choices. Grey out the rest to see why." : `No model matches "${state.q}".`;
+  $("sort").innerHTML = `<option value="">Recommended first</option>` + keys.map(k => `<option value="${k}">${COLUMNS[k].label}</option><option value="-${k}">${COLUMNS[k].label}, reversed</option>`).join("");
+  $("sort").value = state.sort;
+  $("reset").hidden = Object.keys(START).every(k => state[k] === START[k]);
+}
+function fillControls() {
+  for (const el of form.elements) {
+    if (el.type === "radio") el.checked = state[el.name] === el.value;
+    else if (el.type === "checkbox") el.checked = !!state[el.name];
+    else if (el.name === "job") {
+      const own = Object.keys(rules.jobs).filter(id => rules.jobs[id].mode === state.mode);
+      el.innerHTML = `<option value="">All</option>` + own.map(id => `<option value="${id}">${rules.jobs[id].label}</option>`).join("");
+      $("jobbox").hidden = own.length < 2;
+      el.value = state.job;
+    } else if (el.name && el.value !== state[el.name]) el.value = state[el.name];
+  }
+  document.querySelectorAll(".seg").forEach(seg => {
+    const on = seg.querySelector("input:checked").parentElement, thumb = seg.querySelector(".thumb");
+    thumb.style.width = on.offsetWidth + "px";
+    thumb.style.transform = `translateX(${on.offsetLeft}px)`;
+  });
+}
+const update = change => { Object.assign(state, change); writeUrl(); fillControls(); draw(); };
+
+/* ---- controls ---- */
+const segment = (name, options) => { document.querySelector(`[data-seg=${name}]`).innerHTML = `<i class="thumb"></i>` + options.map(([value, label]) =>
+  `<label><input type="radio" name="${name}" value="${value}"><span>${label}</span></label>`).join(""); };
+segment("mode", Object.entries(MODES));
+segment("mac", macs.map(m => [String(m.ram), m.ram]));
+segment("rest", [["grey", "Grey out"], ["hide", "Hide"]]);
+const others = [...new Set(models.flatMap(m => m.languages.list ?? []))].filter(c => c !== "nl" && c !== "en" && languageName(c) !== c);
+form.elements.lang.innerHTML = `<option value="">Any language</option>` + others.map(c => [languageName(c), c]).sort().map(([name, c]) => `<option value="${c}">${esc(name)}</option>`).join("");
+form.addEventListener("input", ({target}) => {
+  const change = {[target.name]: target.type === "checkbox" ? (target.checked ? "1" : "") : target.value};
+  if (target.name === "mode") Object.assign(change, {job: "", sort: ""});
+  if (target.name === "job") change.sort = "";
+  update(change);
+});
+form.addEventListener("submit", event => event.preventDefault());
+$("head").addEventListener("click", ({target}) => {
+  const key = target.dataset.key;
+  if (!key) return;
+  const first = COLUMNS[key].high ? "-" + key : key, second = COLUMNS[key].high ? key : "-" + key;
+  update({sort: state.sort === first ? second : first});
+  $("head").querySelector(`[data-key=${key}]`).focus();
+});
+$("sort").addEventListener("change", ({target}) => update({sort: target.value}));
+$("reset").addEventListener("click", () => { update({...START}); form.elements.mode[0].focus(); });
+addEventListener("hashchange", () => { readUrl(); fillControls(); draw(); });
+addEventListener("resize", fillControls);
+readUrl(); fillControls(); draw();
+</script>
+</body>
+</html>
