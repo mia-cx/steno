@@ -1,0 +1,30 @@
+decision a: dark|donker
+decision b: onboarding|screens|schermen three|drie|3
+todo c: jules icon|icons|iconen|icoon|icoontjes
+todo d: fenna user|users|gebruikers|gebruiker|interview|interviews|testers
+question e: price|pricing|prijs|prijzen|pay|betalen|kosten
+---
+Fenna: Zullen we het design even doorlopen? I have the new screens here.
+Jules: Ja, graag. Ooh, die kleuren zijn mooi.
+Fenna: Thanks! De vraag is of we light of dark als default nemen.
+Jules: Light, toch? Dat verwachten mensen.
+Fenna: Dat dacht ik ook, dus light. Maar, wait, most of our users work at night.
+Jules: Oh ja, dat is waar. Dan verblind je ze.
+Fenna [a]: Precies. Let's make dark mode the default then.
+Jules [a]: Ja, dark als default. Helemaal goed.
+Fenna: Oké, onboarding. That's seven screens now, en niemand leest dat.
+Jules: Zeven! Ik zou al bij de tweede afhaken.
+Fenna: Me too. Ik heb gisteren mijn vader laten kijken, and he just pressed next, next, next.
+Jules: Haha, mijn moeder belt me gewoon op.
+Fenna [b]: So, three screens. Meer niet. De rest gooien we weg.
+Jules [b]: Drie schermen, deal.
+Fenna: De icons zijn ook nog de oude. Heb jij tijd?
+Jules [c]: Ja, I'll redraw the icons this week. Donderdag heb je ze.
+Fenna [d]: Super. En ik ga vijf gebruikers vragen of ze willen testen.
+Jules: Goed idee. Vraag die ene met die drie schermen, he's great.
+Fenna: Die met die parkiet, ja. That bird knows our whole roadmap.
+Jules: Haha. Oh, en wat gaat het eigenlijk kosten? For the users, I mean.
+Fenna [e]: Tja. Dat weten we nog niet. Per maand, of one time, ik vind het lastig.
+Jules [e]: Ik ook. Let's park that one.
+Fenna: Oké. Ik moet rennen, my train leaves in ten minutes.
+Jules: Ga! Tot morgen.

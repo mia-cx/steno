@@ -1,0 +1,24 @@
+decision a: blauw
+todo b: joris verf
+todo c: lotte trap|ladder
+question d: vloer|tapijt|laminaat
+maybe: zaterdag
+---
+Lotte: Zo, de kamer. Heb je nog nagedacht over de kleur?
+Joris: Ja, ik vond dat groen wel mooi. Zullen we gewoon groen doen?
+Lotte: Is goed, groen dan.
+Joris: Top. En de vloer, wat doen we daarmee?
+Lotte [d]: Weet ik nog niet. Laminaat is goedkoop, maar tapijt is warmer. Daar moeten we het nog over hebben.
+Joris [d]: Ja, dat laten we nog even open.
+Lotte: Oh wacht, ik zit nu naar die bank te kijken. Die is groen. Dat wordt wel heel veel groen.
+Joris: Haha, ja, dan zit je in een bos.
+Lotte [a]: Doe dan toch maar blauw voor de muren. Lichtblauw.
+Joris [a]: Ja, blauw is eigenlijk veel beter. Doen we.
+Lotte: Mijn moeder had vroeger ook een blauwe kamer. Met van die wolkjes op het plafond.
+Joris: Wolkjes, echt? Dat wil ik zien.
+Lotte: Ik zoek de foto wel eens op.
+Joris [b]: Ik haal de verf, dan kan ik meteen even langs de bouwmarkt. Vrijdag na het werk.
+Lotte [c]: Dan vraag ik aan de buren of we hun trap mogen lenen.
+Joris: Perfect. Dan kunnen we zaterdag beginnen.
+Lotte: Gezellig. Ik zet koffie, wil jij ook?
+Joris: Lekker, ja.

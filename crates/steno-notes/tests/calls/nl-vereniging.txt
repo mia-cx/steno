@@ -1,0 +1,31 @@
+decision a: contributie|lidmaatschap 25|vijfentwintig
+decision b: training woensdag
+todo c: bram gemeente|veld|licht|lampen
+todo d: yara mail|mailtje|leden|bericht
+question e: shirt|shirts|sponsor
+---
+Yara: Goed, de contributie. Die is al vijf jaar hetzelfde, twintig euro.
+Bram: En alles wordt duurder. De ballen, de zaalhuur, noem maar op.
+Yara: Ik zat te denken aan dertig.
+Bram: Dertig is wel een grote sprong. Dan haken er mensen af.
+Yara: Wat dan, vijfentwintig?
+Bram [a]: Vijfentwintig vind ik netjes. Dat snapt iedereen.
+Yara [a]: Oké, dan wordt de contributie vijfentwintig euro per maand.
+Bram: Mooi. Heb je trouwens die foto's gezien van het toernooi? Met die hond op het veld?
+Yara: Ja! Die hond heeft beter gespeeld dan onze spits.
+Bram: Zeg dat maar niet hardop, hij zit in de kantine.
+Yara: Haha. Oké, de training. Dinsdag loopt niet, er komen maar zes mensen.
+Bram: Dinsdag is ook koorrepetitie in het dorp. Donderdag dan?
+Yara: Donderdag zit de zaal vol. Woensdag kan wel, heb ik gezien.
+Bram [b]: Dan verplaatsen we de training naar woensdag.
+Yara [b]: Ja, woensdag. Dat gaan we doen.
+Bram [c]: En de lampen op het veld doen het niet. Ik bel de gemeente daar maandag over.
+Yara: Fijn. Het is daar echt pikdonker na zessen.
+Bram: Vorige week liep ik zo tegen de doelpaal aan.
+Yara: O nee. Gaat het weer een beetje?
+Bram: Alleen mijn trots heeft een deuk.
+Yara [d]: Arme jij. Ik mail de leden dit weekend over de nieuwe dag en de prijs.
+Bram: Goed. En de nieuwe shirts, wie gaat die betalen?
+Yara [e]: Dat is de vraag. We hebben geen sponsor meer, en uit de kas kan het niet.
+Bram [e]: Hm. Dan weten we dat dus nog niet.
+Yara: Nee. Op naar de volgende keer.

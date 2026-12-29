@@ -1,0 +1,31 @@
+decision a: newsletter two|2|twice|fortnight|biweekly
+decision b: photographer no|not|without|skip|ourselves|own|cancel|drop|don't|won't
+todo c: rosa budget|spreadsheet|numbers
+todo d: sam printer|print
+question e: domain|name|website
+maybe: rosa photo|picture
+maybe: budget thirty|300|hundred
+---
+Rosa: Right, let's start. First thing, the newsletter. Are we still doing it every week?
+Sam: Honestly, every week is a lot. I barely managed the last one.
+Rosa: What about once a month then?
+Sam: A month is too long, people forget about us. Every two weeks?
+Rosa [a]: Okay, every two weeks. That I can live with.
+Sam [a]: Good, so the newsletter goes out every two weeks from now on.
+Rosa: Next one, the photographer for the summer party. I asked around, and it's three hundred euros for one evening.
+Sam: Hm. That's steep, but okay, let's book him.
+Rosa: Fine, I'll book the photographer then.
+Sam: Wait, sorry, what is left in the budget? I don't actually know.
+Rosa [c]: I'm not sure either. I'll put the budget in a spreadsheet tonight, so that everybody can see it.
+Sam: Please. Because last year we ended up paying for the drinks ourselves.
+Rosa: Oh, don't remind me. All those boxes of lemonade in my hallway, for months.
+Sam: My kids were very happy about it.
+Rosa: Ha, I bet. No, you know what, then let's not do the photographer. It's too much money.
+Sam [b]: Agreed. No photographer. We take the pictures ourselves.
+Rosa [b]: Yes, much better.
+Sam [d]: And I'll ask the printer what two hundred flyers cost. I'll do that before Monday.
+Rosa: Great. Then the last thing, the domain. It runs out in March. Do we keep that name?
+Sam [e]: I never liked the name. But a new one means new flyers and everything.
+Rosa [e]: Let's not decide that now. Think about it, and we'll pick it up next time.
+Sam: Okay. Do you want more tea?
+Rosa: Yes please.

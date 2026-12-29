@@ -1,0 +1,30 @@
+decision a: refund|refunds thirty|30
+decision b: chat ten|10|nine|9|four|4|hours|afternoon
+todo c: priya template|reply|replies|answer|text
+todo d: leo dashboard|counter|number|broken
+question e: phone|calls|weekend|weekends
+---
+Leo: So, support. We had about forty tickets yesterday, and half of them were about refunds.
+Priya: Yes, because nobody knows how long you can get one. The site says fourteen days, and the mail says thirty.
+Leo: Which one is right?
+Priya: Neither, really. We never decided.
+Leo: Then let's decide now. I'd say fourteen, that's what everybody does.
+Priya: Hm, but we promised thirty in the mail. People will be angry, and they'd be right.
+Leo [a]: Fair enough. Okay, thirty days for a refund, everywhere.
+Priya [a]: Thirty days. Good, I'm happy with that.
+Leo: Who writes that down for the team?
+Priya [c]: I will. I'll write a reply template about refunds, so that we all say the same thing. You'll have it tomorrow.
+Leo: Perfect. That saves me an hour a day.
+Priya: I had a man on Tuesday who sent the same question eleven times. Eleven! With a different subject every time.
+Leo: Oh, him. He sent me a picture of his cat afterwards, to say sorry.
+Priya: That's sweet, actually.
+Leo: It is. Okay, chat. We're both exhausted, because the chat is open all day.
+Priya: Could we close it in the evening?
+Leo [b]: I'd go further. Open the chat from ten to four, and that's it.
+Priya [b]: Ten to four. Yes. Let's do that from next week.
+Leo [d]: By the way, the counter on the dashboard is broken, it says minus three. I'll fix that this week.
+Priya: I saw it! I thought we'd finally won.
+Leo: Ha. Anything else?
+Priya [e]: One thing. Should we have somebody on the phone at the weekend? Customers keep asking.
+Leo [e]: I don't know. It depends on what it costs, and I haven't looked at that at all.
+Priya [e]: Me neither. Let's come back to it.
