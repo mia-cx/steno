@@ -4,7 +4,9 @@ Steno is one app for autocomplete, dictation and call transcription. The three s
 
 ## Current state
 
-Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends in build plans for the Engine, Talk, Call and Tab.
+Building. The parts and the rules between them are in [docs/architecture.md](docs/architecture.md), and each part is an issue labelled `slice`. Product choices that the owner still has to check are in [QUESTIONS.md](QUESTIONS.md).
+
+The order is: a recording that survives a crash, Talk, the iPhone app, Call, Tab. Whiteboards, PDF, automatic Speaker names and overnight training come last.
 
 ## Direction
 

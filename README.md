@@ -15,6 +15,6 @@ One app for the words you type, say and hear. Steno runs on local models by defa
 
 ## Status
 
-Planning. There is nothing to install yet. [DIRECTION.md](DIRECTION.md) says where Steno is going, and the issue labelled `wayfinder:map` tracks the open decisions.
+Being built. There is nothing to install yet. [DIRECTION.md](DIRECTION.md) says where Steno is going.
 
 Until Steno's Tab mode replaces it, [StenoTab](https://github.com/mia-cx/stenotab) is the autocomplete app for macOS.
