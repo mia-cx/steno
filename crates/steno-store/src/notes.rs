@@ -1,0 +1,80 @@
+//! The Notes of a Call, and the documents made from it.
+
+use rusqlite::params;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{CallId, Result, Store, found};
+
+/// What the Notes of a Call say, for search and the Markdown file. Their title is the one of the Call.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotesText {
+    pub summary: String,
+    pub decisions: Vec<NoteLine>,
+    pub todos: Vec<NoteLine>,
+    pub questions: Vec<NoteLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteLine {
+    pub text: String,
+    /// The moment in the recording when it was said. `None` for a line that the owner added.
+    pub at: Option<u64>,
+}
+
+/// A document made from a Call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Artifact {
+    /// A file name, such as "spec.md". A Call has one Artifact with each name.
+    pub name: String,
+    pub content: Vec<u8>,
+}
+
+impl Store {
+    /// Replaces the Notes. Call this after every change. `state` is what their maker needs to go on after a restart, and
+    /// the store doesn't look into it. So `text` says what they hold.
+    pub fn save_notes(&self, call: CallId, state: &impl Serialize, text: &NotesText) -> Result<()> {
+        let sql = "UPDATE calls SET notes_state = ?2, notes_text = ?3 WHERE id = ?1";
+        let row = params![call.0, serde_json::to_string(state)?, serde_json::to_string(text)?];
+        found(self.db.execute(sql, row)?)
+    }
+
+    /// The state of the Notes. `None` when there are none yet.
+    pub fn notes<T: DeserializeOwned>(&self, call: CallId) -> Result<Option<T>> {
+        self.json("SELECT notes_state FROM calls WHERE id = ?1", params![call.0])
+    }
+
+    pub(crate) fn notes_text(&self, call: CallId) -> Result<Option<NotesText>> {
+        self.json("SELECT notes_text FROM calls WHERE id = ?1", params![call.0])
+    }
+
+    /// Replaces the Artifact with the same name. It is finished, so it has no state any more.
+    pub fn save_artifact(&self, call: CallId, artifact: &Artifact) -> Result<()> {
+        let sql = "INSERT OR REPLACE INTO artifacts (call, name, content) VALUES (?1, ?2, ?3)";
+        self.db.execute(sql, params![call.0, artifact.name, artifact.content])?;
+        Ok(())
+    }
+
+    /// Saves an Artifact that a model still works on, with its state, like [`save_notes`](Self::save_notes).
+    pub fn save_draft(&self, call: CallId, artifact: &Artifact, state: &impl Serialize) -> Result<()> {
+        let sql = "INSERT OR REPLACE INTO artifacts (call, name, content, state) VALUES (?1, ?2, ?3, ?4)";
+        self.db.execute(sql, params![call.0, artifact.name, artifact.content, serde_json::to_string(state)?])?;
+        Ok(())
+    }
+
+    /// The state of the draft with this name. `None` when that Artifact isn't a draft.
+    pub fn draft<T: DeserializeOwned>(&self, call: CallId, name: &str) -> Result<Option<T>> {
+        self.json("SELECT state FROM artifacts WHERE call = ?1 AND name = ?2", params![call.0, name])
+    }
+
+    /// Drafts too.
+    pub fn artifacts(&self, call: CallId) -> Result<Vec<Artifact>> {
+        let mut query = self.db.prepare("SELECT name, content FROM artifacts WHERE call = ?1 ORDER BY name")?;
+        let artifacts = query.query_map([call.0], |row| Ok(Artifact { name: row.get(0)?, content: row.get(1)? }))?;
+        Ok(artifacts.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn json<T: DeserializeOwned>(&self, query: &str, which: impl rusqlite::Params) -> Result<Option<T>> {
+        let value: Option<String> = self.db.query_row(query, which, |row| row.get(0))?;
+        Ok(value.map(|value| serde_json::from_str(&value)).transpose()?)
+    }
+}

@@ -8,7 +8,7 @@ use steno_core::{
     turns::Turns,
     word_lists::WordLists,
 };
-use steno_store::{CallId, CallState, Error, Hit, Store};
+use steno_store::{Artifact, CallId, CallState, Error, Hit, NoteLine, NotesText, Store};
 
 fn open(folder: &tempfile::TempDir) -> Store {
     Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap()
@@ -330,6 +330,60 @@ fn search_finds_dictations_and_turns_by_words() {
 }
 
 #[test]
+fn search_finds_the_notes_as_they_are_now() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = open(&folder);
+    let call = store.start_call("Plan", day(0)).unwrap();
+    let mic = store.add_source(call, "Mic").unwrap();
+    store.save_heard(call, mic, &turn(mic, 0, 0, 0, "we need a zebra")).unwrap();
+    let line = |text: &str| vec![NoteLine { text: text.into(), at: Some(1234) }];
+    let save = |store: &Store, todo| {
+        let text = NotesText {
+            summary: "Um den Käse".into(),
+            todos: line(todo),
+            questions: line("预算"),
+            ..Default::default()
+        };
+        store.save_notes(call, &"state", &text).unwrap();
+    };
+    save(&store, "Buy a zebra");
+    let said = Hit::Turn(call, TurnId { source: mic, number: 0 });
+    let hits = |store: &Store, words| store.search(words, 9).unwrap();
+    assert_eq!(hits(&store, "zebra"), [said, Hit::Notes(call)]);
+    assert_eq!(hits(&store, "kase bu"), [Hit::Notes(call)]);
+    assert_eq!(hits(&store, "算"), [Hit::Notes(call)]);
+    for words in ["1234", "state", "todos"] {
+        assert_eq!(hits(&store, words), [], "{words}");
+    }
+    save(&store, "Buy a giraffe");
+    assert_eq!((hits(&store, "zebra"), hits(&store, "giraffe")), (vec![said], vec![Hit::Notes(call)]));
+    store.stop_call(call, day(0)).unwrap();
+    store.delete_call(call).unwrap();
+    assert_eq!(hits(&store, "giraffe"), []);
+}
+
+#[test]
+fn notes_and_drafts_go_on_where_they_were() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder);
+    let call = store.start_call("Plan", day(0)).unwrap();
+    assert_eq!(store.notes::<Vec<u32>>(call).unwrap(), None);
+    store.save_notes(call, &[1, 2], &NotesText::default()).unwrap();
+    let mail = |content: &str| Artifact { name: "mail.md".into(), content: content.into() };
+    store.save_draft(call, &mail("Hi"), &("asked", 1)).unwrap();
+    store.save_draft(call, &mail("Hi Sam"), &("asked", 2)).unwrap();
+    drop(store);
+    let store = open(&folder);
+    assert_eq!(store.notes::<Vec<u32>>(call).unwrap(), Some(vec![1, 2]));
+    assert_eq!(store.draft::<(String, u32)>(call, "mail.md").unwrap(), Some(("asked".into(), 2)));
+    assert_eq!(store.artifacts(call).unwrap(), [mail("Hi Sam")]);
+    assert!(matches!(store.draft::<()>(call, "spec.md"), Err(Error::NotFound)));
+
+    store.save_artifact(call, &mail("Sent")).unwrap();
+    assert_eq!(store.draft::<(String, u32)>(call, "mail.md").unwrap(), None);
+}
+
+#[test]
 fn word_lists_and_settings_stay() {
     let folder = tempfile::tempdir().unwrap();
     let lists = WordLists { dictionary: vec!["Nemotron".into()], ..WordLists::default() };
@@ -347,7 +401,7 @@ fn what_does_not_exist_is_not_found() {
     store.stop_call(gone, day(0)).unwrap();
     store.delete_call(gone).unwrap();
     assert!(matches!(store.call(gone), Err(Error::NotFound)));
-    assert!(matches!(store.notes(gone), Err(Error::NotFound)));
+    assert!(matches!(store.notes::<String>(gone), Err(Error::NotFound)));
     assert!(matches!(store.save_heard(gone, SourceId(0), &Update::default()), Err(Error::NotFound)));
 }
 
