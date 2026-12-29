@@ -5,7 +5,7 @@ mod common;
 use std::{fs, thread};
 
 use common::{Keys, SECOND, day, files, recordings, tone};
-use steno_store::{Audio, Error, Store};
+use steno_store::{Audio, Error, NotesText, Store};
 
 #[test]
 fn copies_that_make_a_store_at_once_share_one() {
@@ -112,7 +112,7 @@ fn two_stores_with_one_vault_leave_each_others_files() {
         let store = Store::open(&folder.path().join(name), &Keys(folder.path().join("keys"))).unwrap();
         let call = store.start_call("Plan", day(0)).unwrap();
         store.add_source(call, name).unwrap();
-        store.save_notes(call, &[steno_store::Note { text: name.into(), turn: None, is_from_owner: true }]).unwrap();
+        store.save_notes(call, &name, &NotesText { summary: name.into(), ..NotesText::default() }).unwrap();
         store.write_markdown(call, &vault).unwrap()
     });
     assert_ne!(paths[0], paths[1]);

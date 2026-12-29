@@ -2,9 +2,9 @@ mod common;
 
 use std::{fs, path::Path, thread, time::Duration};
 
-use common::{Keys, day, files, turn};
+use common::{Keys, SECOND, day, files, turn};
 use steno_core::transcript::{SpeakerId, TurnId};
-use steno_store::{CallId, Note, Store};
+use steno_store::{CallId, NoteLine, NotesText, Store};
 
 fn example(folder: &Path) -> (Store, CallId) {
     let mut store = Store::open(&folder.join("store"), &Keys(folder.join("keys"))).unwrap();
@@ -15,8 +15,15 @@ fn example(folder: &Path) -> (Store, CallId) {
     }
     store.save_cleaned(call, TurnId { source: mic, number: 0 }, "We need more.").unwrap();
     store.name_speaker(call, SpeakerId { source: mic, number: 0 }, "Anna").unwrap();
-    let turn = Some(TurnId { source: teams, number: 0 });
-    store.save_notes(call, &[Note { text: "- Find out how much".into(), turn, is_from_owner: false }]).unwrap();
+    let line =
+        |text: &str, second: Option<u64>| NoteLine { text: text.into(), at: second.map(|at| at * SECOND as u64) };
+    let text = NotesText {
+        summary: "They need\nmore.".into(),
+        decisions: Vec::new(),
+        todos: vec![line("Find out how much (Anna)", Some(65)), line("Bring cake", None)],
+        questions: vec![line("Who pays?", Some(3_700))],
+    };
+    store.save_notes(call, &(), &text).unwrap();
     let vault = folder.join("vault");
     fs::create_dir(vault).unwrap();
     (store, call)
@@ -31,7 +38,8 @@ fn a_call_becomes_a_readable_file() {
     assert!(name.starts_with("20") && name.ends_with(" Budget Q1 Q2.md"), "{name}");
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.starts_with("---\nsteno: ") && text.contains("\n---\n\n# Budget: Q1/Q2\n"), "{text}");
-    let body = "## Notes\n\n- Find out how much (1:05)\n\n## Transcript\n\n\
+    let body = "\n\nThey need more.\n\n## To-dos\n\n- Find out how much (Anna) (1:05)\n- Bring cake\n\n\
+        ## Open questions\n\n- Who pays? (1:01:40)\n\n## Transcript\n\n\
         **Anna** (0:00): We need more.\n\n**Speaker 1 (Teams)** (1:05): How much?\n";
     assert!(text.ends_with(body), "{text}");
 }

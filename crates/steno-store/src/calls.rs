@@ -1,10 +1,9 @@
-//! Calls, with everything that belongs to them.
+//! Calls, with their Sources, Speakers and turns.
 
 use std::{collections::BTreeMap, time::SystemTime};
 
 use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Row, params};
-use serde::{Deserialize, Serialize};
 use steno_core::transcript::{Checkpoint, SourceId, SpeakerId, Transcript, Turn, TurnChange, TurnId, Update};
 
 use crate::{Error, Result, Store, found, from_millis, key::random, to_millis};
@@ -44,25 +43,6 @@ pub struct Source {
 pub struct Speakers {
     names: BTreeMap<SpeakerId, String>,
     people: BTreeMap<SpeakerId, SpeakerId>,
-}
-
-/// One line of the Notes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Note {
-    /// In Markdown.
-    pub text: String,
-    /// Where it was said.
-    pub turn: Option<TurnId>,
-    /// The owner changed this line, so Steno leaves it alone.
-    pub is_from_owner: bool,
-}
-
-/// A document made from a Call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Artifact {
-    /// A file name, such as "spec.md". A Call has one Artifact with each name.
-    pub name: String,
-    pub content: Vec<u8>,
 }
 
 impl Store {
@@ -244,30 +224,6 @@ impl Store {
             names: names.collect::<rusqlite::Result<_>>()?,
             people: people.collect::<rusqlite::Result<_>>()?,
         })
-    }
-
-    pub fn notes(&self, call: CallId) -> Result<Vec<Note>> {
-        let notes: String = self.db.query_row("SELECT notes FROM calls WHERE id = ?1", [call.0], |row| row.get(0))?;
-        Ok(serde_json::from_str(&notes)?)
-    }
-
-    /// Replaces the whole page.
-    pub fn save_notes(&self, call: CallId, notes: &[Note]) -> Result<()> {
-        let notes = serde_json::to_string(notes)?;
-        found(self.db.execute("UPDATE calls SET notes = ?2 WHERE id = ?1", params![call.0, notes])?)
-    }
-
-    /// Replaces the Artifact with the same name.
-    pub fn save_artifact(&self, call: CallId, artifact: &Artifact) -> Result<()> {
-        let sql = "INSERT OR REPLACE INTO artifacts (call, name, content) VALUES (?1, ?2, ?3)";
-        self.db.execute(sql, params![call.0, artifact.name, artifact.content])?;
-        Ok(())
-    }
-
-    pub fn artifacts(&self, call: CallId) -> Result<Vec<Artifact>> {
-        let mut query = self.db.prepare("SELECT name, content FROM artifacts WHERE call = ?1 ORDER BY name")?;
-        let artifacts = query.query_map([call.0], |row| Ok(Artifact { name: row.get(0)?, content: row.get(1)? }))?;
-        Ok(artifacts.collect::<rusqlite::Result<_>>()?)
     }
 }
 

@@ -65,20 +65,25 @@ impl Store {
         let title = if call.title.trim().is_empty() { "Call" } else { call.title.trim() };
 
         let mut text = format!("---\n\n# {}\n\n{}\n", one_line(title), started_at.strftime("%Y-%m-%d %H:%M"));
+        let notes = self.notes_text(id)?.unwrap_or_default();
+        if !notes.summary.trim().is_empty() {
+            let _ = write!(text, "\n{}\n", one_line(&notes.summary));
+        }
+        for (heading, lines) in
+            [("Decisions", notes.decisions), ("To-dos", notes.todos), ("Open questions", notes.questions)]
+        {
+            if !lines.is_empty() {
+                let _ = write!(text, "\n## {heading}\n\n");
+            }
+            for line in lines {
+                let said = line.at.map_or(String::new(), |at| format!(" ({})", clock(at)));
+                let _ = writeln!(text, "- {}{said}", one_line(&line.text));
+            }
+        }
+
         let transcripts =
             call.sources.iter().map(|source| self.transcript(id, source.id)).collect::<Result<Vec<_>>>()?;
         let turns = transcript::in_order(&transcripts);
-
-        let notes = self.notes(id)?;
-        if !notes.is_empty() {
-            text += "\n## Notes\n\n";
-        }
-        for note in notes {
-            let said = turns.iter().find(|turn| Some(turn.id) == note.turn);
-            let said = said.map_or(String::new(), |turn| format!(" ({})", clock(turn.start)));
-            let _ = writeln!(text, "{}{said}", note.text);
-        }
-
         if !turns.is_empty() {
             text += "\n## Transcript\n";
         }

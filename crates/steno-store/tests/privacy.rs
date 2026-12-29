@@ -9,7 +9,7 @@ use steno_core::{
     transcript::{SpeakerId, TurnId},
     word_lists::{Pair, WordLists},
 };
-use steno_store::{Artifact, Audio, Delivery, Destination, Error, Note, Store};
+use steno_store::{Artifact, Audio, Delivery, Destination, Error, NoteLine, NotesText, Store};
 
 /// In every text and name below.
 const SECRET: &str = "Quokka";
@@ -47,7 +47,12 @@ fn fill(store: &mut Store) {
     store.save_cleaned(call, TurnId { source: mic, number: 0 }, &secret("cleaned")).unwrap();
     store.name_speaker(call, SpeakerId { source: mic, number: 0 }, &secret("name")).unwrap();
     store.join_speakers(call, SpeakerId { source: mic, number: 1 }, SpeakerId { source: mic, number: 0 }).unwrap();
-    store.save_notes(call, &[Note { text: secret("note"), turn: None, is_from_owner: true }]).unwrap();
+    let line = |what| vec![NoteLine { text: secret(what), at: Some(0) }];
+    let (decisions, todos, questions) = (line("decision"), line("to-do"), line("question"));
+    let text = NotesText { summary: secret("summary"), decisions, todos, questions };
+    store.save_notes(call, &secret("state of the notes"), &text).unwrap();
+    let draft = Artifact { name: secret("mail.md"), content: secret("mail").into() };
+    store.save_draft(call, &draft, &secret("state of the draft")).unwrap();
     store.save_artifact(call, &Artifact { name: secret("spec.md"), content: secret("spec").into() }).unwrap();
     let mut recorder = store.record(Audio::Call(call, mic)).unwrap();
     recorder.append(&sound()).unwrap();
@@ -72,7 +77,10 @@ fn everything_but(store: &Store, left_out: &[Audio]) -> String {
         audio.push(Audio::Call(id, source));
         all += &format!("{call:?}{:?}", store.transcript(id, source));
         all += &format!("{:?}{:?}", store.cleaned(id), store.speakers(id));
-        all += &format!("{:?}{:?}", store.notes(id), store.artifacts(id));
+        all += &format!("{:?}{:?}", store.notes::<String>(id), store.artifacts(id));
+        for artifact in store.artifacts(id).unwrap() {
+            all += &format!("{:?}", store.draft::<String>(id, &artifact.name));
+        }
     }
     for audio in audio.into_iter().filter(|audio| !left_out.contains(audio)) {
         let mut listener = store.listen(audio).unwrap().unwrap();
