@@ -1,5 +1,8 @@
 //! Markdown documents from a Call, with made-up answers in place of a model.
 
+mod common;
+
+use common::Random;
 use serde_json::{Value, json};
 use steno_core::{
     transcript::{SourceId, TurnId},
@@ -177,4 +180,66 @@ fn a_long_document_still_fits_and_only_lines_that_were_shown_can_change() {
     draft.take(&request, &answer, false).unwrap();
     let text = draft.text();
     assert!(text.contains("left side") && !text.contains("right side") && text.lines().count() == 900);
+}
+
+#[test]
+fn a_document_that_the_model_emptied_is_written_again() {
+    let texts =
+        ["We book the hall for the party.", "No, forget the hall and the party.", "Let's have dinner in the library."];
+    let turns = turns(&texts);
+    let (mut draft, notes) = (Draft::new("a plan"), Notes::default());
+    let request = draft.next(&call(&turns[..1]), &notes).unwrap();
+    draft.take(&request, "Book the hall\nBring a cake\n", false).unwrap();
+    draft.edit("Book the hall\n");
+    let request = draft.next(&call(&turns[..2]), &notes).unwrap();
+    draft.take(&request, &changes(json!([{ "how": "replace", "line": 1, "text": "" }])), false).unwrap();
+    assert_eq!(draft.text(), "");
+    let request = draft.next(&call(&turns), &notes).unwrap();
+    // The owner deleted the cake, and it stays away.
+    draft.take(&request, "Dinner in the library\nBring a cake", false).unwrap();
+    assert_eq!(draft.text(), "Dinner in the library\n");
+}
+
+/// Whatever a model answers, the owner's lines stay, in order, what they deleted stays away, and nothing gets there twice.
+#[test]
+fn random_changes_keep_what_the_owner_did() {
+    const WORDS: [&str; 6] = ["Bring cake", "Bring tea", "Bring coffee", "Book the hall", "", "Call Bo"];
+    let turns = turns(&["We need a plan for the party in the hall."; 40]);
+    let notes = Notes::default();
+    for seed in 0..400 {
+        let mut random = Random(seed);
+        let mut draft = Draft::new("a plan");
+        let request = draft.next(&call(&turns[..1]), &notes).unwrap();
+        draft.take(&request, "Bring cake\nBring tea\nBring coffee\nInvite people", false).unwrap();
+        // The owner deletes a line, and writes one.
+        let deleted = random.one_of(&["Bring cake", "Bring tea", "Bring coffee"]);
+        let own = random.one_of(&["Mine", "Bring cake", "Bring tea"]);
+        if own == deleted {
+            continue; // They only moved it.
+        }
+        let mut lines: Vec<_> = draft.text().lines().filter(|line| *line != deleted).map(str::to_owned).collect();
+        lines.insert(random.below(lines.len() + 1), own.into());
+        draft.edit(&(lines.join("\n") + "\n"));
+        let own_count = lines.iter().filter(|line| *line == own).count();
+        for until in 2..30 {
+            let Some(request) = draft.next(&call(&turns[..until]), &notes) else { break };
+            let before = draft.text();
+            let count = random.below(5);
+            let change = |_| {
+                let two = format!("{}\n{}", random.one_of(&WORDS), random.one_of(&WORDS));
+                let text = if random.below(2) == 0 { random.one_of(&WORDS) } else { &two };
+                json!({ "how": random.one_of(&["replace", "add"]), "line": random.below(7), "text": text })
+            };
+            let all: Value = (0..count).map(change).collect();
+            draft.take(&request, &changes(all.clone()), false).unwrap();
+            let text = draft.text();
+            let place = format!("seed {seed}: {before:?} became {text:?} after {all}");
+            let count = |text: &str, of: &str| text.lines().filter(|line| *line == of).count();
+            assert_eq!(count(&text, own), own_count, "{place}");
+            assert_eq!(count(&text, deleted), 0, "{place}");
+            for line in WORDS.iter().filter(|line| !line.is_empty()) {
+                assert!(count(&text, line) <= count(&before, line).max(1), "{place}");
+            }
+        }
+    }
 }

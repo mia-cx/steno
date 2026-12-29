@@ -33,8 +33,10 @@ pub struct Draft {
     lines: Vec<Line>,
     /// What the owner threw away.
     removed: Vec<String>,
-    /// Whether a model wrote it. An empty document that was written before is one that the owner emptied.
+    /// Whether a model has written it at some moment.
     is_written: bool,
+    /// Whether the owner threw everything away. A model can also leave nothing, and then it writes anew.
+    is_emptied: bool,
     reader: Reader,
 }
 
@@ -71,6 +73,7 @@ impl Draft {
             lines: Vec::new(),
             removed: Vec::new(),
             is_written: false,
+            is_emptied: false,
             reader: Reader::default(),
         }
     }
@@ -83,6 +86,8 @@ impl Draft {
     /// Takes over the document as the owner changed it.
     pub fn edit(&mut self, text: &str) {
         let old = std::mem::take(&mut self.lines);
+        let is_blank = text.trim().is_empty();
+        self.is_emptied = is_blank && (self.is_emptied || self.is_written && !old.iter().all(Line::is_blank));
         let count = |text: &str| old.iter().filter(|line| line.text == text).count();
         let new_count = |of: &str| text.lines().filter(|text| *text == of).count();
         // When the owner adds a line that is there already, nothing tells the two apart, so both are theirs.
@@ -104,10 +109,10 @@ impl Draft {
     /// What to ask next: first for the document, and then for changes to it from every further part of the transcript.
     /// `None` when all of it is read, or when the owner emptied the document.
     pub fn next(&self, call: &Call, notes: &Notes) -> Option<Request> {
-        let is_new = self.lines.iter().all(Line::is_blank);
-        if is_new && self.is_written {
+        if self.is_emptied {
             return None;
         }
+        let is_new = self.lines.iter().all(Line::is_blank);
         let (asked, language, share) = (&self.asked, call.language(), call.space() / SHARE);
         let notes = notes.show(share);
         let system = if is_new { WRITE } else { REVISE };
@@ -181,19 +186,41 @@ impl Draft {
             if document.trim().is_empty() {
                 return Err(Error::Broken);
             }
-            self.lines = lines(document).collect();
+            let removed: HashSet<_> = self.removed.iter().map(|text| words(text)).collect();
+            let stays_away = |line: &Line| !words(&line.text).is_empty() && removed.contains(&words(&line.text));
+            self.lines = lines(document).filter(|line| !stays_away(line)).collect();
             self.is_written = true;
             return Ok(());
         }
         let changes = request.parse::<Changes>(answer)?.changes;
+        // A replacement with nothing new in it is refused, so its line stays. That line can then be what another change
+        // wanted to write, so everything is done again.
+        let mut refused = HashSet::new();
+        loop {
+            match self.changed(request, &changes, &refused) {
+                Ok(lines) => break self.lines = lines,
+                Err(at) => refused.insert(at),
+            };
+        }
+        Ok(())
+    }
+
+    /// The document with these changes, or the line whose replacement has nothing new in it.
+    fn changed(
+        &self,
+        request: &Request,
+        changes: &[Change],
+        refused: &HashSet<usize>,
+    ) -> std::result::Result<Vec<Line>, usize> {
         // The first replacement of each line that the model saw. The owner's lines stay.
         let replacement = |at: usize, line: &Line| {
             let mut changes = changes.iter().filter(|change| change.how == How::Replace && change.line == at + 1);
-            changes.next().filter(|_| !line.is_from_owner && request.lines.contains(&at))
+            let can_change = !line.is_from_owner && request.lines.contains(&at) && !refused.contains(&at);
+            changes.next().filter(|_| can_change)
         };
         let stays = self.lines.iter().enumerate().filter(|(at, line)| replacement(*at, line).is_none());
-        let mut known: HashSet<_> =
-            stays.map(|(_, line)| &line.text).chain(&self.removed).map(|text| words(text)).collect();
+        let known = stays.map(|(_, line)| &line.text).chain(&self.removed);
+        let mut known: HashSet<_> = known.map(|text| words(text)).collect();
         let mut new = |text: &str| -> Vec<Line> {
             lines(text).filter(|line| words(&line.text).is_empty() || known.insert(words(&line.text))).collect()
         };
@@ -203,16 +230,16 @@ impl Draft {
                 None => result.push(line.clone()),
                 Some(change) => {
                     let new = new(&change.text);
-                    // Nothing new in it, so the line stays.
-                    let is_known = new.is_empty() && !change.text.is_empty();
-                    result.extend(if is_known { vec![line.clone()] } else { new });
+                    if new.is_empty() && !change.text.is_empty() {
+                        return Err(at);
+                    }
+                    result.extend(new);
                 }
             }
             let added = changes.iter().filter(|change| change.how == How::Add && change.line == at + 1);
             added.for_each(|change| result.extend(new(&change.text)));
         }
-        self.lines = result;
-        Ok(())
+        Ok(result)
     }
 }
 
