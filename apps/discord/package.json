@@ -1,0 +1,19 @@
+{
+  "name": "steno-discord",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.31.0",
+  "scripts": {
+    "check": "biome check . && tsc && vitest run",
+    "check:fix": "biome check --write .",
+    "test": "vitest"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.5",
+    "@types/node": "24.10.1",
+    "discord.js": "14.27.0",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12"
+  }
+}
