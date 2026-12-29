@@ -112,11 +112,15 @@ impl From<Silence> for Refusal {
 }
 
 impl Spot {
-    fn look(app: &App, hands: &Hands) -> Result<Self, Refusal> {
+    /// `known` is the field from before, if there is one. Then nothing has to be searched while it still has the focus.
+    fn look(app: &App, hands: &Hands, known: Option<&Element>) -> Result<Self, Refusal> {
         if (hands.hides_keys)(app) {
             return Err(Refusal::Password);
         }
-        let field = Element::app(app.pid).focused()?.ok_or(Refusal::NoField)?;
+        let app = Element::app(app.pid);
+        let named = app.focused()?.filter(|named| named.role().is_some_and(|role| !is_around_fields(&role)));
+        let known = || known.filter(|field| field.is_focused()).cloned();
+        let field = named.or_else(known).or_else(|| app.focused_in_page()).ok_or(Refusal::NoField)?;
         if field.is_password()? {
             return Err(Refusal::Password);
         }
@@ -126,13 +130,13 @@ impl Spot {
     }
 }
 
-/// Whether this is one field. Some apps only name what is around all their fields, and then one looks like another.
+/// Some apps only name what is around all their fields, and then one looks like another.
+fn is_around_fields(role: &str) -> bool {
+    matches!(role, "AXWebArea" | "AXWindow" | "AXApplication" | "AXScrollArea")
+}
+
 fn takes_text(field: &Element, role: &str) -> bool {
-    match role {
-        "AXTextArea" | "AXTextField" | "AXComboBox" => true,
-        "AXWebArea" | "AXWindow" | "AXApplication" | "AXScrollArea" => false,
-        _ => field.takes_a_write(),
-    }
+    matches!(role, "AXTextArea" | "AXTextField" | "AXComboBox") || field.takes_a_write()
 }
 
 /// Apps that got their time to describe their pages. It happens once for each process.
@@ -151,14 +155,14 @@ impl Destination {
         const WAKE: Duration = Duration::from_millis(800);
         const LOOK_AGAIN: Duration = Duration::from_millis(40);
         let app = (hands.front_app)().ok_or(Refusal::NoApp)?;
-        let mut spot = Spot::look(&app, &hands);
+        Element::app(app.pid).wake();
+        let mut spot = Spot::look(&app, &hands, None);
         let is_found = |spot: &Result<Spot, Refusal>| spot.as_ref().err() != Some(&Refusal::NoField);
         if !is_found(&spot) && WOKEN.lock().expect("no panic inside").get_or_insert_default().insert(app.pid) {
-            Element::app(app.pid).wake();
             let started = Instant::now();
             while !is_found(&spot) && started.elapsed() < WAKE {
                 (hands.wait)(LOOK_AGAIN);
-                spot = Spot::look(&app, &hands);
+                spot = Spot::look(&app, &hands, None);
             }
         }
         Ok(Self { app, spot: spot?, hands: Arc::new(hands) })
@@ -171,7 +175,7 @@ impl Destination {
     /// Whether the app, the field and the selection are the same still, and it is no password field.
     pub fn check(&self) -> Result<(), Refusal> {
         self.check_app()?;
-        let now = Spot::look(&self.app, &self.hands)?;
+        let now = Spot::look(&self.app, &self.hands, Some(&self.spot.field))?;
         if now.field != self.spot.field {
             return Err(Refusal::FieldChanged);
         }

@@ -1,6 +1,8 @@
 //! macOS accessibility, one question at a time. Nothing here keeps or logs what it reads.
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
-use objc2_core_foundation::{CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CGRect};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType, CGRect,
+};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ptr::{NonNull, null},
@@ -59,6 +61,47 @@ impl Element {
         Ok(self.asked::<AXUIElement>("AXFocusedUIElement")?.map(Self::new))
     }
 
+    /// The text field with the focus in a page of the focused window, for when the app itself doesn't name it. `None` when
+    /// there is no such field, or more than one.
+    pub fn focused_in_page(&self) -> Option<Self> {
+        /// A browser has some fifty things around its pages.
+        const MOST: usize = 500;
+        let window = Self::new(self.get::<AXUIElement>("AXFocusedWindow").ok()?);
+        let (mut around, mut pages, mut at) = (vec![window], Vec::new(), 0);
+        while at < around.len().min(MOST) {
+            match around[at].role().as_deref() {
+                Some("AXWebArea") => pages.push(around[at].clone()),
+                _ => around.extend(around[at].elements("AXChildren")),
+            }
+            at += 1;
+        }
+        let mut focused = pages.iter().flat_map(Self::text_fields).filter(Self::is_focused);
+        focused.next().filter(|_| focused.next().is_none())
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.get::<CFBoolean>("AXFocused").is_ok_and(|is| is.as_bool())
+    }
+
+    /// Every text field in a web page, also in the pages inside it. The browser itself searches, which takes
+    /// milliseconds where asking about one thing after another takes more than a second.
+    fn text_fields(&self) -> Vec<Self> {
+        let text = CFString::from_static_str;
+        let search = CFDictionary::<CFString, CFType>::from_slices(
+            &[&*text("AXSearchKey"), &*text("AXDirection"), &*text("AXResultsLimit")],
+            &[
+                text("AXTextFieldSearchKey").as_ref(),
+                text("AXDirectionNext").as_ref(),
+                CFNumber::new_i32(1_000).as_ref(),
+            ],
+        );
+        self.answer::<CFArray>("AXUIElementsForSearchPredicate", search.as_ref()).map(elements_of).unwrap_or_default()
+    }
+
+    fn elements(&self, name: &'static str) -> Vec<Self> {
+        self.get::<CFArray>(name).map(elements_of).unwrap_or_default()
+    }
+
     /// The same for the same thing, and different for nearly everything else.
     pub fn id(&self) -> String {
         let mut hash = DefaultHasher::new();
@@ -100,11 +143,19 @@ impl Element {
         let mut range = CFRange { location: at, length };
         // SAFETY: the type says what the pointer points to, and macOS copies it.
         let range = unsafe { AXValue::new(AXValueType::CFRange, NonNull::from(&mut range).cast()) };
-        let range = range.ok_or(AXError::Failure)?;
+        self.answer(question, range.ok_or(AXError::Failure)?.as_ref())
+    }
+
+    /// Asks a question that needs more than its name.
+    fn answer<T: objc2_core_foundation::ConcreteType>(
+        &self,
+        question: &'static str,
+        about: &CFType,
+    ) -> Result<CFRetained<T>, AXError> {
         let mut out: *const CFType = null();
         let question = CFString::from_static_str(question);
         // SAFETY: as in `get`.
-        let error = unsafe { self.0.copy_parameterized_attribute_value(&question, &range, NonNull::from(&mut out)) };
+        let error = unsafe { self.0.copy_parameterized_attribute_value(&question, about, NonNull::from(&mut out)) };
         owned(out, error)
     }
 
@@ -205,14 +256,20 @@ impl Element {
         }
     }
 
-    /// Asks an app built on web technology to describe its pages. Electron documents this attribute for it. Chromium's
-    /// older one, `AXEnhancedUserInterface`, moves and animates windows, so Steno leaves that alone.
+    /// Makes a browser, or an app built on one, describe its pages. Chromium and Electron do that as soon as somebody
+    /// asks the app what it is. It gives the least that there is: names, texts and selections.
+    ///
+    /// Their own attributes for this, `AXEnhancedUserInterface` and `AXManualAccessibility`, switch on everything that a
+    /// screen reader needs after two seconds, and the first can move windows. So Steno doesn't set them.
     pub fn wake(&self) {
-        // SAFETY: the attribute takes a yes or no, and other apps refuse it.
-        unsafe {
-            self.0.set_attribute_value(&CFString::from_static_str("AXManualAccessibility"), CFBoolean::new(true));
-        }
+        self.role();
     }
+}
+
+fn elements_of(array: CFRetained<CFArray>) -> Vec<Element> {
+    // SAFETY: a list from accessibility holds Core Foundation values, and each is checked below.
+    let array = unsafe { CFRetained::cast_unchecked::<CFArray<CFType>>(array) };
+    array.iter().filter_map(|value| value.downcast::<AXUIElement>().ok()).map(Element::new).collect()
 }
 
 /// Takes over a value that macOS copied for us.

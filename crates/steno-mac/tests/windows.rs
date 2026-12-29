@@ -1172,6 +1172,58 @@ fn crossing() {
     drop(watch);
 }
 
+/// Steno's part of `browser.mjs`, which says on standard input what to do in the browser with this process number. A
+/// paste is done by the browser itself, because the keys and the owner's clipboard are off limits.
+fn browser(pid: i32) {
+    start_app();
+    set_scene(|_| {
+        println!("paste");
+        true
+    });
+    change_scene(|scene| scene.front = Some(App { pid, id: "org.chromium.Chromium".into() }));
+    let (send, orders) = mpsc::channel();
+    std::thread::spawn(move || std::io::stdin().lines().map_while(Result::ok).try_for_each(|line| send.send(line)));
+    let mut destination = None;
+    loop {
+        pump(Duration::from_millis(5));
+        let order = match orders.try_recv() {
+            Ok(order) => order,
+            Err(mpsc::TryRecvError::Empty) => continue,
+            Err(mpsc::TryRecvError::Disconnected) => return,
+        };
+        let answer = match order.split_once(' ').unwrap_or((&order, "")) {
+            ("fix", _) => {
+                let (found, time) = elsewhere(|| {
+                    let started = Instant::now();
+                    let found = Destination::with_hands(hands()).map(|place| {
+                        let around = place.around();
+                        (place, around)
+                    });
+                    (found, started.elapsed().as_millis())
+                });
+                let (place, seen) = match found {
+                    Ok((place, around)) => {
+                        let seen = around.map(|around| {
+                            let sides = (around.before.len(), around.selected.len(), around.after.len());
+                            format!("{:?} {} {} {} {}", around.role, around.is_web_page, sides.0, sides.1, sides.2)
+                        });
+                        (Some(place), seen.unwrap_or_else(|| "unreadable".into()))
+                    }
+                    Err(refusal) => (None, format!("{refusal:?}")),
+                };
+                destination = place;
+                format!("{time} {seen}")
+            }
+            ("insert", text) => {
+                let (place, text) = (destination.take().expect("a destination"), text.replace("\\n", "\n"));
+                format!("{:?}", elsewhere(move || place.insert(&text)))
+            }
+            order => panic!("unknown order {order:?}"),
+        };
+        println!("{answer}");
+    }
+}
+
 type Disclaim = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, i32) -> i32;
 
 /// Asks from a process that answers for itself, so that this terminal's permission doesn't count for it.
@@ -1217,6 +1269,7 @@ fn main() {
             return fill(&board, &[vec![("public.utf8-plain-text", b"nieuw")]]);
         }
         "window" => return window_process(),
+        "browser" => return browser(word(1).parse().expect("a process")),
         "asks" => ask_without_permission(word(1).parse().expect("a process")),
         "part" => match word(1) {
             "engine-1" => return engine(false),
