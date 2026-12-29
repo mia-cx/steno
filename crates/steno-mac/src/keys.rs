@@ -1,7 +1,10 @@
 //! The keys that Steno sends, and the state of the keyboard.
 use objc2::MainThreadMarker;
-use objc2_core_foundation::{CFData, CFRetained};
-use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation};
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
+use objc2_core_foundation::{CFData, CFNumber, CFRetained, CFString, CFType};
+use objc2_core_graphics::{
+    CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGSessionCopyCurrentDictionary,
+};
 use std::ffi::c_void;
 
 const COMMAND: u16 = 55;
@@ -28,6 +31,8 @@ unsafe extern "C" {
     ) -> i32;
     fn IsSecureEventInputEnabled() -> u8;
     fn CFRelease(value: *mut c_void);
+    fn GetFrontProcess(process: *mut [u32; 2]) -> i16;
+    fn GetProcessPID(process: *const [u32; 2], pid: *mut i32) -> i32;
 }
 
 /// The key that means V while Command is down, so that pasting also works on Dvorak. The lookup comes from Handy (MIT),
@@ -93,8 +98,34 @@ pub fn are_free() -> bool {
     !CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).intersects(held)
 }
 
-/// Whether some app hides the keyboard from others, as password fields do.
-pub fn secure_input_is_on() -> bool {
+/// Whether this app hides the keyboard from others now, as password fields do. Another open app can leave it on in the
+/// background, such as Terminal with Secure Keyboard Entry, and that says nothing about this one. When it isn't clear
+/// who did it, the answer is yes.
+pub fn are_hidden_by(pid: i32) -> bool {
     // SAFETY: a question without arguments.
-    unsafe { IsSecureEventInputEnabled() != 0 }
+    if unsafe { IsSecureEventInputEnabled() == 0 } {
+        return false;
+    }
+    let is_open_app = |pid| {
+        NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .is_some_and(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular)
+    };
+    hidden_by().is_none_or(|owner| owner == pid || !is_open_app(owner))
+}
+
+/// The process that hides the keyboard, as far as macOS tells.
+fn hidden_by() -> Option<i32> {
+    let session = CGSessionCopyCurrentDictionary()?;
+    let key = CFString::from_static_str("kCGSSessionSecureInputPID");
+    // SAFETY: the dictionary has texts as keys, and it owns the value for as long as we look at it.
+    let value = unsafe { session.value((&raw const *key).cast()).cast::<CFType>().as_ref() }?;
+    value.downcast_ref::<CFNumber>()?.as_i32().filter(|pid| *pid > 0)
+}
+
+/// The process in front. macOS itself answers, because AppKit's own answer only changes while the main thread is free.
+pub fn front_process() -> Option<i32> {
+    let (mut process, mut pid) = ([0; 2], 0);
+    // SAFETY: both pointers are to values on our stack, of the sizes that these functions fill.
+    let is_known = unsafe { GetFrontProcess(&mut process) == 0 && GetProcessPID(&process, &mut pid) == 0 };
+    is_known.then_some(pid)
 }

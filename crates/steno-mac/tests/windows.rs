@@ -12,14 +12,16 @@
 //! side by side, each in its own process. Name some to run only those: `-- engine-1 rest`.
 //!
 //! The last part crosses into another process, which needs the owner's permission. Without it, that part is skipped.
-use dispatch2::run_on_main;
+use dispatch2::{MainThreadBound, run_on_main};
 use global_hotkey::hotkey::HotKey;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::ProtocolObject,
 };
 use objc2_app_kit::*;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
-use objc2_foundation::{NSArray, NSData, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string};
+use objc2_foundation::{
+    NSArray, NSData, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string,
+};
 use std::{
     cell::{Cell, RefCell},
     ffi::{CString, c_char, c_void},
@@ -50,6 +52,10 @@ enum Manner {
     InWebPage,
     /// Says yes and does nothing, as web editors do.
     Ignores,
+    /// Takes the text without its spaces.
+    DropsSpaces,
+    /// Writes nothing, and moves the cursor as if it did.
+    MovesOnly,
 }
 
 define_class!(
@@ -72,10 +78,29 @@ define_class!(
         #[unsafe(method(setAccessibilitySelectedText:))]
         fn write(&self, text: Option<&NSString>) {
             WRITES.fetch_add(1, Ordering::Relaxed);
-            if self.manner() != Manner::Ignores {
-                // SAFETY: as above.
-                unsafe { msg_send![super(self), setAccessibilitySelectedText: text] }
-            }
+            let text = text.map(|text| text.to_string()).unwrap_or_default();
+            let text = match self.manner() {
+                Manner::Ignores => return,
+                Manner::MovesOnly => {
+                    let end = NSTextInputClient::selectedRange(&**self).location + text.encode_utf16().count();
+                    return self.setSelectedRange(NSRange::new(end, 0));
+                }
+                Manner::DropsSpaces => text.replace(' ', ""),
+                _ => text,
+            };
+            // SAFETY: the same method with the same kind of argument.
+            unsafe { msg_send![super(self), setAccessibilitySelectedText: &*NSString::from_str(&text)] }
+        }
+
+        #[unsafe(method(accessibilitySelectedTextRange))]
+        fn selected(&self) -> NSRange {
+            WHEN_ASKED.with_borrow(|happens| {
+                if let Some(happens) = happens {
+                    happens();
+                }
+            });
+            // SAFETY: as above.
+            unsafe { msg_send![super(self), accessibilitySelectedTextRange] }
         }
     }
 );
@@ -259,6 +284,10 @@ thread_local! {
     static SCENE: RefCell<Option<Scene>> = const { RefCell::new(None) };
     /// Whether another app came to the front.
     static FRONT_CHANGED: Cell<bool> = const { Cell::new(false) };
+    /// Whether the app in front hides the keyboard, as password fields do.
+    static HIDES_KEYS: Cell<bool> = const { Cell::new(false) };
+    /// Something that happens in the middle of a check, right when a field is asked for its selection.
+    static WHEN_ASKED: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
 }
 static PASTES: AtomicUsize = AtomicUsize::new(0);
 
@@ -270,6 +299,7 @@ fn hands() -> Hands {
                 if FRONT_CHANGED.get() { Some(other) } else { SCENE.with_borrow(|scene| scene.as_ref()?.front.clone()) }
             })
         }),
+        hides_keys: Box::new(|_| run_on_main(|_| HIDES_KEYS.get())),
         board: Box::new(|_| {
             SCENE.with_borrow(|scene| {
                 let scene = scene.as_ref().expect("a scene");
@@ -655,6 +685,9 @@ fn rest() {
     drop(watch);
 
     shortcuts(mtm);
+    unknown_places(&field);
+    half_landed(&field);
+    careful_pastes(&field);
     paste_timing(&field);
 
     // It shows nothing and asks nobody.
@@ -663,27 +696,216 @@ fn rest() {
     check("the permissions can be read", is_right, now);
 }
 
-/// A paste is given time as long as nobody reads it, and a little more once somebody did.
-fn paste_timing(field: &Retained<Field>) {
-    for (name, reads, wanted) in [
-        ("another process that reads and doesn't paste", true, 1.0..2.5),
-        ("a paste that nobody reads", false, 3.0..4.0),
-    ] {
-        let board = set_scene(move |board| {
-            let name = board.name().to_string();
-            !reads || this_program().args(["describe", &name]).stdout(Stdio::null()).spawn().is_ok()
-        });
-        fill(&board, &[vec![("public.rtf", br"{\rtf1 \b vet}")]]);
-        let before = from_outside(&board);
-        field.start(Manner::InWebPage, "één twee", 3, 0);
-        let started = Instant::now();
-        let result = fixed().insert(SAMPLE);
-        let time = started.elapsed().as_secs_f64();
-        let is_back = from_outside(&board) == before;
-        let is_right = result == Insertion::Uncertain && counts() == (0, 1) && is_back && wanted.contains(&time);
-        check(&format!("{name} ends as uncertain"), is_right, (result, time, is_back));
-        board.clearContents();
+define_class!(
+    /// Hands over a clipboard format, but somebody copies something new at that very moment.
+    // SAFETY: NSObject has no rules for subclasses, and AppKit calls this on the main thread only.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "StenoTestCopier"]
+    struct Copier;
+
+    unsafe impl NSObjectProtocol for Copier {}
+
+    unsafe impl NSPasteboardItemDataProvider for Copier {
+        #[unsafe(method(pasteboard:item:provideDataForType:))]
+        fn provide(&self, board: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSString) {
+            item.setData_forType(&NSData::with_bytes(b"oud"), kind);
+            copy_elsewhere(board.expect("a clipboard"));
+        }
     }
+);
+
+/// Copies the word "nieuw" from another process, as the owner would.
+fn copy_elsewhere(board: &NSPasteboard) {
+    let status = this_program().args(["copy", &board.name().to_string()]).status();
+    assert!(status.is_ok_and(|status| status.success()), "a copy from elsewhere");
+}
+
+fn plain(board: &NSPasteboard) -> Option<String> {
+    // SAFETY: a constant of AppKit.
+    board.stringForType(unsafe { NSPasteboardTypeString }).map(|text| text.to_string())
+}
+
+/// Fields that can't be told apart or don't answer. Nothing may go to them.
+fn unknown_places(field: &Retained<Field>) {
+    let mtm = main_thread();
+    let refused = |name: &str| {
+        let result = Destination::with_hands(hands()).err();
+        check(name, result == Some(Refusal::NoField), result);
+    };
+    set_scene(pastes_into(field));
+    field.start(Manner::InWebPage, "één twee", 3, 0);
+    // SAFETY: the field sits in the page that `window` made.
+    focus_on(&unsafe { field.superview() }.expect("a page"));
+    refused("a whole web page is no destination");
+    // SAFETY: AppKit takes nothing as "nobody has the focus".
+    unsafe { NSApplication::sharedApplication(mtm).setAccessibilityApplicationFocusedUIElement(None) };
+    refused("an app that names no field is no destination");
+    field.start(Manner::Takes, "één twee", 3, 0);
+    HIDES_KEYS.set(true);
+    let result = Destination::with_hands(hands()).err();
+    HIDES_KEYS.set(false);
+    check("an app that hides the keyboard is no destination", result == Some(Refusal::Password), result);
+    let nameless = NSView::new(mtm);
+    let _window = window(&nameless);
+    nameless.setAccessibilityElement(true);
+    // SAFETY: a constant of AppKit.
+    nameless.setAccessibilityRole(Some(unsafe { NSAccessibilityTextAreaRole }));
+    focus_on(&nameless);
+    refused("a field that doesn't tell its selection is no destination");
+}
+
+/// Somebody copies, or something changes, at the worst moments of a paste.
+fn careful_pastes(field: &Retained<Field>) {
+    let old = || vec![vec![("public.utf8-plain-text", &b"oud"[..])]];
+    // Runs once, in the check that comes after the text went onto the clipboard.
+    let when_lent = |board: &Retained<NSPasteboard>, happens: fn(&NSPasteboard)| {
+        let (board, filled, is_done) = (board.clone(), board.changeCount(), Cell::new(false));
+        WHEN_ASKED.set(Some(Box::new(move || {
+            if board.changeCount() != filled && !is_done.replace(true) {
+                happens(&board);
+            }
+        })));
+    };
+
+    type Change = fn(&NSPasteboard);
+    let changes: [(&str, Refusal, Change); 2] = [
+        ("another app", Refusal::AppChanged, |_| FRONT_CHANGED.set(true)),
+        ("a hidden keyboard", Refusal::Password, |_| HIDES_KEYS.set(true)),
+    ];
+    for (name, wanted, change) in changes {
+        let board = set_scene(pastes_into(field));
+        fill(&board, &old());
+        field.start(Manner::InWebPage, "één twee", 3, 0);
+        let destination = fixed();
+        when_lent(&board, change);
+        let result = destination.insert(SAMPLE);
+        WHEN_ASKED.set(None);
+        FRONT_CHANGED.set(false);
+        HIDES_KEYS.set(false);
+        let is_right = result == Insertion::Refused(wanted) && counts() == (0, 0);
+        let is_back = plain(&board).as_deref() == Some("oud");
+        check(
+            &format!("{name} in the middle of the last check gets no paste"),
+            is_right && is_back,
+            (result, counts()),
+        );
+    }
+
+    let board = set_scene(pastes_into(field));
+    fill(&board, &old());
+    field.start(Manner::InWebPage, "één twee", 3, 0);
+    let destination = fixed();
+    when_lent(&board, copy_elsewhere);
+    let result = destination.insert(SAMPLE);
+    WHEN_ASKED.set(None);
+    let is_right = result == Insertion::Refused(Refusal::NoClipboard) && counts() == (0, 0);
+    check(
+        "a copy right before the paste is kept and not pasted",
+        is_right && plain(&board).as_deref() == Some("nieuw"),
+        (result, counts()),
+    );
+
+    let board = set_scene(pastes_into(field));
+    let copier: Retained<Copier> = {
+        let copier = Copier::alloc(main_thread()).set_ivars(());
+        // SAFETY: the plain `init` of NSObject.
+        unsafe { msg_send![super(copier), init] }
+    };
+    let item = NSPasteboardItem::new();
+    // SAFETY: a constant of AppKit.
+    let kinds = NSArray::from_slice(&[unsafe { NSPasteboardTypeString }]);
+    // One part is ready, and the copy comes with the other.
+    item.setData_forType(&NSData::with_bytes(b"<b>oud</b>"), ns_string!("public.html"));
+    item.setDataProvider_forTypes(ProtocolObject::from_ref(&*copier), &kinds);
+    board.clearContents();
+    assert!(board.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(item)])));
+    field.start(Manner::InWebPage, "één twee", 3, 0);
+    let result = fixed().insert(SAMPLE);
+    check("a copy while the old clipboard is read is kept", plain(&board).as_deref() == Some("nieuw"), result);
+
+    let board = set_scene(pastes_into(field));
+    let kinds = ["public.utf8-plain-text", "com.example.unreadable"].map(NSString::from_str);
+    // SAFETY: without an owner, a format without data stays without.
+    unsafe { board.declareTypes_owner(&NSArray::from_retained_slice(&kinds), None) };
+    board.setData_forType(Some(&NSData::with_bytes(b"oud")), &kinds[0]);
+    let count = board.changeCount();
+    field.start(Manner::InWebPage, "één twee", 3, 0);
+    let result = fixed().insert(SAMPLE);
+    let is_right = result == Insertion::Refused(Refusal::NoClipboard) && board.changeCount() == count;
+    check("a clipboard that can't be read whole stays untouched", is_right && counts() == (0, 0), (result, counts()));
+
+    let board = set_scene(pastes_into(field));
+    fill(&board, &old());
+    let count = board.changeCount();
+    field.start(Manner::InWebPage, "één twee", 3, 0);
+    let destination = fixed();
+    field.setSelectedRange(NSRange::new(1, 0));
+    let result = destination.insert(SAMPLE);
+    let is_right = result == Insertion::Refused(Refusal::SelectionChanged) && board.changeCount() == count;
+    check("without a destination the text never reaches the clipboard", is_right, result);
+
+    // Something reads the clipboard at once, and the app itself takes its time.
+    let into = MainThreadBound::new(field.clone(), main_thread());
+    let into = Arc::new(into);
+    let board = set_scene(move |board| {
+        let name = board.name().to_string();
+        let into = into.clone();
+        std::thread::spawn(move || {
+            this_program().args(["describe", &name]).stdout(Stdio::null()).status().expect("a reader");
+            std::thread::sleep(Duration::from_millis(1_800));
+            run_on_main(|mtm| {
+                into.get(mtm).readSelectionFromPasteboard(&NSPasteboard::pasteboardWithName(&NSString::from_str(&name)))
+            });
+        });
+        true
+    });
+    fill(&board, &old());
+    field.start(Manner::InWebPage, "één twee", 3, 0);
+    let result = fixed().insert(SAMPLE);
+    pump(Duration::from_millis(1_500));
+    let is_right = result == Insertion::Confirmed && field.content() == format!("één{SAMPLE} twee");
+    check(
+        "a slow app gets the text though something else read it first",
+        is_right && plain(&board).as_deref() == Some("oud"),
+        result,
+    );
+}
+
+/// Writes that look right at first sight.
+fn half_landed(field: &Retained<Field>) {
+    let cases = [
+        ("a text that lost its spaces", Manner::DropsSpaces, "één ", (4, 0), "a b"),
+        ("a cursor that moved over the same text", Manner::MovesOnly, "één twee", (4, 0), "twee"),
+        ("a cursor that moved over a repeated text", Manner::MovesOnly, "ja ja ja ja ja ja", (3, 0), "ja "),
+    ];
+    for (name, manner, content, (at, length), text) in cases {
+        set_scene(pastes_into(field));
+        field.start(manner, content, at, length);
+        let result = fixed().insert(text);
+        check(
+            &format!("{name} is uncertain"),
+            result == Insertion::Uncertain && counts() == (1, 0),
+            (result, counts()),
+        );
+    }
+}
+
+/// Without a sign of the text in the field, whoever read the clipboard proves nothing.
+fn paste_timing(field: &Retained<Field>) {
+    let board = set_scene(|board| {
+        let name = board.name().to_string();
+        this_program().args(["describe", &name]).stdout(Stdio::null()).spawn().is_ok()
+    });
+    fill(&board, &[vec![("public.rtf", br"{\rtf1 \b vet}")]]);
+    let before = from_outside(&board);
+    field.start(Manner::InWebPage, "één twee", 3, 0);
+    let started = Instant::now();
+    let result = fixed().insert(SAMPLE);
+    let time = started.elapsed().as_secs_f64();
+    let is_back = from_outside(&board) == before;
+    let is_right = result == Insertion::Uncertain && counts() == (0, 1) && is_back && (5.0..6.5).contains(&time);
+    check("a paste that never shows up ends as uncertain", is_right, (result, time, is_back));
 }
 
 #[repr(C)]
@@ -781,6 +1003,12 @@ fn window_process() {
                 unsafe { field.setMarkedText_selectedRange_replacementRange(&text, NSRange::new(1, 0), anywhere) };
             }
             ("select", _) => field.setSelectedRange(NSRange::new(0, 3)),
+            ("freeze", _) => {
+                say("done");
+                // Longer than all questions of one check together.
+                std::thread::sleep(Duration::from_secs(4));
+                continue;
+            }
             ("type", text) => {
                 // SAFETY: as in `rest`.
                 unsafe {
@@ -885,6 +1113,24 @@ fn crossing() {
     });
     let is_right = result == Insertion::Refused(Refusal::SelectionChanged) && content == " twee";
     check("a changed selection in another process is refused", is_right, result);
+
+    // An app that hangs answers no question.
+    place();
+    other.tell("web één twee");
+    let orders = other.clone();
+    let (later, start, content) = elsewhere(move || {
+        let destination = fixed();
+        orders.tell("freeze");
+        let later = destination.insert(SAMPLE);
+        let start = Destination::with_hands(hands()).err();
+        // It answers again once it is awake.
+        orders.tell("select");
+        let around = fixed().around().expect("a readable field");
+        (later, start, around.selected + &around.after)
+    });
+    let is_right = later == Insertion::Refused(Refusal::NoField) && content == "één twee" && counts() == (0, 0);
+    check("an app that hangs gets no paste", is_right, (later, counts()));
+    check("an app that hangs is no destination", start == Some(Refusal::NoField), start);
 
     // From a change in the other app to its new text here.
     other.tell("takes één twee");

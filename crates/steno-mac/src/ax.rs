@@ -29,6 +29,15 @@ pub enum Write {
     Refused,
 }
 
+/// Why there is no answer at all. A field that stays silent could be anything, also a password field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Silence {
+    /// macOS doesn't let Steno ask this app.
+    NotAllowed,
+    /// The app gave no answer in time, or one that makes no sense.
+    Unclear,
+}
+
 impl Element {
     pub fn app(pid: i32) -> Self {
         // SAFETY: any number is allowed. One without a process gives an element that answers nothing.
@@ -45,13 +54,9 @@ impl Element {
         &self.0
     }
 
-    /// `None` when nothing in the app has the focus, or when it doesn't say.
-    pub fn focused(&self) -> Result<Option<Self>, AXError> {
-        match self.get::<AXUIElement>("AXFocusedUIElement") {
-            Ok(element) => Ok(Some(Self::new(element))),
-            Err(AXError::APIDisabled) => Err(AXError::APIDisabled),
-            Err(_) => Ok(None),
-        }
+    /// `None` when nothing in the app has the focus.
+    pub fn focused(&self) -> Result<Option<Self>, Silence> {
+        Ok(self.asked::<AXUIElement>("AXFocusedUIElement")?.map(Self::new))
     }
 
     /// The same for the same thing, and different for nearly everything else.
@@ -70,6 +75,19 @@ impl Element {
         // SAFETY: `out` is a place for one pointer, which macOS fills with a value that we then own.
         let error = unsafe { self.0.copy_attribute_value(&CFString::from_static_str(name), NonNull::from(&mut out)) };
         owned(out, error)
+    }
+
+    /// `None` when the app answers that it has no such thing.
+    fn asked<T: objc2_core_foundation::ConcreteType>(
+        &self,
+        name: &'static str,
+    ) -> Result<Option<CFRetained<T>>, Silence> {
+        match self.get(name) {
+            Ok(value) => Ok(Some(value)),
+            Err(AXError::NoValue | AXError::AttributeUnsupported | AXError::NotImplemented) => Ok(None),
+            Err(AXError::APIDisabled) => Err(Silence::NotAllowed),
+            Err(_) => Err(Silence::Unclear),
+        }
     }
 
     /// Asks a question about a part of the text, counted in UTF-16 units.
@@ -98,15 +116,24 @@ impl Element {
         self.text("AXRole")
     }
 
-    pub fn is_password(&self) -> bool {
-        self.text("AXSubrole").is_some_and(|role| role == "AXSecureTextField")
-            || self.role().is_some_and(|role| role == "AXSecureTextField")
-            || self.get::<CFBoolean>("AXProtectedContent").is_ok_and(|is| is.as_bool())
+    pub fn is_password(&self) -> Result<bool, Silence> {
+        for name in ["AXRole", "AXSubrole"] {
+            if self.asked::<CFString>(name)?.is_some_and(|role| role.to_string() == "AXSecureTextField") {
+                return Ok(true);
+            }
+        }
+        Ok(self.asked::<CFBoolean>("AXProtectedContent")?.is_some_and(|is| is.as_bool()))
     }
 
     /// Where the selection starts and how long it is, in UTF-16 units.
     pub fn selection(&self) -> Option<(isize, isize)> {
         self.range("AXSelectedTextRange").ok()
+    }
+
+    /// How long the text is, in UTF-16 units.
+    pub fn length(&self) -> Option<isize> {
+        let length = self.get::<CFNumber>("AXNumberOfCharacters").ok().and_then(|n| n.as_isize());
+        length.or_else(|| Some(self.text("AXValue")?.encode_utf16().count() as isize))
     }
 
     /// Whether letters are still being put together, as for Japanese or an accent. `None` when the app doesn't say.
@@ -192,5 +219,5 @@ impl Element {
 fn owned<T: objc2_core_foundation::ConcreteType>(out: *const CFType, error: AXError) -> Result<CFRetained<T>, AXError> {
     let value = NonNull::new(out.cast_mut()).filter(|_| error == AXError::Success).ok_or(error)?;
     // SAFETY: functions with "copy" in their name hand over ownership.
-    unsafe { CFRetained::<CFType>::from_raw(value) }.downcast::<T>().map_err(|_| AXError::NoValue)
+    unsafe { CFRetained::<CFType>::from_raw(value) }.downcast::<T>().map_err(|_| AXError::IllegalArgument)
 }

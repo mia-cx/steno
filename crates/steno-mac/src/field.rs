@@ -1,7 +1,10 @@
 //! The place where text goes: which app, which field, and where in it.
-use crate::{ax::Element, keys};
+use crate::{
+    ax::{Element, Silence},
+    keys,
+};
 use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::{NSPasteboard, NSWorkspace};
+use objc2_app_kit::{NSPasteboard, NSRunningApplication};
 use objc2_core_foundation::CGRect;
 use std::{
     collections::HashSet,
@@ -20,10 +23,9 @@ pub struct App {
 impl App {
     /// The app in front, unless that is Steno.
     pub fn in_front() -> Option<Self> {
-        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        let pid = app.processIdentifier();
-        let id = app.bundleIdentifier().map(|id| id.to_string()).unwrap_or_default();
-        (pid != std::process::id() as i32).then_some(Self { pid, id })
+        let pid = keys::front_process().filter(|pid| *pid != std::process::id() as i32)?;
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+        Some(Self { pid, id: app.bundleIdentifier().map(|id| id.to_string()).unwrap_or_default() })
     }
 }
 
@@ -34,7 +36,7 @@ pub enum Refusal {
     NoApp,
     #[error("macOS doesn't let Steno into this app")]
     NoPermission,
-    #[error("the cursor is not in a text field")]
+    #[error("Steno sees no text field at the cursor")]
     NoField,
     #[error("this is a password field")]
     Password,
@@ -48,7 +50,8 @@ pub enum Refusal {
     KeysHeld,
     #[error("macOS made no key press")]
     NoKeys,
-    #[error("Steno can't put the clipboard back later")]
+    /// It holds something that Steno couldn't put back, or somebody copied something at that very moment.
+    #[error("Steno can't use the clipboard now")]
     NoClipboard,
 }
 
@@ -56,6 +59,8 @@ pub enum Refusal {
 /// owner's clipboard.
 pub struct Hands {
     pub front_app: Box<dyn Fn() -> Option<App> + Send + Sync>,
+    /// Whether this app hides the keyboard, as password fields do.
+    pub hides_keys: Box<dyn Fn(&App) -> bool + Send + Sync>,
     pub board: Box<dyn Fn(MainThreadMarker) -> Retained<NSPasteboard> + Send + Sync>,
     pub keys_are_free: Box<dyn Fn() -> bool + Send + Sync>,
     pub paste: Box<dyn Fn(MainThreadMarker) -> bool + Send + Sync>,
@@ -66,6 +71,7 @@ impl Hands {
     fn real() -> Self {
         Self {
             front_app: Box::new(App::in_front),
+            hides_keys: Box::new(|app| keys::are_hidden_by(app.pid)),
             board: Box::new(|_| NSPasteboard::generalPasteboard()),
             keys_are_free: Box::new(keys::are_free),
             paste: Box::new(keys::paste),
@@ -89,51 +95,52 @@ impl fmt::Debug for Destination {
     }
 }
 
+/// A field that can be recognised later. Without one, nobody can tell whether the cursor is in the same place still.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Spot {
-    /// `None` when the app doesn't say what has the focus. Pasting often works there still.
-    pub field: Option<Element>,
-    pub selection: Option<(isize, isize)>,
+    pub field: Element,
+    pub selection: (isize, isize),
+}
+
+impl From<Silence> for Refusal {
+    fn from(silence: Silence) -> Self {
+        match silence {
+            Silence::NotAllowed => Self::NoPermission,
+            Silence::Unclear => Self::NoField,
+        }
+    }
 }
 
 impl Spot {
-    fn look(app: &App) -> Result<Self, Refusal> {
-        let Some(field) = Element::app(app.pid).focused().map_err(|_| Refusal::NoPermission)? else {
-            // A field that stays hidden while some app hides the keyboard is most likely for a password.
-            let is_hidden = keys::secure_input_is_on();
-            return if is_hidden { Err(Refusal::Password) } else { Ok(Self { field: None, selection: None }) };
-        };
-        if field.is_password() {
+    fn look(app: &App, hands: &Hands) -> Result<Self, Refusal> {
+        if (hands.hides_keys)(app) {
             return Err(Refusal::Password);
         }
-        let role = field.role();
-        let role = role.as_deref().unwrap_or("AXUnknown");
-        if !takes_text(&field, role) && !says_little(role) {
-            return Err(Refusal::NoField);
+        let field = Element::app(app.pid).focused()?.ok_or(Refusal::NoField)?;
+        if field.is_password()? {
+            return Err(Refusal::Password);
         }
-        Ok(Self { selection: field.selection(), field: Some(field) })
-    }
-
-    fn is_text_field(&self) -> bool {
-        self.field.as_ref().is_some_and(|field| takes_text(field, &field.role().unwrap_or_default()))
+        let role = field.role().ok_or(Refusal::NoField)?;
+        let selection = field.selection().filter(|_| takes_text(&field, &role)).ok_or(Refusal::NoField)?;
+        Ok(Self { field, selection })
     }
 }
 
+/// Whether this is one field. Some apps only name what is around all their fields, and then one looks like another.
 fn takes_text(field: &Element, role: &str) -> bool {
-    matches!(role, "AXTextArea" | "AXTextField" | "AXComboBox") || field.takes_a_write()
-}
-
-/// What apps report when they don't describe their own fields, such as terminals and games. A button or a list, on the
-/// other hand, surely isn't a text field.
-fn says_little(role: &str) -> bool {
-    matches!(role, "AXApplication" | "AXWindow" | "AXGroup" | "AXScrollArea" | "AXWebArea" | "AXUnknown")
+    match role {
+        "AXTextArea" | "AXTextField" | "AXComboBox" => true,
+        "AXWebArea" | "AXWindow" | "AXApplication" | "AXScrollArea" => false,
+        _ => field.takes_a_write(),
+    }
 }
 
 /// Apps that got their time to describe their pages. It happens once for each process.
 static WOKEN: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
 
 impl Destination {
-    /// Fixes the place where the cursor is now. The first time in an app that shows no field, this waits up to 0.8
+    /// Fixes the place where the cursor is now. It has to be a text field that Steno can recognise later, or else this
+    /// refuses, and the text is better copied. The first time in an app that shows no field, this waits up to 0.8
     /// seconds, because apps built on web technology describe their pages only when asked.
     pub fn at_cursor() -> Result<Self, Refusal> {
         Self::with_hands(Hands::real())
@@ -144,17 +151,14 @@ impl Destination {
         const WAKE: Duration = Duration::from_millis(800);
         const LOOK_AGAIN: Duration = Duration::from_millis(40);
         let app = (hands.front_app)().ok_or(Refusal::NoApp)?;
-        let mut spot = Spot::look(&app);
-        let is_found = |spot: &Result<Spot, Refusal>| match spot {
-            Ok(spot) => spot.is_text_field(),
-            Err(refusal) => *refusal != Refusal::NoField,
-        };
+        let mut spot = Spot::look(&app, &hands);
+        let is_found = |spot: &Result<Spot, Refusal>| spot.as_ref().err() != Some(&Refusal::NoField);
         if !is_found(&spot) && WOKEN.lock().expect("no panic inside").get_or_insert_default().insert(app.pid) {
             Element::app(app.pid).wake();
             let started = Instant::now();
             while !is_found(&spot) && started.elapsed() < WAKE {
                 (hands.wait)(LOOK_AGAIN);
-                spot = Spot::look(&app);
+                spot = Spot::look(&app, &hands);
             }
         }
         Ok(Self { app, spot: spot?, hands: Arc::new(hands) })
@@ -166,14 +170,20 @@ impl Destination {
 
     /// Whether the app, the field and the selection are the same still, and it is no password field.
     pub fn check(&self) -> Result<(), Refusal> {
-        if (self.hands.front_app)().as_ref() != Some(&self.app) {
-            return Err(Refusal::AppChanged);
-        }
-        let now = Spot::look(&self.app)?;
+        self.check_app()?;
+        let now = Spot::look(&self.app, &self.hands)?;
         if now.field != self.spot.field {
             return Err(Refusal::FieldChanged);
         }
         if now.selection != self.spot.selection { Err(Refusal::SelectionChanged) } else { Ok(()) }
+    }
+
+    /// The part of the check that takes no time, for right before the keys go out.
+    pub(crate) fn check_app(&self) -> Result<(), Refusal> {
+        if (self.hands.front_app)().as_ref() != Some(&self.app) {
+            return Err(Refusal::AppChanged);
+        }
+        if (self.hands.hides_keys)(&self.app) { Err(Refusal::Password) } else { Ok(()) }
     }
 
     /// The text around the cursor, for Tab. `None` when the field can't be read.
@@ -181,8 +191,7 @@ impl Destination {
         /// Enough for a page of text before the cursor, in UTF-16 units.
         const BEFORE: isize = 4_000;
         const AFTER: isize = 1_000;
-        let field = self.spot.field.as_ref()?;
-        let (at, length) = self.spot.selection?;
+        let (field, (at, length)) = (&self.spot.field, self.spot.selection);
         let end = at + length;
         // The start moves in steps, so that typing in a long text doesn't change it at every letter.
         let start = (at - BEFORE).max(0) / AFTER * AFTER;
@@ -205,7 +214,7 @@ impl Destination {
     pub(crate) fn is_in_web_page(&self) -> bool {
         /// Deeper than any page seen. It also stops a loop in a broken tree.
         const DEEPEST: usize = 128;
-        std::iter::successors(self.spot.field.clone(), Element::parent)
+        std::iter::successors(Some(self.spot.field.clone()), Element::parent)
             .take(DEEPEST)
             .map(|element| element.role().unwrap_or_default())
             .take_while(|role| !matches!(role.as_str(), "AXWindow" | "AXApplication"))

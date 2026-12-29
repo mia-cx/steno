@@ -1,114 +1,97 @@
-//! Lends the clipboard to a paste and puts the old contents back. The contents stay in memory.
-use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send,
-    rc::Retained,
-    runtime::{NSObjectProtocol, ProtocolObject},
-};
-use objc2_app_kit::{
-    NSPasteboard, NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardTypeString,
-    NSPasteboardWriting,
-};
-use objc2_foundation::{NSArray, NSData, NSObject, NSString};
-use std::{cell::Cell, time::Instant};
+//! Lends the clipboard to a paste and puts the old contents back. The contents stay in memory. Only the main thread may
+//! use the clipboard.
+use objc2::{rc::Retained, runtime::ProtocolObject};
+use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardTypeString};
+use objc2_foundation::{NSArray, NSData, NSString};
 
 /// Clipboard managers that follow nspasteboard.org skip contents with these marks.
 const TEMPORARY: [&str; 2] = ["org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"];
 
-/// Every item in every format that macOS would hand over.
+/// Every item in every format.
 type Contents = Vec<Vec<(Retained<NSString>, Retained<NSData>)>>;
 
-/// `None` when there is something on the clipboard that Steno may not read, because it couldn't put that back.
+/// `None` when macOS lists something that it doesn't hand over, because Steno couldn't put that back.
 fn read(board: &NSPasteboard) -> Option<Contents> {
     let items = board.pasteboardItems().map(|items| items.to_vec()).unwrap_or_default();
-    let formats = |item: &NSPasteboardItem| {
-        let kinds = item.types();
-        kinds.iter().filter_map(|kind| Some((kind.clone(), item.dataForType(&kind)?))).collect::<Vec<_>>()
+    let formats = |item: &Retained<NSPasteboardItem>| {
+        item.types().iter().map(|kind| Some((kind.clone(), item.dataForType(&kind)?))).collect()
     };
-    let contents: Contents = items.iter().map(|item| formats(item)).collect();
+    let contents: Contents = items.iter().map(formats).collect::<Option<_>>()?;
     let is_empty = board.types().is_none_or(|kinds| kinds.is_empty());
-    (is_empty || contents.iter().any(|formats| !formats.is_empty())).then_some(contents)
+    (is_empty || !contents.is_empty()).then_some(contents)
 }
-
-type Writing = Retained<ProtocolObject<dyn NSPasteboardWriting>>;
 
 /// Replaces what is on the clipboard, and gives its new change count. macOS refuses the items only when another program
 /// took the clipboard in between. That is a newer copy then, so it stays.
-fn write(board: &NSPasteboard, items: Vec<Writing>) -> (isize, bool) {
+fn write(board: &NSPasteboard, items: Vec<Retained<NSPasteboardItem>>) -> (isize, bool) {
     let count = board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+    let items: Vec<_> = items.into_iter().map(ProtocolObject::from_retained).collect();
     (count, items.is_empty() || board.writeObjects(&NSArray::from_retained_slice(&items)))
 }
 
-fn copy(formats: &Vec<(Retained<NSString>, Retained<NSData>)>) -> Writing {
-    let item = NSPasteboardItem::new();
-    for (kind, data) in formats {
-        item.setData_forType(data, kind);
-    }
-    ProtocolObject::from_retained(item)
+/// All that was on the clipboard at one moment.
+pub struct Snapshot {
+    board: Retained<NSPasteboard>,
+    contents: Contents,
+    count: isize,
 }
 
-struct Promised {
-    text: String,
-    read: Cell<Option<Instant>>,
-}
-
-define_class!(
-    // SAFETY: NSObject has no rules for subclasses, and AppKit calls this on the main thread only.
-    #[unsafe(super(NSObject))]
-    #[name = "StenoPromise"]
-    #[ivars = Promised]
-    struct Promise;
-
-    unsafe impl NSObjectProtocol for Promise {}
-
-    unsafe impl NSPasteboardItemDataProvider for Promise {
-        #[unsafe(method(pasteboard:item:provideDataForType:))]
-        fn provide(&self, _: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSString) {
-            self.ivars().read.set(self.ivars().read.get().or(Some(Instant::now())));
-            item.setString_forType(&NSString::from_str(&self.ivars().text), kind);
+impl Snapshot {
+    /// `None` when a part can't be read. Reading can take a while, and macOS may ask the owner first.
+    pub fn take(board: Retained<NSPasteboard>) -> Option<Self> {
+        /// Somebody can copy something while this reads. More often than this in a row is no person.
+        const TRIES: usize = 3;
+        for _ in 0..TRIES {
+            let count = board.changeCount();
+            let contents = read(&board)?;
+            if board.changeCount() == count {
+                return Some(Self { board, contents, count });
+            }
         }
+        None
     }
-);
 
-/// Text on loan to the clipboard. macOS asks for it only when some app reads it.
+    /// Puts a text on the clipboard. `None` when somebody copied something since the snapshot, which stays then.
+    pub fn lend(self, text: &str) -> Option<Loan> {
+        if self.board.changeCount() != self.count {
+            return None;
+        }
+        let item = NSPasteboardItem::new();
+        // SAFETY: a constant of AppKit.
+        item.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+        for mark in TEMPORARY {
+            item.setString_forType(&NSString::from_str(""), &NSString::from_str(mark));
+        }
+        let (count, is_lent) = write(&self.board, vec![item]);
+        is_lent.then_some(Loan { board: self.board, old: self.contents, count })
+    }
+}
+
+/// Text on loan to the clipboard.
 pub struct Loan {
     board: Retained<NSPasteboard>,
     old: Contents,
     count: isize,
-    promise: Retained<Promise>,
 }
 
 impl Loan {
-    /// `None` when the old contents could not be put back later, or macOS doesn't take the text.
-    pub fn new(board: Retained<NSPasteboard>, text: &str, _: MainThreadMarker) -> Option<Self> {
-        let old = read(&board)?;
-        let promise = Promise::alloc().set_ivars(Promised { text: text.into(), read: Cell::default() });
-        // SAFETY: the plain `init` of NSObject.
-        let promise: Retained<Promise> = unsafe { msg_send![super(promise), init] };
-        // SAFETY: a constant of AppKit.
-        let kinds = NSArray::from_slice(&[unsafe { NSPasteboardTypeString }]);
-        let item = NSPasteboardItem::new();
-        item.setDataProvider_forTypes(ProtocolObject::from_ref(&*promise), &kinds);
-        for mark in TEMPORARY {
-            item.setString_forType(&NSString::from_str(""), &NSString::from_str(mark));
-        }
-        let (count, is_offered) = write(&board, vec![ProtocolObject::from_retained(item)]);
-        let loan = Self { board, old, count, promise };
-        if !is_offered {
-            loan.give_back();
-            return None;
-        }
-        Some(loan)
-    }
-
-    /// When some app first read the text.
-    pub fn read_at(&self) -> Option<Instant> {
-        self.promise.ivars().read.get()
+    /// Whether nobody copied something else since.
+    pub fn is_there(&self) -> bool {
+        self.board.changeCount() == self.count
     }
 
     /// Puts the old contents back, unless somebody copied something new meanwhile.
     pub fn give_back(self) {
-        if self.board.changeCount() == self.count {
-            write(&self.board, self.old.iter().map(copy).collect());
+        if !self.is_there() {
+            return;
         }
+        let copy = |formats: &Vec<(Retained<NSString>, Retained<NSData>)>| {
+            let item = NSPasteboardItem::new();
+            for (kind, data) in formats {
+                item.setData_forType(data, kind);
+            }
+            item
+        };
+        write(&self.board, self.old.iter().map(copy).collect());
     }
 }
