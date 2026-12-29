@@ -1,0 +1,39 @@
+[package]
+name = "steno-store"
+description = "Everything Steno remembers, encrypted: the database, recordings, how long they stay, and getting them out."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+argon2 = "0.6"
+chacha20poly1305 = "0.11"
+getrandom = "0.4"
+hkdf = "0.13"
+jiff = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+steno-core = { path = "../steno-core" }
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+thiserror = "2"
+unicode-normalization = "0.1"
+zeroize = "1"
+
+# A phone brings its own key store.
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+keyring = "4.2"
+
+# SQLCipher takes its cryptography from the system on Apple devices, and from an OpenSSL that is built along elsewhere.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher", "fallible_uint", "functions"] }
+
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl", "fallible_uint", "functions"] }
+
+[dev-dependencies]
+cpu-time = "1"
+
+[lints]
+workspace = true
