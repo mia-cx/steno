@@ -1,0 +1,938 @@
+//! Proves writing, checking, reading and the clipboard's return in windows of our own.
+//!
+//! The windows stay at the back and never take the focus, clipboards are private, and no key is pressed. AppKit needs
+//! the main thread, so this has a `main` of its own. macOS answers questions about our own process on the asking
+//! thread, so those parts stay on the main thread. The parts run side by side, each in its own process.
+//!
+//! The last part crosses into another process, which needs the owner's permission. Without it, that part is skipped.
+use dispatch2::run_on_main;
+use global_hotkey::hotkey::HotKey;
+use objc2::{
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::ProtocolObject,
+};
+use objc2_app_kit::*;
+use objc2_foundation::{
+    NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
+    ns_string,
+};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::{CString, c_char, c_void},
+    hash::{DefaultHasher, Hash, Hasher},
+    io::{BufRead, BufReader, Write},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+use steno_mac::{
+    App, Destination, FieldWatch, Hands, Insertion, Press, Refusal, Role, Shortcut, Shortcuts,
+    permissions::{self, Control, Permissions},
+};
+
+/// Three lines without a line break at the end, so that a terminal would never run the last one.
+const SAMPLE: &str =
+    "Dit is een test van Steno, geschreven in één keer.\nThis line is English, with a naïve café in it.\nTot morgen 👩‍💻";
+
+/// How a field answers a text that is written straight into it.
+#[derive(Clone, Copy, PartialEq)]
+enum Manner {
+    Takes,
+    /// Stands in a web page, so Steno has to paste.
+    InWebPage,
+    /// Says yes and does nothing, as web editors do.
+    Ignores,
+}
+
+define_class!(
+    // SAFETY: the overridden methods keep to AppKit's rules, and the class adds no `drop`.
+    #[unsafe(super(NSTextView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "StenoTestField"]
+    #[ivars = Cell<Option<Manner>>]
+    struct Field;
+
+    unsafe impl NSObjectProtocol for Field {}
+
+    impl Field {
+        #[unsafe(method(setAccessibilitySelectedText:))]
+        fn write(&self, text: Option<&NSString>) {
+            WRITES.fetch_add(1, Ordering::Relaxed);
+            if self.manner() != Manner::Ignores {
+                // SAFETY: as above.
+                unsafe { msg_send![super(self), setAccessibilitySelectedText: text] }
+            }
+        }
+    }
+);
+
+impl Field {
+    fn new(uses_new_engine: bool, mtm: MainThreadMarker) -> Retained<Self> {
+        let frame = NSRect::new(NSPoint::new(0., 0.), SIZE);
+        // SAFETY: AppKit's own way to make a text view, with either of its two text engines.
+        unsafe {
+            if uses_new_engine {
+                let field = Self::alloc(mtm).set_ivars(Cell::default());
+                return msg_send![super(field), initWithFrame: frame];
+            }
+            let (storage, layout) = (NSTextStorage::new(), NSLayoutManager::new());
+            storage.addLayoutManager(&layout);
+            let container = NSTextContainer::initWithSize(<NSTextContainer as objc2::AnyThread>::alloc(), SIZE);
+            layout.addTextContainer(&container);
+            // A text view doesn't keep its storage alive in this setup, and this process is short.
+            std::mem::forget(storage);
+            let field = Self::alloc(mtm).set_ivars(Cell::default());
+            msg_send![super(field), initWithFrame: frame, textContainer: &*container]
+        }
+    }
+
+    fn manner(&self) -> Manner {
+        self.ivars().get().unwrap_or(Manner::Takes)
+    }
+
+    fn start(&self, manner: Manner, content: &str, at: usize, length: usize) {
+        self.ivars().set(Some(manner));
+        // SAFETY: the field sits in the window's content view, which `window` made.
+        let page = unsafe { self.superview() }.expect("a field in a window");
+        page.setAccessibilityElement(manner == Manner::InWebPage);
+        page.setAccessibilityRole(Some(ns_string!("AXWebArea")));
+        self.setString(&NSString::from_str(content));
+        self.setSelectedRange(NSRange::new(at, length));
+        focus_on(self);
+        pump(Duration::from_millis(40));
+    }
+
+    fn content(&self) -> String {
+        self.string().to_string()
+    }
+}
+
+const SIZE: NSSize = NSSize::new(620., 300.);
+/// Texts that arrived straight, in any field of this process.
+static WRITES: AtomicUsize = AtomicUsize::new(0);
+
+fn main_thread() -> MainThreadMarker {
+    MainThreadMarker::new().expect("main thread")
+}
+
+fn start_app() -> Retained<NSApplication> {
+    let app = NSApplication::sharedApplication(main_thread());
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app.finishLaunching();
+    app
+}
+
+/// Lets AppKit work for a while. Off the main thread it only waits.
+fn pump(time: Duration) {
+    let Some(mtm) = MainThreadMarker::new() else { return std::thread::sleep(time) };
+    let app = NSApplication::sharedApplication(mtm);
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        let until = NSDate::dateWithTimeIntervalSinceNow(0.001);
+        // SAFETY: a constant of Foundation.
+        let mode = unsafe { NSDefaultRunLoopMode };
+        if let Some(event) =
+            app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true)
+        {
+            app.sendEvent(&event);
+        }
+    }
+}
+
+/// Runs a question elsewhere while AppKit goes on here.
+fn elsewhere<T: Send + 'static>(ask: impl FnOnce() -> T + Send + 'static) -> T {
+    let answer = std::thread::spawn(ask);
+    while !answer.is_finished() {
+        pump(Duration::from_millis(2));
+    }
+    answer.join().expect("no panic in the question")
+}
+
+/// A window behind all others.
+fn window(content: &NSView) -> Retained<NSWindow> {
+    let mtm = main_thread();
+    let frame = NSRect::new(NSPoint::new(200., 260.), SIZE);
+    let (style, backing) = (NSWindowStyleMask::Titled, NSBackingStoreType::Buffered);
+    // SAFETY: we keep the window ourselves, so AppKit may not release it when it closes.
+    let window = unsafe {
+        let window =
+            NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), frame, style, backing, false);
+        window.setReleasedWhenClosed(false);
+        window
+    };
+    let page = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0., 0.), SIZE));
+    content.setFrame(page.frame());
+    page.addSubview(content);
+    window.setContentView(Some(&page));
+    window.orderBack(None);
+    pump(Duration::from_millis(200));
+    window
+}
+
+/// Tells accessibility that this has the focus, without taking it from the owner's app.
+fn focus_on(view: &NSView) {
+    let app = NSApplication::sharedApplication(main_thread());
+    // SAFETY: a button leaves the answers to a part of itself, and AppKit says which one.
+    unsafe {
+        let element = NSAccessibilityUnignoredDescendant(view).expect("a view that answers");
+        app.setAccessibilityApplicationFocusedUIElement(Some(&element));
+    }
+}
+
+fn own_app() -> App {
+    App { pid: std::process::id() as i32, id: "cx.mia.steno.test".into() }
+}
+
+/// What the insertion under test finds and does. Hands may go to any thread, so this lives apart from them.
+struct Scene {
+    front: Option<App>,
+    board: Retained<NSPasteboard>,
+    /// Runs when Steno takes the clipboard, which is the last moment before it checks again and pastes.
+    at_the_last_moment: Box<dyn Fn()>,
+    paste: Box<dyn Fn(&NSPasteboard) -> bool>,
+}
+
+thread_local! {
+    static SCENE: RefCell<Option<Scene>> = const { RefCell::new(None) };
+    /// Whether another app came to the front.
+    static FRONT_CHANGED: Cell<bool> = const { Cell::new(false) };
+}
+static PASTES: AtomicUsize = AtomicUsize::new(0);
+
+fn hands() -> Hands {
+    Hands {
+        front_app: Box::new(|| {
+            run_on_main(|_| {
+                let other = App { pid: 1, id: "com.example.other".into() };
+                if FRONT_CHANGED.get() { Some(other) } else { SCENE.with_borrow(|scene| scene.as_ref()?.front.clone()) }
+            })
+        }),
+        board: Box::new(|_| {
+            SCENE.with_borrow(|scene| {
+                let scene = scene.as_ref().expect("a scene");
+                (scene.at_the_last_moment)();
+                scene.board.clone()
+            })
+        }),
+        keys_are_free: Box::new(|| true),
+        paste: Box::new(|_| {
+            PASTES.fetch_add(1, Ordering::Relaxed);
+            SCENE.with_borrow(|scene| {
+                let scene = scene.as_ref().expect("a scene");
+                (scene.paste)(&scene.board)
+            })
+        }),
+        wait: pump,
+    }
+}
+
+fn set_scene(paste: impl Fn(&NSPasteboard) -> bool + 'static) -> Retained<NSPasteboard> {
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    let scene = Scene {
+        front: Some(own_app()),
+        board: board.clone(),
+        at_the_last_moment: Box::new(|| ()),
+        paste: Box::new(paste),
+    };
+    SCENE.set(Some(scene));
+    PASTES.store(0, Ordering::Relaxed);
+    WRITES.store(0, Ordering::Relaxed);
+    board
+}
+
+fn change_scene(change: impl FnOnce(&mut Scene)) {
+    SCENE.with_borrow_mut(|scene| change(scene.as_mut().expect("a scene")));
+}
+
+fn counts() -> (usize, usize) {
+    (WRITES.load(Ordering::Relaxed), PASTES.load(Ordering::Relaxed))
+}
+
+fn pastes_into(field: &Retained<Field>) -> impl Fn(&NSPasteboard) -> bool + 'static {
+    let field = field.clone();
+    move |board| field.readSelectionFromPasteboard(board)
+}
+
+type Item<'a> = Vec<(&'a str, &'a [u8])>;
+
+fn fill(board: &NSPasteboard, items: &[Item]) {
+    let write = || {
+        let items = items.iter().map(|formats| {
+            let item = NSPasteboardItem::new();
+            for (kind, bytes) in formats {
+                item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(kind));
+            }
+            ProtocolObject::from_retained(item)
+        });
+        board.clearContents();
+        items.len() == 0 || board.writeObjects(&NSArray::from_retained_slice(&items.collect::<Vec<_>>()))
+    };
+    // macOS refuses a write now and then for no reason.
+    let is_filled = (0..10).any(|_| {
+        write() || {
+            std::thread::sleep(Duration::from_millis(10));
+            false
+        }
+    });
+    assert!(is_filled, "test clipboard");
+}
+
+/// Every copied format with its size and a hash, as a reader in another process sees it.
+fn describe(name: &str) -> String {
+    /// macOS adds this one itself when it sees plain text.
+    const DERIVED: &str = "public.utf16-external-plain-text";
+    let board = NSPasteboard::pasteboardWithName(&NSString::from_str(name));
+    let mut lines = Vec::new();
+    for (index, item) in board.pasteboardItems().iter().flat_map(|items| items.iter()).enumerate() {
+        for kind in item.types().iter().filter(|kind| kind.to_string() != DERIVED) {
+            let bytes = item.dataForType(&kind).map(|data| data.to_vec()).unwrap_or_default();
+            let mut hash = DefaultHasher::new();
+            bytes.hash(&mut hash);
+            lines.push(format!("{index} {kind} {} {:x}", bytes.len(), hash.finish()));
+        }
+    }
+    lines.join("\n")
+}
+
+fn this_program() -> Command {
+    Command::new(std::env::current_exe().expect("own path"))
+}
+
+fn from_outside(board: &NSPasteboard) -> String {
+    let name = board.name().to_string();
+    // macOS may ask us to turn one format into another meanwhile, so our own event loop has to go on.
+    let output = elsewhere(move || this_program().args(["describe", &name]).output().expect("second process"));
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn check(name: &str, is_right: bool, seen: impl std::fmt::Debug) {
+    println!("{} {name}: {seen:?}", if is_right { "PASS" } else { "FAIL" });
+}
+
+fn fixed() -> Destination {
+    Destination::with_hands(hands()).expect("a destination")
+}
+
+/// Everything about one of Apple's two text engines.
+fn engine(uses_new_engine: bool) {
+    start_app();
+    let field = Field::new(uses_new_engine, main_thread());
+    field.setVerticallyResizable(false);
+    field.setFont(Some(&NSFont::systemFontOfSize(18.)));
+    let _window = window(&field);
+    let is_new = field.textLayoutManager().is_some();
+    check("the wanted text engine is used", is_new == uses_new_engine, is_new);
+    writing(&field);
+    pasting(&field);
+    refusing(&field);
+    positions(&field);
+}
+
+fn writing(field: &Retained<Field>) {
+    // The start, the selection, the text, and what has to be in the field afterwards.
+    let cases = [
+        ("the text lands at the cursor", "één twee", (3, 0), SAMPLE, format!("één{SAMPLE} twee")),
+        ("a selection is replaced", "één WEG twee", (4, 3), SAMPLE, format!("één {SAMPLE} twee")),
+        ("a second copy is noticed too", SAMPLE, (0, 0), SAMPLE, format!("{SAMPLE}{SAMPLE}")),
+        ("the same text over itself is noticed", "één twee drie", (4, 4), "twee", "één twee drie".into()),
+        ("the same text in an otherwise empty field is noticed", "twee", (0, 4), "twee", "twee".into()),
+        ("text after an emoji lands", "👩‍💻", (5, 0), "👩‍💻", "👩‍💻👩‍💻".into()),
+    ];
+    for (name, content, (at, length), text, wanted) in cases {
+        for (manner, way) in [(Manner::Takes, (1, 0)), (Manner::InWebPage, (0, 1))] {
+            let board = set_scene(pastes_into(field));
+            field.start(manner, content, at, length);
+            let result = fixed().insert(text);
+            let is_right = result == Insertion::Confirmed && field.content() == wanted && counts() == way;
+            check(&format!("{name}, {}", if way.0 == 1 { "written" } else { "pasted" }), is_right, (result, counts()));
+            board.clearContents();
+        }
+    }
+
+    set_scene(pastes_into(field));
+    field.start(Manner::Ignores, "één twee", 3, 0);
+    let result = fixed().insert(SAMPLE);
+    let is_right = result == Insertion::Uncertain && field.content() == "één twee" && counts() == (1, 0);
+    check("a field that says yes and does nothing gets no second write", is_right, (result, counts()));
+
+    set_scene(pastes_into(field));
+    field.start(Manner::Takes, "vast", 0, 0);
+    field.setEditable(false);
+    let destination = Destination::with_hands(hands());
+    let result = destination.map(|destination| destination.insert(SAMPLE));
+    field.setEditable(true);
+    let is_right = result != Ok(Insertion::Confirmed) && field.content() == "vast" && counts().0 + counts().1 <= 1;
+    check("a locked field stays as it is", is_right, (result, counts()));
+}
+
+fn pasting(field: &Retained<Field>) {
+    let picture: Vec<u8> = (0..200_000u32).map(|n| (n * 31 % 251) as u8).collect();
+    let copied: [(&str, Vec<Item>); 4] = [
+        (
+            "formatted text",
+            vec![vec![
+                ("public.rtf", br"{\rtf1 \b vet}"),
+                ("public.html", b"<b>vet</b>"),
+                ("public.utf8-plain-text", b"vet"),
+            ]],
+        ),
+        ("an image", vec![vec![("public.png", &picture), ("public.tiff", &picture)]]),
+        (
+            "two files",
+            vec![
+                vec![("public.file-url", b"file:///tmp/a.txt"), ("public.utf8-plain-text", b"a.txt")],
+                vec![("public.file-url", b"file:///tmp/b.txt")],
+            ],
+        ),
+        ("an empty clipboard", vec![]),
+    ];
+    for (name, items) in copied {
+        let board = set_scene(pastes_into(field));
+        fill(&board, &items);
+        let before = from_outside(&board);
+        field.start(Manner::InWebPage, "één twee", 3, 0);
+        let result = fixed().insert(SAMPLE);
+        let is_back = from_outside(&board) == before && before.is_empty() == items.is_empty();
+        let is_right = result == Insertion::Confirmed && field.content() == format!("één{SAMPLE} twee") && is_back;
+        check(&format!("a paste over {name} gives it back"), is_right, (result, is_back));
+        board.clearContents();
+    }
+}
+
+/// Everything that may change between the start and the write, while it writes and while it pastes.
+fn refusing(field: &Retained<Field>) {
+    let other = Field::new(true, main_thread());
+    other.setString(ns_string!("één twee"));
+    let _window = window(&other);
+    let password = NSSecureTextField::new(main_thread());
+    let _password_window = window(&password);
+    let button = NSButton::new(main_thread());
+    let _button_window = window(&button);
+
+    /// Prepares a change of the field, or of the focus to one of the other three views.
+    type Change = fn(&Retained<Field>, [Retained<NSView>; 3]) -> Box<dyn Fn()>;
+    let changes: [(&str, Refusal, Change); 6] = [
+        ("another app", Refusal::AppChanged, |_, _| Box::new(|| FRONT_CHANGED.set(true))),
+        ("another field with the same text", Refusal::FieldChanged, |_, [other, ..]| {
+            Box::new(move || focus_on(&other))
+        }),
+        ("a password field", Refusal::Password, |_, [_, password, _]| Box::new(move || focus_on(&password))),
+        ("a button", Refusal::NoField, |_, [.., button]| Box::new(move || focus_on(&button))),
+        ("a moved cursor", Refusal::SelectionChanged, |field, _| {
+            let field = field.clone();
+            Box::new(move || field.setSelectedRange(NSRange::new(1, 0)))
+        }),
+        ("a selection from the same place", Refusal::SelectionChanged, |field, _| {
+            let field = field.clone();
+            Box::new(move || field.setSelectedRange(NSRange::new(3, 2)))
+        }),
+    ];
+    for (name, wanted, change) in changes {
+        for (when, manner) in [
+            ("before writing", Manner::Takes),
+            ("before pasting", Manner::InWebPage),
+            ("while pasting", Manner::InWebPage),
+        ] {
+            let board = set_scene(pastes_into(field));
+            fill(&board, &[vec![("public.utf8-plain-text", b"oud")]]);
+            let before = from_outside(&board);
+            field.start(manner, "één twee", 3, 0);
+            FRONT_CHANGED.set(false);
+            let views: [Retained<NSView>; 3] = [
+                Retained::into_super(Retained::into_super(Retained::into_super(other.clone()))),
+                Retained::into_super(Retained::into_super(Retained::into_super(password.clone()))),
+                Retained::into_super(Retained::into_super(button.clone())),
+            ];
+            let change = change(field, views);
+            let destination = fixed();
+            if when == "while pasting" {
+                change_scene(|scene| scene.at_the_last_moment = change);
+            } else {
+                change();
+            }
+            let result = destination.insert(SAMPLE);
+            let is_same = field.content() == "één twee"
+                && other.string().to_string() == "één twee"
+                && password.stringValue().to_string().is_empty();
+            let is_back = from_outside(&board) == before;
+            let is_right = result == Insertion::Refused(wanted) && is_same && counts() == (0, 0) && is_back;
+            check(&format!("{name} {when} is refused"), is_right, (result, counts(), is_back));
+            board.clearContents();
+        }
+    }
+    FRONT_CHANGED.set(false);
+
+    // The same places as a start.
+    set_scene(pastes_into(field));
+    for (name, view, wanted) in [
+        ("a password field is no destination", &**password as &NSView, Refusal::Password),
+        ("a button is no destination", &**button as &NSView, Refusal::NoField),
+    ] {
+        focus_on(view);
+        let result = Destination::with_hands(hands()).err();
+        check(name, result == Some(wanted), result);
+    }
+    change_scene(|scene| scene.front = None);
+    let result = Destination::with_hands(hands()).err();
+    check("Steno itself is no destination", result == Some(Refusal::NoApp), result);
+}
+
+/// Compares the cursor that Steno finds with the line it is really on.
+fn positions(field: &Retained<Field>) {
+    let main_height = NSScreen::screens(main_thread()).firstObject().map_or(0., |screen| screen.frame().size.height);
+    // The text, the cursor and its line. Without a line there is nothing to measure from, so no answer is right.
+    let cases = [
+        ("woord woord", 11, Some(0.)),
+        ("a\nb\nwoord", 9, Some(2.)),
+        ("a\nwoord woord\nc", 7, Some(1.)),
+        ("woord\nwoord", 5, Some(0.)),
+        ("woord\nwoord", 6, Some(1.)),
+        ("woord\n", 6, Some(1.)),
+        ("woord\n\nwoord", 6, Some(1.)),
+        ("woord", 0, Some(0.)),
+        ("", 0, None),
+    ];
+    set_scene(|_| false);
+    for (content, at, line) in cases {
+        field.start(Manner::Takes, content, at, 0);
+        // SAFETY: the second argument may be null.
+        let first = unsafe { field.firstRectForCharacterRange_actualRange(NSRange::new(0, 0), std::ptr::null_mut()) };
+        let top = main_height - first.origin.y - first.size.height;
+        let around = fixed().around().expect("a readable field");
+        let off = around.caret.map(|caret| (caret.y - top) / first.size.height);
+        let is_right = match (off, line) {
+            (Some(off), Some(line)) => (off - line).abs() < 0.1,
+            (off, line) => off.is_none() && line.is_none(),
+        };
+        let (before, after) = content.split_at(at);
+        let is_text = around.before == before && around.after == after && around.role == Role::TextArea;
+        check(&format!("the cursor in {content:?} at {at}"), is_right && is_text, (line, off));
+    }
+}
+
+/// What has nothing to do with a text engine.
+fn rest() {
+    start_app();
+    let mtm = main_thread();
+    let field = Field::new(true, mtm);
+    let window = window(&field);
+
+    // Somebody copies something new while the text is on loan.
+    let into = field.clone();
+    let board = set_scene(move |board| {
+        let is_read = into.readSelectionFromPasteboard(board);
+        let copied = this_program().args(["copy", &board.name().to_string()]).status();
+        is_read && copied.is_ok_and(|status| status.success())
+    });
+    fill(&board, &[vec![("public.utf8-plain-text", b"oud")]]);
+    field.start(Manner::InWebPage, "één twee", 3, 0);
+    let result = fixed().insert(SAMPLE);
+    // SAFETY: a constant of AppKit.
+    let kept = board.stringForType(unsafe { NSPasteboardTypeString }).map(|text| text.to_string());
+    check("a newer copy stays on the clipboard", kept.as_deref() == Some("nieuw"), (result, kept));
+    board.clearContents();
+
+    // Long texts are read around the cursor only, and never with half an emoji.
+    set_scene(|_| false);
+    let long = "👩‍💻".repeat(3_000);
+    field.start(Manner::Takes, &long, 7_500, 0);
+    let around = fixed().around().expect("a readable field");
+    let is_whole = !around.before.contains('\u{FFFD}') && !around.after.contains('\u{FFFD}');
+    let sizes = (around.before.encode_utf16().count(), around.after.encode_utf16().count());
+    check(
+        "a long text is read around the cursor",
+        is_whole && sizes.0 > 3_990 && sizes.0 <= 5_000 && sizes.1 <= 1_000,
+        sizes,
+    );
+    field.start(Manner::Takes, "één twee", 4, 4);
+    let around = fixed().around().expect("a readable field");
+    let is_right =
+        around.selected == "twee" && around.before == "één " && around.after.is_empty() && around.caret.is_none();
+    check("a selection is reported and has no cursor", is_right, &around);
+
+    // Letters that are still being put together, the way an input method does it.
+    field.start(Manner::Takes, "één ", 4, 0);
+    let compose = |text: &NSString| {
+        let length = text.length();
+        let anywhere = NSRange::new(usize::MAX >> 1, 0);
+        // SAFETY: the text is a string, and AppKit takes this range as "at the cursor".
+        unsafe { field.setMarkedText_selectedRange_replacementRange(text, NSRange::new(length, 0), anywhere) };
+        pump(Duration::from_millis(40));
+        let around = fixed().around().expect("a readable field");
+        (around.is_composing, around.before)
+    };
+    let seen = [compose(ns_string!("に")), compose(ns_string!("にほ"))];
+    NSTextInputClient::unmarkText(&**field);
+    let after = fixed().around().expect("a readable field").is_composing;
+    let is_right = seen == [(Some(true), "één に".into()), (Some(true), "één にほ".into())] && after != Some(true);
+    check("letters that are being put together are reported", is_right, (seen, after));
+
+    // The keys, looked at the way an app sees them, without sending them.
+    let events = steno_mac::paste_events(mtm).map(|events| events.map(|event| NSEvent::eventWithCGEvent(&event)));
+    let press = events.as_ref().and_then(|events| events[1].as_ref());
+    let letters = press.and_then(|event| event.charactersIgnoringModifiers()).map(|text| text.to_string());
+    let flags = press.map_or(NSEventModifierFlags(0), |event| event.modifierFlags());
+    let is_command = flags.contains(NSEventModifierFlags::Command) && !flags.contains(NSEventModifierFlags::Option);
+    check("the paste keys read as Command+V on this layout", letters.as_deref() == Some("v") && is_command, letters);
+
+    // Notices about our own field.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    window.makeFirstResponder(Some(&field));
+    let watch = FieldWatch::with_front_app(
+        || Some(own_app()),
+        move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        },
+    );
+    pump(Duration::from_millis(500));
+    let before = calls.load(Ordering::Relaxed);
+    for _ in 0..10 {
+        // SAFETY: AppKit takes this range as "at the cursor".
+        unsafe { field.insertText_replacementRange(ns_string!("a"), NSRange::new(usize::MAX >> 1, 0)) };
+        pump(Duration::from_millis(60));
+    }
+    let heard = calls.load(Ordering::Relaxed) - before;
+    check("every one of ten changes is noticed", heard >= 10, heard);
+    drop(watch);
+
+    shortcuts(mtm);
+    paste_timing(&field);
+
+    // It shows nothing and asks nobody.
+    let now = Permissions::now();
+    let is_right = (now.control == Control::Everywhere) <= permissions::may_control("com.apple.TextEdit");
+    check("the permissions can be read", is_right, now);
+}
+
+/// A paste is given time as long as nobody reads it, and a little more once somebody did.
+fn paste_timing(field: &Retained<Field>) {
+    for (name, reads, wanted) in [
+        ("another process that reads and doesn't paste", true, 1.0..2.5),
+        ("a paste that nobody reads", false, 3.0..4.0),
+    ] {
+        let board = set_scene(move |board| {
+            let name = board.name().to_string();
+            !reads || this_program().args(["describe", &name]).stdout(Stdio::null()).spawn().is_ok()
+        });
+        fill(&board, &[vec![("public.rtf", br"{\rtf1 \b vet}")]]);
+        let before = from_outside(&board);
+        field.start(Manner::InWebPage, "één twee", 3, 0);
+        let started = Instant::now();
+        let result = fixed().insert(SAMPLE);
+        let time = started.elapsed().as_secs_f64();
+        let is_back = from_outside(&board) == before;
+        let is_right = result == Insertion::Uncertain && counts() == (0, 1) && is_back && wanted.contains(&time);
+        check(&format!("{name} ends as uncertain"), is_right, (result, time, is_back));
+        board.clearContents();
+    }
+}
+
+#[repr(C)]
+struct HotKeyId {
+    signature: u32,
+    id: u32,
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn CreateEvent(_: *const c_void, class: u32, kind: u32, time: f64, flags: u32, out: *mut *mut c_void) -> i32;
+    fn SetEventParameter(event: *mut c_void, name: u32, kind: u32, size: usize, data: *const c_void) -> i32;
+    fn SendEventToEventTarget(event: *mut c_void, target: *mut c_void) -> i32;
+    fn GetApplicationEventTarget() -> *mut c_void;
+    fn ReleaseEvent(event: *mut c_void);
+}
+
+/// Hands our own process the event that macOS makes for a shortcut. No key is pressed, and no other app sees it.
+fn report_key(id: u32, press: Press) {
+    let code = |name: &[u8; 4]| u32::from_be_bytes(*name);
+    let kind = if press == Press::Down { 5 } else { 6 };
+    let key = HotKeyId { signature: code(b"htrs"), id };
+    let mut event = std::ptr::null_mut();
+    // SAFETY: the parameter is this structure, and the event is released after its last use.
+    unsafe {
+        assert_eq!(CreateEvent(std::ptr::null(), code(b"keyb"), kind, 0., 0, &mut event), 0);
+        SetEventParameter(event, code(b"----"), code(b"hkid"), size_of::<HotKeyId>(), (&raw const key).cast());
+        SendEventToEventTarget(event, GetApplicationEventTarget());
+        ReleaseEvent(event);
+    }
+}
+
+fn shortcuts(mtm: MainThreadMarker) {
+    // Nobody presses this one.
+    const KEYS: &str = "alt+control+shift+super+F19";
+    let presses = Arc::new(Mutex::new(Vec::new()));
+    let seen = presses.clone();
+    let note = move |shortcut, press| seen.lock().unwrap().push((shortcut, press, Instant::now()));
+    let shortcuts = Shortcuts::new(note, mtm).expect("shortcuts");
+    let shortcut: Shortcut = KEYS.parse().expect("a shortcut");
+    let id = KEYS.parse::<HotKey>().expect("a shortcut").id();
+    let is_on = shortcuts.turn_on(shortcut);
+    check("a shortcut turns on without a permission", is_on.is_ok(), is_on);
+    check("a shortcut survives being written down", shortcut.to_string().parse() == Ok(shortcut), shortcut);
+    let is_refused = "alt+niets".parse::<Shortcut>();
+    check("a shortcut that doesn't exist is refused", is_refused.is_err(), is_refused);
+
+    report_key(id, Press::Down);
+    pump(Duration::from_secs(1));
+    report_key(id, Press::Up);
+    let got = std::mem::take(&mut *presses.lock().unwrap());
+    let is_right = matches!(got[..], [(a, Press::Down, from), (b, Press::Up, to)]
+        if a == shortcut && b == shortcut && (950..1_200).contains(&(to - from).as_millis()));
+    check("a hold of a second gives one press and one release", is_right, got.len());
+
+    report_key(id, Press::Down);
+    shortcuts.turn_off(shortcut);
+    report_key(id, Press::Up);
+    let got: Vec<_> = presses.lock().unwrap().iter().map(|(_, press, _)| *press).collect();
+    check("turning a held shortcut off releases it", got == [Press::Down, Press::Up], got);
+}
+
+/// A window in a process of its own, which does what the lines on its input say.
+fn window_process() {
+    let app = start_app();
+    let field = Field::new(true, main_thread());
+    let window = window(&field);
+    window.makeFirstResponder(Some(&field));
+    let (send, orders) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            if send.send(line.expect("a line")).is_err() {
+                return;
+            }
+        }
+    });
+    let say = |line: &str| {
+        println!("{line}");
+        std::io::stdout().flush().expect("the test listens");
+    };
+    say("ready");
+    loop {
+        pump(Duration::from_millis(5));
+        let order = match orders.try_recv() {
+            Ok(order) => order,
+            Err(mpsc::TryRecvError::Empty) => continue,
+            Err(mpsc::TryRecvError::Disconnected) => return app.terminate(None),
+        };
+        match order.split_once(' ').unwrap_or((&order, "")) {
+            ("takes", content) => field.start(Manner::Takes, content, 3, 0),
+            ("web", content) => field.start(Manner::InWebPage, content, 3, 0),
+            ("compose", text) => {
+                let (text, anywhere) = (NSString::from_str(text), NSRange::new(usize::MAX >> 1, 0));
+                // SAFETY: as in `rest`.
+                unsafe { field.setMarkedText_selectedRange_replacementRange(&text, NSRange::new(1, 0), anywhere) };
+            }
+            ("select", _) => field.setSelectedRange(NSRange::new(0, 3)),
+            ("type", text) => {
+                // SAFETY: as in `rest`.
+                unsafe {
+                    field.insertText_replacementRange(&NSString::from_str(text), NSRange::new(usize::MAX >> 1, 0))
+                }
+            }
+            ("paste", name) => {
+                field.readSelectionFromPasteboard(&NSPasteboard::pasteboardWithName(&NSString::from_str(name)));
+            }
+            _ => panic!("unknown order"),
+        }
+        say("done");
+    }
+}
+
+/// The other process, seen from here.
+struct Other(Mutex<(Child, BufReader<std::process::ChildStdout>)>);
+
+impl Other {
+    fn start() -> (Arc<Self>, App) {
+        let mut child =
+            this_program().arg("window").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("a window");
+        let pid = child.id() as i32;
+        let answers = BufReader::new(child.stdout.take().expect("piped"));
+        let other = Self(Mutex::new((child, answers)));
+        other.answer();
+        (Arc::new(other), App { pid, id: "cx.mia.steno.test.window".into() })
+    }
+
+    fn answer(&self) {
+        let mut line = String::new();
+        self.0.lock().unwrap().1.read_line(&mut line).expect("an answer");
+        assert!(!line.is_empty(), "the window is gone");
+    }
+
+    fn order(&self, line: &str) {
+        writeln!(self.0.lock().unwrap().0.stdin.as_ref().expect("piped"), "{line}").expect("the window listens");
+    }
+
+    fn tell(&self, line: &str) {
+        self.order(line);
+        self.answer();
+    }
+}
+
+impl Drop for Other {
+    fn drop(&mut self) {
+        let child = &mut self.0.lock().unwrap().0;
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Everything again across two processes, the way Steno meets real apps, with Steno's part off the main thread.
+fn crossing() {
+    start_app();
+    let (other, app) = Other::start();
+    without_permission(&app);
+    if Permissions::now().control != Control::Everywhere {
+        println!("SKIP crossing into another process, because this terminal may not control other apps");
+        return;
+    }
+    let place = {
+        let other = other.clone();
+        move || {
+            let (pasting, front) = (other.clone(), app.clone());
+            set_scene(move |board| {
+                pasting.order(&format!("paste {}", board.name()));
+                true
+            });
+            change_scene(|scene| scene.front = Some(front));
+        }
+    };
+    place();
+    let insert = |text: &'static str| {
+        elsewhere(move || {
+            let result = fixed().insert(text);
+            let around = fixed().around().expect("a readable field");
+            (result, around.before, around.after)
+        })
+    };
+    for (manner, name) in [("takes", "written"), ("web", "pasted")] {
+        place();
+        other.tell(&format!("{manner} één twee"));
+        let (result, before, after) = insert(SAMPLE);
+        if manner == "web" {
+            other.answer();
+        }
+        let is_right = result == Insertion::Confirmed && before == format!("één{SAMPLE}") && after == " twee";
+        check(&format!("the text lands in another process, {name}"), is_right, result);
+    }
+
+    place();
+    other.tell("takes één twee");
+    let orders = other.clone();
+    let (result, content) = elsewhere(move || {
+        let destination = fixed();
+        orders.tell("select");
+        let result = destination.insert(SAMPLE);
+        let around = fixed().around().expect("a readable field");
+        (result, around.before + &around.after)
+    });
+    let is_right = result == Insertion::Refused(Refusal::SelectionChanged) && content == " twee";
+    check("a changed selection in another process is refused", is_right, result);
+
+    // From a change in the other app to its new text here.
+    other.tell("takes één twee");
+    let (send, texts) = mpsc::channel();
+    let front = App { pid: other.0.lock().unwrap().0.id() as i32, id: String::new() };
+    let watch = FieldWatch::with_front_app(
+        move || Some(front.clone()),
+        move || {
+            let text = Destination::with_hands(hands())
+                .ok()
+                .and_then(|place| place.around())
+                .map(|around| (around.before, around.is_composing));
+            let _ = send.send((text, Instant::now()));
+        },
+    );
+    pump(Duration::from_millis(500));
+    let texts = Arc::new(Mutex::new(texts));
+    // How long it takes until this is read here, after the other process did what the order says.
+    let delay = |order: &str, wanted: (&'static str, bool)| {
+        let (texts, ordered) = (texts.clone(), Instant::now());
+        other.tell(order);
+        elsewhere(move || {
+            let (texts, end) = (texts.lock().unwrap(), Instant::now() + Duration::from_secs(3));
+            while let Ok((seen, when)) = texts.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                if seen.is_some_and(|(text, composing)| text == wanted.0 && composing.unwrap_or(false) == wanted.1) {
+                    return Some(when - ordered);
+                }
+            }
+            None
+        })
+    };
+    let typed = delay("type abc", ("éénabc", false));
+    check("typing in another process is noticed and read", typed.is_some(), typed);
+    let moved = delay("select", ("", false));
+    check("a moved cursor in another process is noticed", moved.is_some(), moved);
+    other.tell("takes één twee");
+    let composed = delay("compose に", ("éénに", true));
+    check("letters being put together in another process are noticed", composed.is_some(), composed);
+    drop(watch);
+}
+
+type Disclaim = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, i32) -> i32;
+
+/// Asks from a process that answers for itself, so that this terminal's permission doesn't count for it.
+fn without_permission(app: &App) {
+    // SAFETY: the function is looked up by name, and its type is that of WebKit's and Chromium's declarations. All
+    // pointers are to values that live until the calls end.
+    let code = unsafe {
+        let disclaim = libc::dlsym(libc::RTLD_DEFAULT, c"responsibility_spawnattrs_setdisclaim".as_ptr());
+        assert!(!disclaim.is_null(), "macOS can start a process with its own permissions");
+        let disclaim = std::mem::transmute::<*mut c_void, Disclaim>(disclaim);
+        let program = std::env::current_exe().expect("own path").into_os_string().into_encoded_bytes();
+        let arguments = [CString::new(program).unwrap(), c"asks".into(), CString::new(app.pid.to_string()).unwrap()];
+        let mut list: Vec<*mut c_char> = arguments.iter().map(|text| text.as_ptr().cast_mut()).collect();
+        list.push(std::ptr::null_mut());
+        let (mut attributes, mut pid, mut status) = (std::mem::zeroed(), 0, 0);
+        libc::posix_spawnattr_init(&mut attributes);
+        disclaim(&mut attributes, 1);
+        let environment = *libc::_NSGetEnviron();
+        let error = libc::posix_spawn(&mut pid, list[0], std::ptr::null(), &attributes, list.as_ptr(), environment);
+        assert_eq!(error, 0, "a second process");
+        libc::waitpid(pid, &mut status, 0);
+        libc::WEXITSTATUS(status)
+    };
+    check("without the permission the destination is refused", code == 7, code);
+}
+
+/// Its own exit code says that macOS said no.
+fn ask_without_permission(pid: i32) -> ! {
+    start_app();
+    set_scene(|_| false);
+    change_scene(|scene| scene.front = Some(App { pid, id: String::new() }));
+    let is_refused = Destination::with_hands(hands()).err() == Some(Refusal::NoPermission);
+    std::process::exit(if is_refused { 7 } else { 1 })
+}
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let word = |index: usize| arguments.get(index).map(String::as_str).unwrap_or_default();
+    match word(0) {
+        "describe" => return println!("{}", describe(word(1))),
+        "copy" => {
+            let board = NSPasteboard::pasteboardWithName(&NSString::from_str(word(1)));
+            return fill(&board, &[vec![("public.utf8-plain-text", b"nieuw")]]);
+        }
+        "window" => return window_process(),
+        "asks" => ask_without_permission(word(1).parse().expect("a process")),
+        "engine-1" => return engine(false),
+        "engine-2" => return engine(true),
+        "rest" => return rest(),
+        "crossing" => return crossing(),
+        _ => {}
+    }
+    let parts = ["engine-1", "engine-2", "rest", "crossing"];
+    let started = parts.map(|part| (part, this_program().arg(part).stdout(Stdio::piped()).spawn().expect("a part")));
+    let (mut passed, mut is_right) = (0, true);
+    for (part, child) in started {
+        let output = child.wait_with_output().expect("its output");
+        let lines = String::from_utf8_lossy(&output.stdout);
+        print!("\n{part}\n{lines}");
+        passed += lines.lines().filter(|line| line.starts_with("PASS")).count();
+        is_right &= output.status.success() && !lines.lines().any(|line| line.starts_with("FAIL"));
+    }
+    println!("\n{passed} checks passed{}", if is_right { "" } else { ", and some failed" });
+    std::process::exit(!is_right as i32);
+}

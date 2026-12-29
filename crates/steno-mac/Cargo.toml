@@ -1,0 +1,30 @@
+[package]
+name = "steno-mac"
+description = "Everything macOS: other apps' text fields, shortcuts, clipboard, microphone, permissions, Apple's own model."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+global-hotkey = "0.11"
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-application-services = "0.3"
+objc2-av-foundation = "0.3"
+objc2-core-audio = "0.3"
+objc2-core-audio-types = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-foundation = "0.3"
+rtrb = "0.3"
+thiserror = "2"
+
+[[test]]
+name = "windows"
+harness = false
+
+[lints]
+workspace = true
