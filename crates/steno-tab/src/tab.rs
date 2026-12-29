@@ -143,7 +143,8 @@ impl Tab {
     pub fn key(&mut self, key: Key, now: Time) -> Step {
         let mut step = Step::default();
         let Some(focus) = self.focus.as_mut().filter(|_| !self.lost) else { return step };
-        if focus.composing && key != Key::Other {
+        if focus.composing {
+            // Letters and arrows go to the input method. The next read shows what came of it.
             return step;
         }
         let old = focus.field.clone();
@@ -211,7 +212,8 @@ impl Tab {
 
         let mut unseen = std::mem::take(&mut self.unseen);
         let shown = |change: &Change| change.from == focus.field;
-        let newest = (old.field == focus.field).then_some(unseen.len());
+        // The cursor may have moved on since the last key, but the text is there.
+        let newest = (old.field.text() == focus.field.text()).then_some(unseen.len());
         if let Some(last) = newest.or_else(|| unseen.iter().rposition(shown)) {
             let missing = unseen.split_off(last);
             self.record(unseen, &focus.field, &old.place, &mut step);
@@ -284,8 +286,9 @@ impl Tab {
                 None => index += 1,
             }
         }
+        let shown = shown.text();
         for mut change in changes.into_iter().filter(|change| change.record) {
-            if change.inserted.is_empty() || shown.before.starts_with(&change.to.before) {
+            if change.inserted.is_empty() || shown.starts_with(&change.to.before) {
                 step.learned.append(&mut change.learned);
             } else if change.by == By::Suggestion {
                 self.taken = None;

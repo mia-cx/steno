@@ -485,6 +485,16 @@ fn a_question_waits_until_a_read_shows_its_last_letters() {
 }
 
 #[test]
+fn moving_the_cursor_right_after_typing_keeps_the_last_letters() {
+    let (mut tab, _) = tab_with("hello", " there", true);
+    tab.key(text(" there"), 1.0);
+    tab.key(Key::Other, 1.1);
+    let step = tab.read(focus_in("editor", Kind::Text, "hello ther", "e"), 1.2);
+    assert_eq!(suggestions(&step), [(How::TypedAlong, "hello", " there")]);
+    assert_eq!(episode(tab.leave()).edits[0].inserted, " there");
+}
+
+#[test]
 fn an_edit_ends_where_the_app_changed_the_text() {
     let mut tab = Tab::default();
     tab.read(focus("say "), 0.0);
@@ -663,6 +673,8 @@ fn letters_that_are_still_being_put_together_do_not_count() {
         assert_eq!(tab.suggestion(), None);
         assert_eq!(tab.take_word(1.1), None);
         tab.key(text("e"), 1.2);
+        // An arrow, to choose from a list.
+        tab.key(Key::Other, 1.2);
         tab.read(focus("see you at the café"), 1.3);
         // The first half of the accent, as a key, already differs from the suggestion.
         assert_eq!(tab.suggestion(), reads_only.then_some(" tomorrow"));
