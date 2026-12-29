@@ -26,7 +26,8 @@ const READ: &str = r#"You keep the notes of a conversation, in {language}. You g
 Leave out small talk, stories, opinions and plans that were dropped. Most lines need no note, and empty lists are fine.
 First write in outcome what the new lines lead to, in one or two sentences.
 from holds the numbers of the lines where it was said. The text is one short sentence in your own words.
-When a new line changes, answers or cancels a note, replaces is the number of that note and the text is what holds now. Otherwise replaces is "new". Never repeat a note.
+When a new line changes a note, replaces is the number of that note and the text is what holds now. Otherwise replaces is "new". Never repeat a note.
+When there are notes already, settled holds the ones that are over: a question that got its answer, or a todo that was cancelled. If the answer is worth keeping, write it as a decision that replaces the question instead.
 
 Example of new lines, in French:
 1. Kim: On chante sur la place ?
@@ -51,7 +52,7 @@ pub struct Notes {
     /// Empty until the last pass.
     pub summary: String,
     lines: Vec<Line>,
-    /// What was in the Notes before somebody changed their mind, or before the owner changed or removed it. The last
+    /// What was in the Notes until it was settled, or until somebody changed their mind or the owner changed it. The last
     /// pass reads the same words again, and must not bring it back.
     past: Vec<Line>,
     line_count: u32,
@@ -108,6 +109,14 @@ struct Found {
     decisions: Vec<FoundLine>,
     todos: Vec<FoundLine>,
     open: Vec<FoundLine>,
+    #[serde(default)]
+    settled: Vec<Settled>,
+}
+
+#[derive(Deserialize)]
+struct Settled {
+    from: Vec<usize>,
+    note: String,
 }
 
 #[derive(Deserialize)]
@@ -233,7 +242,11 @@ impl Notes {
                 (self.title, self.summary) = (request.spell(&title), request.spell(&summary));
             }
             _ => {
-                let Found { decisions, todos, open } = request.parse(answer)?;
+                let Found { decisions, todos, open, settled } = request.parse(answer)?;
+                // A line that gets something in its place isn't over, whatever else the model says.
+                let mut found = decisions.iter().chain(&todos).chain(&open);
+                let is_over = |settled: &Settled| found.all(|line| line.replaces != settled.note);
+                settled.into_iter().filter(is_over).for_each(|settled| self.settle(request, &settled));
                 for (kind, found) in [(Kind::Decision, decisions), (Kind::ToDo, todos), (Kind::Question, open)] {
                     found.into_iter().for_each(|found| self.put(request, kind, found));
                 }
@@ -265,8 +278,9 @@ impl Notes {
         // Otherwise a small model writes in the language of the example, or in English.
         let text_field = format!("text in {}", call.language());
         let string = json!({ "type": "string" });
+        let from = json!({ "type": "array", "items": { "type": "integer", "enum": part.numbers() }, "minItems": 1 });
         let mut fields = json!({
-            "from": { "type": "array", "items": { "type": "integer", "enum": part.numbers() }, "minItems": 1 },
+            "from": from,
             "replaces": { "type": "string", "enum": replaces },
             text_field: string,
         });
@@ -275,9 +289,14 @@ impl Notes {
         // One list for each kind, because a small model writes a note for every line when there is a single list.
         // Nobody reads this. A small model that starts with the lists copies the transcript line by line.
         let outcome = format!("outcome in {}", call.language());
-        let schema = object(
-            json!({ outcome: { "type": "string" }, "todos": array(object(fields)), "decisions": note, "open": note }),
-        );
+        let mut lists =
+            json!({ outcome: { "type": "string" }, "todos": array(object(fields)), "decisions": note, "open": note });
+        let notes = self.lines.iter().filter(|line| !line.is_from_owner).map(|line| line.id.to_string());
+        let notes: Vec<_> = notes.collect();
+        if !notes.is_empty() {
+            lists["settled"] = array(object(json!({ "from": from, "note": { "type": "string", "enum": notes } })));
+        }
+        let schema = object(lists);
         Some(call.request(&self.reader, READ.replace("{language}", call.language()), text, Some(schema), part))
     }
 
@@ -316,6 +335,16 @@ impl Notes {
             .collect();
         lines.reverse();
         if lines.is_empty() { "None.\n".into() } else { lines.concat() }
+    }
+
+    /// Removes a line that is over, when something new says so.
+    fn settle(&mut self, request: &Request, Settled { from, note }: &Settled) {
+        let Some(newest) = request.part.pieces(from).last().map(|piece| piece.at) else { return };
+        let is_it = |line: &Line| Some(line.id) == number(note) && !line.is_from_owner && line.at <= newest;
+        if let Some(index) = self.lines.iter().position(is_it) {
+            let line = self.lines.remove(index);
+            self.past.push(Line { at: newest, ..line });
+        }
     }
 
     fn line(&mut self, id: LineId) -> Option<&mut Line> {
@@ -359,12 +388,18 @@ impl Notes {
         if old.is_from_owner {
             return;
         }
-        let (old, (turns, at)) = (old.clone(), old.turns_with(&new));
-        let is_newer = new.at > old.at;
-        if is_newer && !old.says_the_same(&new) {
+        let (old, (turns, at), is_same) = (old.clone(), old.turns_with(&new), old.says_the_same(&new));
+        let (id, is_newer, is_older) = (old.id, new.at > old.at, new.at < old.at);
+        if is_newer && !is_same {
             self.past.push(old.clone());
         }
-        let line = Line { id: old.id, turns, at, ..if is_newer { new } else { old } };
+        let (mut line, other) = if is_newer { (new, old) } else { (old, new) };
+        // The same thing, found once without its name or its day.
+        if is_same && !is_older {
+            line.who = Some(line.who).filter(|who| !who.is_empty()).unwrap_or(other.who);
+            line.when = Some(line.when).filter(|when| !when.is_empty()).unwrap_or(other.when);
+        }
+        let line = Line { id, turns, at, ..line };
         self.lines.iter_mut().filter(|there| there.id == line.id).for_each(|there| *there = line.clone());
     }
 
@@ -393,7 +428,9 @@ impl Line {
     }
 
     fn says_the_same(&self, other: &Self) -> bool {
+        let fits = |a: &str, b: &str| a.is_empty() || b.is_empty() || says_the_same(a, b);
         says_the_same(&self.to_string(), &other.to_string())
+            || says_the_same(&self.text, &other.text) && fits(&self.who, &other.who) && fits(&self.when, &other.when)
     }
 
     /// Whether `new` only finds this line of the past again.

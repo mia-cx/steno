@@ -32,7 +32,8 @@ fn call<'a>(turns: &'a [Said<'a>], lists: &'a WordLists) -> Call<'a> {
 
 /// The number that the model sees in front of the line with these words.
 fn number_of(request: &Request, words: &str) -> u64 {
-    let line = request.text.lines().find(|line| line.contains(words)).expect("the model doesn't see it");
+    let mut lines = request.text.lines().filter(|line| line.starts_with(|char: char| char.is_ascii_digit()));
+    let line = lines.find(|line| line.contains(words)).expect("the model doesn't see it");
     line.split_once('.').unwrap().0.parse().unwrap()
 }
 
@@ -308,4 +309,86 @@ fn goes_on_from_what_was_stored() {
     let mut notes: Notes = serde_json::from_str(&serde_json::to_string(&notes).unwrap()).unwrap();
     assert_eq!(texts(&notes), ["Meet on Friday"]);
     assert!(notes.during(&call(&turns, &lists), 9 * MINUTE).is_none());
+}
+
+/// A question with an answer that nobody has to do anything with, and a to-do that nobody has to do any more.
+#[test]
+fn what_is_settled_leaves_the_notes_and_stays_away() {
+    let turns = turns(&[
+        "Ann: How many people fit in the hall? And I'll print the flyers.",
+        "Bo: Let me look that up. It says that two hundred people fit in there.",
+        "Ann: Great. Then forget the flyers, everybody knows already.",
+    ]);
+    let lists = WordLists::default();
+    let mut notes = Notes::default();
+    let request = notes.during(&call(&turns[..1], &lists), MINUTE).unwrap();
+    let line = |text| json!([{ "from": [1], "replaces": "new", "text in English": text }]);
+    let found = answer(line("Print the flyers"), line("How many people fit in the hall?"), json!([]));
+    notes.take(&request, &found).unwrap();
+    notes.add(Kind::Question, "Is there a piano?");
+    let before = texts(&notes);
+
+    let request = notes.during(&call(&turns, &lists), 3 * MINUTE).unwrap();
+    let settled = |settled: Value| json!({ "todos": [], "decisions": [], "open": [], "settled": settled }).to_string();
+    let (hall, flyers) = (number_of(&request, "two hundred"), number_of(&request, "forget the flyers"));
+    // Without a new turn that says so, and for a line of the owner, it changes nothing.
+    let mut refused = notes.clone();
+    let earlier = number_of(&request, "How many people fit");
+    let wrong = json!([
+        { "from": [], "note": "N1" }, { "from": [earlier], "note": "N2" }, { "from": [hall], "note": "N3" },
+    ]);
+    refused.take(&request, &settled(wrong)).unwrap();
+    assert_eq!(texts(&refused), before);
+
+    let right = json!([{ "from": [flyers], "note": "N1" }, { "from": [hall], "note": "N2" }]);
+    notes.take(&request, &settled(right)).unwrap();
+    assert_eq!(texts(&notes), ["Is there a piano?"]);
+    // The last pass reads the first turn again.
+    let request = notes.after(&call(&turns, &lists)).unwrap();
+    notes.take(&request, &found).unwrap();
+    assert_eq!(texts(&notes), ["Is there a piano?"]);
+}
+
+#[test]
+fn an_answer_worth_keeping_takes_the_place_of_its_question() {
+    let turns = turns(&["Ann: Where do we meet on Friday?", "Bo: In the park, that is the nicest place."]);
+    let lists = WordLists::default();
+    let mut notes = Notes::default();
+    let request = notes.during(&call(&turns[..1], &lists), MINUTE).unwrap();
+    let open = json!([{ "from": [1], "replaces": "new", "text in English": "Where to meet?" }]);
+    notes.take(&request, &answer(json!([]), open, json!([]))).unwrap();
+    let request = notes.during(&call(&turns, &lists), 2 * MINUTE).unwrap();
+    let from = number_of(&request, "In the park");
+    let both = json!({
+        "todos": [],
+        "decisions": [{ "from": [from], "replaces": "N1", "text in English": "Meet in the park" }],
+        "open": [],
+        "settled": [{ "from": [from], "note": "N1" }],
+    });
+    notes.take(&request, &both.to_string()).unwrap();
+    assert_eq!((texts(&notes), notes.lines()[0].kind), (vec!["Meet in the park".into()], Kind::Decision));
+    assert_eq!(notes.lines()[0].turns, [id(0), id(1)]);
+}
+
+/// The same line, once found without its day or its name.
+#[test]
+fn a_line_that_is_found_again_keeps_and_gains_who_and_when() {
+    let turns = turns(&["Ann: I will send the budget on Friday.", "Bo: Nice, so Ann sends the budget."]);
+    let lists = WordLists::default();
+    let todo = |request: &Request, words, who, when| {
+        let from = number_of(request, words);
+        let line = json!({
+            "from": [from], "replaces": "new", "text in English": "Send the budget", "who": who, "when": when,
+        });
+        answer(json!([line]), json!([]), json!([]))
+    };
+    let mut notes = Notes::default();
+    let request = notes.during(&call(&turns[..1], &lists), MINUTE).unwrap();
+    notes.take(&request, &todo(&request, "I will send", "Ann", "")).unwrap();
+    let request = notes.after(&call(&turns, &lists)).unwrap();
+    let mut later = notes.clone();
+    notes.take(&request, &todo(&request, "I will send", "", "Friday")).unwrap();
+    assert_eq!(texts(&notes), ["Send the budget (Ann, Friday)"]);
+    later.take(&request, &todo(&request, "Bo: Nice", "", "")).unwrap();
+    assert_eq!(texts(&later), ["Send the budget (Ann)"]);
 }
