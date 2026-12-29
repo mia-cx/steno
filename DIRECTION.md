@@ -47,6 +47,12 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - T3 Code is a full Harness. Steno starts a thread in the picked project, or a scratch thread without one, and picks its model and permission mode. The owner approves Steno once inside T3 Code.
 - Dutch and English come first, including both in one conversation. German, French, Mandarin and Japanese get tested later.
 
+### Storage
+
+- Steno keeps everything in one database on the Mac. An optional folder, such as an Obsidian vault, also gets every Call as a Markdown file.
+- The database and the audio are encrypted in a way that works on macOS, Windows and Linux. The key sits in the system's own password store. The Markdown files are plain text.
+- Steno offers to bring over StenoTab's writing history on first start.
+
 ### Learning
 
 - Tab learns the owner's style by training a small Adapter on the same Mac. Its model has to be small enough to do that on 8 GB.
@@ -62,6 +68,7 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 - Steno tells the people in a Discord channel, in its own words, that it records and how long it keeps things. That message replaces Textile's default notice, and Textile's terms will require it to be truthful and verifiable ([Textile issue 249](https://github.com/mia-cx/textile/issues/249)).
 - Steno follows the call app's own mute. Muted speech stays out of the Call, so the owner can mute and dictate elsewhere. Unmuted speech goes in, also while dictating.
 - When Steno can't read the mute, it keeps recording, says so, and offers its own mute for that Call.
+- Tab pauses during a Call only when memory is short. Notes then follow after the Call. Larger Macs keep everything on.
 - After a crash, Steno reopens by itself, continues the same Call and marks the gap. It asks before quitting during a Call.
 - The Call window is made of panes that dock, split and stack as tabs, like Ditherette's.
 - It shows the transcript with a switch between raw and cleaned, live Notes, and Artifacts.
@@ -73,6 +80,7 @@ Planning. The issue labelled `wayfinder:map` holds the open decisions. It ends i
 ### Talk
 
 - One person speaks, and Steno inserts cleaned text in whichever app has the cursor.
+- Talk has a dictionary, corrections and text replacements, like Wispr Flow and Hex.
 
 ## Later, not decided
 
