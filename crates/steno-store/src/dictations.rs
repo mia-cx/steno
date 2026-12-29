@@ -20,6 +20,8 @@ pub struct Dictation {
     /// As the speech model heard it. Empty until it is saved, so after a crash the sound can still become text.
     pub raw: String,
     pub cleaned: String,
+    /// Whether the text was seen in the field that it was for.
+    pub is_inserted: bool,
     /// Only for a Memo.
     pub memo: Option<Memo>,
 }
@@ -37,6 +39,11 @@ impl Store {
     pub fn save_dictation(&self, id: DictationId, raw: &str, cleaned: &str) -> Result<()> {
         let sql = "UPDATE dictations SET raw = ?2, cleaned = ?3 WHERE id = ?1";
         found(self.db.execute(sql, params![id.0, raw, cleaned])?)
+    }
+
+    /// Call this once the text is in its field.
+    pub fn mark_inserted(&self, id: DictationId) -> Result<()> {
+        found(self.db.execute("UPDATE dictations SET is_inserted = 1 WHERE id = ?1", [id.0])?)
     }
 
     /// The newest ones first.
@@ -80,6 +87,7 @@ pub(crate) fn dictation(row: &Row) -> rusqlite::Result<Dictation> {
         at: from_millis(row.get("at")?),
         raw: row.get("raw")?,
         cleaned: row.get("cleaned")?,
+        is_inserted: row.get("is_inserted")?,
         memo: Memo::of(row)?,
     })
 }
