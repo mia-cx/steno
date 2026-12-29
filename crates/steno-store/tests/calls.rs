@@ -1,14 +1,15 @@
 mod common;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
-use common::{Keys, SECOND, day, turn};
+use common::{Keys, SECOND, day, tone, turn};
 use steno_core::{
+    call::{Action, AppMute, MutedBy, Plan, Room},
     transcript::{Activity, Checkpoint, SourceId, SpeakerId, Token, Turn, TurnId, Update},
     turns::Turns,
     word_lists::WordLists,
 };
-use steno_store::{Artifact, CallId, CallState, Error, Hit, NoteLine, NotesText, Store};
+use steno_store::{Artifact, Audio, CallId, CallState, Error, Hit, NewSource, NoteLine, NotesText, Store};
 
 fn open(folder: &tempfile::TempDir) -> Store {
     Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap()
@@ -135,7 +136,7 @@ fn words_with_crash(steps: &[Heard], after: Option<usize>, people: People) -> (V
     let folder = tempfile::tempdir().unwrap();
     let mut store = open(&folder);
     let call = store.start_call("Plan", day(0)).unwrap();
-    let mic = store.add_source(call, "Mic").unwrap();
+    let mic = store.add_source(call, common::steady("Mic")).unwrap();
     let new = || if people == People::One { Turns::one_person(mic) } else { Turns::new(mic) };
     let mut turns = new();
     let mut known = 0;
@@ -253,7 +254,7 @@ fn what_was_heard_is_saved_whole_or_not_at_all() {
     let folder = tempfile::tempdir().unwrap();
     let mut store = open(&folder);
     let call = store.start_call("Plan", day(0)).unwrap();
-    let mic = store.add_source(call, "Mic").unwrap();
+    let mic = store.add_source(call, common::steady("Mic")).unwrap();
     let update =
         |second, text| Update { resume_from: Checkpoint { moment: second, words: 1 }, ..turn(mic, 0, 0, second, text) };
     store.save_heard(call, mic, &update(1, "hello")).unwrap();
@@ -268,7 +269,7 @@ fn joined_speakers_share_a_name_and_the_turns_keep_their_own() {
     let folder = tempfile::tempdir().unwrap();
     let mut store = open(&folder);
     let call = store.start_call("Plan", day(0)).unwrap();
-    let mic = store.add_source(call, "Mic").unwrap();
+    let mic = store.add_source(call, common::steady("Mic")).unwrap();
     let speaker = |number| SpeakerId { source: mic, number };
     for number in 0..3 {
         store.save_heard(call, mic, &turn(mic, number, number, number.into(), "hi")).unwrap();
@@ -299,7 +300,7 @@ fn search_finds_dictations_and_turns_by_words() {
     let dictation = store.start_dictation("Mail", day(1)).unwrap();
     store.save_dictation(dictation, "um the café opens", "The café opens at 9.").unwrap();
     let call = store.start_call("Plan", day(0)).unwrap();
-    let mic = store.add_source(call, "Mic").unwrap();
+    let mic = store.add_source(call, common::steady("Mic")).unwrap();
     let texts = ["The budget is \"fine\"", "明天我们开会讨论预算", "Morgen gibt es Käse im Café"];
     for (number, text) in (0..).zip(texts) {
         store.save_heard(call, mic, &turn(mic, number, 0, number.into(), text)).unwrap();
@@ -334,7 +335,7 @@ fn search_finds_the_notes_as_they_are_now() {
     let folder = tempfile::tempdir().unwrap();
     let mut store = open(&folder);
     let call = store.start_call("Plan", day(0)).unwrap();
-    let mic = store.add_source(call, "Mic").unwrap();
+    let mic = store.add_source(call, common::steady("Mic")).unwrap();
     store.save_heard(call, mic, &turn(mic, 0, 0, 0, "we need a zebra")).unwrap();
     let line = |text: &str| vec![NoteLine { text: text.into(), at: Some(1234) }];
     let save = |store: &Store, todo| {
@@ -386,6 +387,62 @@ fn notes_and_drafts_go_on_where_they_were() {
 
     store.save_artifact(call, &mail("Sent")).unwrap();
     assert_eq!(store.draft::<(String, u32)>(call, "mail.md").unwrap(), None);
+}
+
+/// Everything that a Call needs to go on.
+#[test]
+fn a_call_that_was_cut_off_knows_where_it_was() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = open(&folder);
+    let call = store.start_call("Plan", day(0)).unwrap();
+    let person = |key| NewSource { key, name: "Sam", is_owner: key == "2", is_steady: false };
+    let mic = store.add_source(call, common::steady("Mic")).unwrap();
+    store.save_heard(call, mic, &turn(mic, 0, 0, 0, "hello")).unwrap();
+    // Two people with the same name join while it runs.
+    let [sam, other] = ["1", "2"].map(|key| store.add_source(call, person(key)).unwrap());
+    let second = SECOND as u64;
+    let mut recorder = store.record(Audio::Call(call, sam)).unwrap();
+    recorder.append(&tone(SECOND * 3, 0.5)).unwrap();
+    recorder.skip_to(9 * second).unwrap();
+    recorder.append(&tone(SECOND * 2, 0.5)).unwrap();
+    let resume_from = Checkpoint { moment: 2 * second, words: 1 };
+    let heard = Update { resume_from, ..turn(sam, 0, 0, 1, "hi") };
+    store.save_heard(call, sam, &heard).unwrap();
+    store.save_cleaned(call, TurnId { source: sam, number: 0 }, "Hi.").unwrap();
+    store.set_muted_by(call, Some(MutedBy::Steno)).unwrap();
+    drop((recorder, store));
+
+    let store = open(&folder);
+    let found = store.resume_calls().unwrap().remove(0);
+    assert_eq!(found.muted_by, Some(MutedBy::Steno));
+    let sources: Vec<_> = found.sources.iter().map(|source| (source.id, source.is_owner, source.is_steady)).collect();
+    assert_eq!(sources, [(mic, false, true), (sam, false, false), (other, true, false)]);
+    assert_eq!(store.add_source(call, person("1")).unwrap(), sam, "he comes back as the same one");
+    let uncleaned: Vec<_> = store.uncleaned(call).unwrap().into_iter().map(|turn| turn.text).collect();
+    assert_eq!(uncleaned, ["hello"]);
+    let recorded = store.recorded(call).unwrap();
+    let sound: Vec<_> = recorded.iter().map(|recorded| recorded.sound.clone()).collect();
+    let end = 11 * second;
+    assert_eq!(sound, [vec![], vec![2 * second..3 * second, 9 * second..end, end..end], vec![]]);
+    assert_eq!(recorded[1].heard_until, 2 * second);
+    // The Call goes on with exactly that.
+    let plan = Plan {
+        sources: recorded,
+        from: 60 * second,
+        is_stopped: false,
+        app_mute: AppMute::NoApp,
+        muted_by: found.muted_by,
+        room: Room::Speech,
+        reminds: false,
+        cleans: true,
+        lists: WordLists::default(),
+        uncleaned: store.uncleaned(call).unwrap(),
+    };
+    let (_, todo) = steno_core::call::Call::start(plan, Duration::ZERO);
+    assert!(todo.contains(&Action::Missing { source: None, gap: end..60 * second }));
+    assert!(todo.contains(&Action::Listen { stream: 1, source: sam, from: 2 * second }));
+    store.set_muted_by(call, None).unwrap();
+    assert_eq!(store.call(call).unwrap().muted_by, None);
 }
 
 #[test]

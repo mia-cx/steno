@@ -67,7 +67,7 @@ fn on_a_tiny_disk() {
 
     let mut store = Store::open(&disk.join("store"), &keys).unwrap();
     let call = store.start_call("Plan", day(0)).unwrap();
-    let mic = store.add_source(call, "Mic").unwrap();
+    let mic = store.add_source(call, common::steady("Mic")).unwrap();
     let audio = Audio::Call(call, mic);
     store.export(&disk.join("export"), "a password").unwrap();
     let export = fs::read(disk.join("export")).unwrap();
@@ -136,7 +136,7 @@ fn without_temporary_files() {
     let keys = Keys(disk.join("keys"));
     let mut store = Store::open(&disk.join("store"), &keys).unwrap();
     let call = store.start_call("Plan", day(0)).unwrap();
-    let mic = store.add_source(call, "Mic").unwrap();
+    let mic = store.add_source(call, common::steady("Mic")).unwrap();
     // More than SQLite's own memory for pages, which is 2 MB.
     for number in 0..300 {
         store

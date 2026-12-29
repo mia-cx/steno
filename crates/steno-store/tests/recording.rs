@@ -75,7 +75,7 @@ fn pieces_cannot_be_moved_and_damage_stays_where_it_is() {
     let folder = tempfile::tempdir().unwrap();
     let store = Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap();
     let call = store.start_call("Plan", day(0)).unwrap();
-    let audio = ["Mic", "Teams"].map(|name| Audio::Call(call, store.add_source(call, name).unwrap()));
+    let audio = ["Mic", "Teams"].map(|name| Audio::Call(call, store.add_source(call, common::steady(name)).unwrap()));
     let mut paths = Vec::new();
     for audio in audio {
         let before = recordings(folder.path());
