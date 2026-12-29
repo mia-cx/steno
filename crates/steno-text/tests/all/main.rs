@@ -2,5 +2,9 @@
 //! The tests in `live` need the real thing, so they only run when asked for.
 
 mod fake;
+mod harness;
+mod live;
 mod llama;
 mod models;
+mod privacy;
+mod tools;
