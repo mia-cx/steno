@@ -3,11 +3,11 @@
 //! `models.jsonl` holds one model per line, cut from the research on `research/small-models`
 //! (`docs/research/small-models/models.json`). Its first line says how much memory each Mac has free for models.
 //! Models that first need an adapter for a job are left out of that job.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::LazyLock};
 
 /// One kind of model work in a Mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Job {
     TalkSpeech,

@@ -4,18 +4,30 @@
 //! `--demo first-start` is a new installation.
 mod bar;
 mod demo;
+mod engine;
 mod look;
 mod menu;
 mod models;
 mod state;
 mod window;
 
+use engine::{Engine, Folders, Input, Log, Update, mac::Mac};
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{component::theme::Theme, *};
 use menu::Line;
-use objc2_app_kit::NSWindow;
-use objc2_foundation::NSProcessInfo;
-use state::{Action, Mode, Now, State, Steno, Switch};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSWindow};
+use objc2_foundation::{MainThreadMarker, NSProcessInfo};
+use state::{Shown, State, Steno};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        mpsc::{Sender, channel},
+    },
+};
+use steno_mac::{Press, Shortcut, Shortcuts, permissions::Permissions};
+use steno_store::PasswordStore;
 use window::{Main, Page};
 
 actions!(steno, [Quit, OpenSettings, CloseWindow, Hide]);
@@ -24,9 +36,11 @@ actions!(steno, [Quit, OpenSettings, CloseWindow, Hide]);
 const NORMAL: Size<Pixels> = size(px(1020.), px(780.));
 const SMALLEST: Size<Pixels> = size(px(820.), px(620.));
 
-/// A script is driving the app, so its windows stay behind everything else.
+/// A script or a test runs the app while somebody works on this Mac. Its windows then stay behind everything else, and it
+/// can't come to the front.
 fn is_driven() -> bool {
-    cfg!(feature = "driver") && std::env::var_os("GPUI_KIT_DRIVER").is_some()
+    std::env::var_os("STENO_BEHIND").is_some()
+        || cfg!(feature = "driver") && std::env::var_os("GPUI_KIT_DRIVER").is_some()
 }
 
 /// Puts a window on the screen without taking the focus.
@@ -97,45 +111,155 @@ fn open(page: Page, cx: &mut App) {
     .detach_and_log_err(cx);
 }
 
-/// What a new installation starts with, until the Engine reads what the owner saved.
-fn fresh() -> State {
-    let mut state = demo::first_start();
-    state.memory = NSProcessInfo::processInfo().physicalMemory() >> 30;
-    state.modes = Mode::ALL.map(|mode| (mode, Now::Loading)).into();
-    state.downloaded.clear();
-    state.on.remove(&Switch::LaunchAtLogin);
-    state.apply(Action::PickModels);
-    state
+/// Joins the window with made-up answers.
+fn demo(scene: &str, cx: &mut App) -> Steno {
+    let state = if scene == "first-start" { demo::first_start() } else { demo::state() };
+    let state = cx.new(|_| state);
+    let shown = cx.new(|_| Shown { bar: demo::bar(scene), level: 0.7, written_in: "Mail".into() });
+    let (answers, bar) = (state.clone(), shown.clone());
+    Steno::new(state, shown, move |action, cx| demo::answer(&answers, &bar, action, cx))
+}
+
+/// Joins the window with the Engine, which runs on a thread of its own until Steno quits.
+fn real(cx: &mut App) -> Steno {
+    let folder = std::env::home_dir().unwrap_or_default().join("Library/Application Support/Steno");
+    let models = std::env::var_os("STENO_MODELS").map_or_else(|| folder.join("models"), PathBuf::from);
+    let (inbox, input) = channel();
+    let (window, mut updates) = mpsc::unbounded();
+    let answers = inbox.clone();
+    let engine = std::thread::spawn(move || {
+        // The log needs the folder, and the store says so itself when that can't be made.
+        let _ = std::fs::create_dir_all(&folder);
+        let folders = Folders { log: Log::to(folder.join("steno.log")), store: folder, models: models.clone() };
+        let world = Mac::new(helper(), models, answers, window);
+        let memory = NSProcessInfo::processInfo().physicalMemory() >> 30;
+        Engine::new(world, folders, Arc::new(PasswordStore), memory).run(&input);
+    });
+    let engine = RefCell::new(Some(engine));
+    let last = inbox.clone();
+    cx.on_app_quit(move |_| {
+        let _ = last.send(Input::Quit);
+        if let Some(engine) = engine.take() {
+            let _ = engine.join();
+        }
+        async {}
+    })
+    .detach();
+
+    let state = cx.new(|_| State::default());
+    let shown = cx.new(|_| Shown::default());
+    let mut keys = TalkKeys::new(inbox.clone());
+    let (for_state, for_bar) = (state.clone(), shown.clone());
+    let watch = {
+        let inbox = inbox.clone();
+        Permissions::watch(move |now| drop(inbox.send(Input::Permissions(now))))
+    };
+    cx.spawn(async move |cx| {
+        let _watch = watch;
+        while let Some(update) = updates.next().await {
+            cx.update(|cx| match update {
+                Update::State(new) => for_state.update(cx, |state, cx| {
+                    *state = *new;
+                    cx.notify();
+                }),
+                Update::Bar(bar, written_in) => for_bar.update(cx, |shown, cx| {
+                    (shown.bar, shown.written_in) = (bar, written_in);
+                    cx.notify();
+                }),
+                Update::Level(level) => for_bar.update(cx, |shown, cx| {
+                    shown.level = level;
+                    cx.notify();
+                }),
+                Update::Keys { talk, escape } => keys.set(talk, escape),
+            });
+        }
+    })
+    .detach();
+    Steno::new(state, shown, move |action, _| drop(inbox.send(Input::Action(action))))
+}
+
+/// The keys that Steno takes from every other app. They belong to the main thread.
+struct TalkKeys {
+    shortcuts: Option<Shortcuts>,
+    inbox: Sender<Input>,
+    is_on: [bool; 2],
+}
+
+impl TalkKeys {
+    fn new(inbox: Sender<Input>) -> Self {
+        let send = inbox.clone();
+        let on_press = move |shortcut, press| {
+            let input = match press {
+                Press::Down if shortcut == escape() => Input::Escape,
+                Press::Down => Input::Press,
+                Press::Up if shortcut == escape() => return,
+                Press::Up => Input::Release,
+            };
+            let _ = send.send(input);
+        };
+        let mtm = MainThreadMarker::new().expect("the app starts on the main thread");
+        Self { shortcuts: Shortcuts::new(on_press, mtm).ok(), inbox, is_on: [false; 2] }
+    }
+
+    fn set(&mut self, talk: bool, throws_away: bool) {
+        // A test never takes a key from the person who works on this Mac.
+        let Some(shortcuts) = self.shortcuts.as_ref().filter(|_| !is_driven()) else { return };
+        let to_talk = "alt+space".parse().expect("a shortcut");
+        for ((shortcut, wanted), is_on) in [(to_talk, talk), (escape(), throws_away)].into_iter().zip(&mut self.is_on) {
+            if wanted == *is_on {
+                continue;
+            }
+            *is_on = wanted;
+            if !wanted {
+                shortcuts.turn_off(shortcut);
+                continue;
+            }
+            let is_taken = shortcuts.turn_on(shortcut).is_err();
+            *is_on = !is_taken;
+            if shortcut == to_talk {
+                let _ = self.inbox.send(Input::ShortcutTaken(is_taken));
+            }
+        }
+    }
+}
+
+fn escape() -> Shortcut {
+    "escape".parse().expect("a shortcut")
+}
+
+/// The speech helper, inside the bundle or beside the bare program during development.
+fn helper() -> PathBuf {
+    const NAME: &str = "steno-speech-helper";
+    let program = std::env::current_exe().unwrap_or_default();
+    let folder = program.parent().unwrap_or(Path::new("."));
+    let bundled = folder.with_file_name("Helpers").join(NAME);
+    if bundled.exists() { bundled } else { folder.join(NAME) }
 }
 
 fn start(arguments: &[String], cx: &mut App) {
+    if is_driven() {
+        let mtm = MainThreadMarker::new().expect("the app starts on the main thread");
+        NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    }
     look::apply(cx);
     let is_demo = arguments.first().is_some_and(|word| word == "--demo");
     let scene = arguments.get(1).map(String::as_str).unwrap_or_default();
-    let state = match scene {
-        _ if !is_demo => fresh(),
-        "first-start" => demo::first_start(),
-        scene => State { bar: demo::bar(scene), ..demo::state() },
-    };
-    let state = cx.new(|_| state);
-    let steno = Steno::new(state.clone(), {
-        let state = state.clone();
-        move |action, cx| {
-            if is_demo {
-                demo::answer(&state, action, cx);
-            } else {
-                state.update(cx, |state, cx| {
-                    state.apply(action);
-                    cx.notify();
-                });
-            }
-        }
-    });
+    let steno = if is_demo { demo(scene, cx) } else { real(cx) };
+    let state = steno.state.clone();
     cx.set_global(Running { steno: steno.clone(), window: None });
 
     let (send, mut chosen) = mpsc::unbounded();
-    let menu = menu::StenoMenu::new(state.read(cx), send);
-    cx.observe(&state, move |state, cx| menu.refresh(state.read(cx))).detach();
+    // The menu can't change its lines later, so it is made when it is known what this version has.
+    let mut menu = is_demo.then(|| menu::StenoMenu::new(state.read(cx), send.clone()));
+    let mut is_first = !is_demo;
+    cx.observe(&state, move |state, cx| {
+        menu.get_or_insert_with(|| menu::StenoMenu::new(state.read(cx), send.clone())).refresh(state.read(cx));
+        // The first state from the Engine says whether the owner still has something to do.
+        if std::mem::take(&mut is_first) && state.read(cx).needs_setup() {
+            open(Page::Setup, cx);
+        }
+    })
+    .detach();
     let sender = steno.clone();
     cx.spawn(async move |cx| {
         while let Some(line) = chosen.next().await {
@@ -155,11 +279,8 @@ fn start(arguments: &[String], cx: &mut App) {
     .detach();
 
     bar::open(&steno, cx);
-    let first = if scene == "first-start" { Page::Setup } else { Page::Home };
     if is_demo {
-        open(first, cx);
-    } else if state.read(cx).lacks_permission() {
-        open(Page::Setup, cx);
+        open(if scene == "first-start" { Page::Setup } else { Page::Home }, cx);
     }
 }
 

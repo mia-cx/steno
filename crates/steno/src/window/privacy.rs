@@ -1,17 +1,19 @@
 //! What leaves this Mac, what Tab reads and learns, and how long things are kept.
 use super::Main;
 use crate::{
-    look::{BODY, choice, push, toggle},
-    state::{Action, Context as Read, Detail, Kept, Switch},
+    look::{BODY, choice, field, push, toggle},
+    state::{Action, Context as Read, Detail, Export, Kept, Mode, Switch},
 };
 use gpui_kit::{
     component::{
         Disableable, Sizable, WindowExt,
         button::ButtonVariant,
-        input::{IndentInline, OutdentInline, Textarea},
+        input::{IndentInline, InputState, OutdentInline, Textarea},
     },
     *,
 };
+
+use std::cell::Cell;
 
 impl Main {
     pub(super) fn privacy(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -43,13 +45,19 @@ impl Main {
         let state = self.state(cx);
         let look = self.look;
         let empty = state.stored_bytes == 0;
+        let detail = match state.export {
+            None => megabytes(state.stored_bytes),
+            Some(Export::Running) => "Exporting…".into(),
+            Some(Export::Done) => "Exported.".into(),
+            Some(Export::Failed) => "The export didn't work. Try another folder.".into(),
+        };
         let stored = look.row(
             "Everything Steno saved",
-            megabytes(state.stored_bytes),
+            detail,
             [
                 push("export", "Export…")
-                    .disabled(empty)
-                    .on_click(cx.listener(|this, _, _, cx| this.export(cx)))
+                    .disabled(empty || state.export == Some(Export::Running))
+                    .on_click(cx.listener(|this, _, window, cx| this.export(window, cx)))
                     .into_any_element(),
                 push("delete all", "Delete All…")
                     .disabled(empty)
@@ -57,23 +65,35 @@ impl Main {
                     .into_any_element(),
             ],
         );
-        self.sections(vec![
-            look.section(
+        // Nothing goes to a cloud model before one of these Modes is there.
+        let (has_call, has_tab) = (!state.later.contains(&Mode::Call), !state.later.contains(&Mode::Tab));
+        let kept = kept.into_iter().filter(|(what, _)| match what {
+            Kept::DictatedText | Kept::DictatedSound => true,
+            Kept::CallSound => has_call,
+            Kept::Writing => has_tab,
+        });
+        let mut sections = Vec::new();
+        if has_call || has_tab {
+            sections.push(look.section(
                 "Hide from Cloud Models",
                 hidden.map(|(detail, name)| self.switch(name, "", Switch::Hide(detail), cx)),
-            ),
-            look.section(
+            ));
+        }
+        if has_tab {
+            sections.push(look.section(
                 "Tab May Use",
                 read.map(|(what, name, detail)| self.switch(name, detail, Switch::Read(what), cx)),
-            ),
-            look.section("About Me", [self.about_me()]),
-            look.section(
+            ));
+            sections.push(look.section("About Me", [self.about_me()]));
+            sections.push(look.section(
                 "Tab Learns From",
                 [
                     self.switch("Suggestions I accept", "", Switch::LearnSuggestions, cx),
                     self.switch("Everything I type", "", Switch::LearnTyping, cx),
                 ],
-            ),
+            ));
+        }
+        sections.extend([
             look.section(
                 "Keep",
                 kept.map(|(what, name)| {
@@ -83,7 +103,8 @@ impl Main {
                 }),
             ),
             look.section("Stored Data", [stored.into_any_element()]),
-        ])
+        ]);
+        self.sections(sections)
     }
 
     pub(super) fn switch(&self, name: &'static str, detail: &'static str, switch: Switch, cx: &App) -> AnyElement {
@@ -110,15 +131,37 @@ impl Main {
             .into_any_element()
     }
 
-    fn export(&self, cx: &mut Context<Self>) {
-        let (steno, home) = (self.steno.clone(), std::env::home_dir().unwrap_or_default());
-        let path = cx.prompt_for_new_path(&home, Some("Steno Export.json"));
-        cx.spawn(async move |_, cx| {
-            if let Ok(Ok(Some(path))) = path.await {
-                cx.update(|cx| steno.send(Action::Export(path), cx));
+    /// Asks for a password first, because the file holds everything that anybody said.
+    fn export(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let password = cx.new(|cx| InputState::new(window, cx).placeholder("Password").masked(true));
+        let (steno, is_new) = (self.steno.clone(), Cell::new(true));
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
+            if is_new.replace(false) {
+                password.update(cx, |password, cx| password.focus(window, cx));
             }
-        })
-        .detach();
+            let (steno, password) = (steno.clone(), password.clone());
+            dialog
+                .title("Choose a password for this file")
+                .description(field(&password, "Password"))
+                .ok_text("Export…")
+                .cancel_text("Cancel")
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    let password = password.read(cx).value().to_string();
+                    if password.is_empty() {
+                        return false;
+                    }
+                    let home = std::env::home_dir().unwrap_or_default();
+                    let (steno, path) = (steno.clone(), cx.prompt_for_new_path(&home, Some("Steno Export.steno")));
+                    cx.spawn(async move |cx| {
+                        if let Ok(Ok(Some(path))) = path.await {
+                            cx.update(|cx| steno.send(Action::Export(path, password), cx));
+                        }
+                    })
+                    .detach();
+                    true
+                })
+        });
     }
 
     fn delete_everything(&self, window: &mut Window, cx: &mut Context<Self>) {

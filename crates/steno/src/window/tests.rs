@@ -2,7 +2,7 @@
 use super::{Main, Page};
 use crate::{
     demo, look,
-    state::{Action, Pairs, State, Steno, Switch},
+    state::{Action, Pairs, Shown, State, Steno, Switch},
 };
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Entity, Role, TestAppContext, Window, WindowOptions, open_window,
@@ -10,20 +10,23 @@ use gpui_kit::{
 };
 use std::collections::BTreeSet;
 
-struct Shown {
+struct Screen {
     window: AnyWindowHandle,
     main: Entity<Main>,
     state: Entity<State>,
 }
 
-fn shown(state: State, cx: &mut TestAppContext) -> Shown {
+fn screen(state: State, cx: &mut TestAppContext) -> Screen {
     cx.update(|cx| {
         gpui_kit::init(cx);
         look::apply(cx);
     });
     let state = cx.new(|_| state);
     let answers = state.clone();
-    let steno = Steno::new(state.clone(), move |action: Action, cx: &mut App| demo::answer(&answers, action, cx));
+    let shown = cx.new(|_| Shown::default());
+    let bar = shown.clone();
+    let steno =
+        Steno::new(state.clone(), shown, move |action: Action, cx: &mut App| demo::answer(&answers, &bar, action, cx));
     let opened = cx.update(|cx| {
         open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| Main::new(steno, Page::Home, window, cx))
@@ -31,10 +34,10 @@ fn shown(state: State, cx: &mut TestAppContext) -> Shown {
     });
     cx.run_until_parked();
     let (window, main) = futures::executor::block_on(opened).expect("a window");
-    Shown { window, main, state }
+    Screen { window, main, state }
 }
 
-impl Shown {
+impl Screen {
     /// Does one thing and lets the app answer, as between two key presses.
     fn step<T>(&self, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App) -> T) -> T {
         let result = cx.update_window(self.window, |_, window, cx| act(window, cx)).unwrap();
@@ -82,7 +85,7 @@ fn is_control(element: &ElementSnapshot) -> bool {
 
 #[gpui_kit::test]
 fn every_control_has_a_name_and_takes_the_keyboard(cx: &mut TestAppContext) {
-    let shown = shown(demo::state(), cx);
+    let shown = screen(demo::state(), cx);
     for (page, is_new) in Page::ALL.into_iter().flat_map(|page| [(page, false), (page, true)]) {
         cx.update(|cx| {
             shown.state.update(cx, |state, _| *state = if is_new { demo::first_start() } else { demo::state() })
@@ -125,7 +128,7 @@ fn every_control_has_a_name_and_takes_the_keyboard(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn words_can_be_added_edited_and_brought_back_by_keyboard(cx: &mut TestAppContext) {
-    let shown = shown(demo::state(), cx);
+    let shown = screen(demo::state(), cx);
     shown.tab_to("Words", cx);
     shown.press("enter", cx);
 

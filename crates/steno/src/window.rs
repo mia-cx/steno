@@ -73,6 +73,8 @@ pub struct Main {
     search: Entity<InputState>,
     /// Entries on Home that show their raw text.
     open: BTreeSet<u64>,
+    /// The most entries that Home shows.
+    most: usize,
     word: Entity<InputState>,
     pairs: BTreeMap<Pairs, words::Form>,
     job: Job,
@@ -135,6 +137,7 @@ impl Main {
             look: Look::of(cx),
             search,
             open: BTreeSet::new(),
+            most: home::MOST,
             word,
             pairs,
             job: Job::TalkSpeech,
@@ -149,7 +152,7 @@ impl Main {
     }
 
     pub fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        self.page = page;
+        (self.page, self.most) = (page, home::MOST);
         // Otherwise the keyboard stays with a field that is no longer on the screen.
         self.tabs[page as usize].focus(window, cx);
         self.search.update(cx, |search, cx| {
@@ -179,7 +182,7 @@ impl Main {
     fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = self.look;
         let front = window.is_window_active();
-        let needs_setup = self.state(cx).lacks_permission();
+        let needs_setup = self.state(cx).needs_setup();
         div()
             .id("sidebar")
             .role(Role::TabList)
@@ -201,7 +204,7 @@ impl Main {
                     .id(page.name())
                     .test_support()
                     .role(Role::Tab)
-                    .aria_label(if needs_you { "Setup, needs permission" } else { page.name() })
+                    .aria_label(if needs_you { "Setup, not finished" } else { page.name() })
                     .aria_selected(selected)
                     .track_focus(&self.tabs[page as usize])
                     .flex()

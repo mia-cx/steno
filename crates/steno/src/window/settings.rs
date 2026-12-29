@@ -2,7 +2,7 @@
 use super::Main;
 use crate::{
     look::{app_icon, choice, field, push, symbol, toggle},
-    state::{Action, AppRule, AppSwitch, Mode, Server, Switch},
+    state::{Action, AppRule, AppSwitch, Mode, ModelTrouble, Server, Switch},
 };
 use gpui_kit::*;
 
@@ -15,27 +15,32 @@ impl Main {
         let state = self.state(cx);
         let modes = Mode::ALL.map(|mode| {
             let switch = Switch::Mode(mode);
-            look.row(
-                mode.name(),
-                state.status(mode),
-                [toggle(mode.name(), state.is_on(switch), &self.steno, move |on| Action::Set(switch, on))],
-            )
-            .into_any_element()
+            let on = state.is_on(switch);
+            let is_here = !state.later.contains(&mode);
+            let toggle = is_here.then(|| toggle(mode.name(), on, &self.steno, move |on| Action::Set(switch, on)));
+            look.row(mode.name(), state.status(mode), toggle).into_any_element()
         });
-        self.sections(vec![
+        let model = match state.model_trouble {
+            Some(ModelTrouble::NotOnThisMac) => "This Mac doesn't have Apple's model",
+            Some(ModelTrouble::TurnedOff) => "Apple Intelligence is turned off",
+            Some(ModelTrouble::Downloading) => "macOS is still downloading Apple's model",
+            None => "",
+        };
+        let mut sections = vec![
             look.section("General", [self.switch("Launch automatically at login", "", Switch::LaunchAtLogin, cx)]),
             look.section("Modes", modes),
-            look.section("Talk", [self.switch("Clean up what I say", "", Switch::CleanUp, cx)]),
-            look.section(
-                "Call",
-                [
-                    self.switch("Remind me to tell people about the recording", "", Switch::RemindInCall, cx),
-                    self.call_folder(cx),
-                ],
-            ),
-            look.section("Text Models", [self.server(cx)]),
-            self.apps(cx),
-        ])
+            look.section("Talk", [self.switch("Clean up what I say", model, Switch::CleanUp, cx)]),
+        ];
+        let (has_call, has_tab) = (!state.later.contains(&Mode::Call), !state.later.contains(&Mode::Tab));
+        if has_call {
+            let remind = self.switch("Remind me to tell people about the recording", "", Switch::RemindInCall, cx);
+            sections.push(look.section("Call", [remind, self.call_folder(cx)]));
+        }
+        if has_call || has_tab {
+            sections.push(look.section("Text Models", [self.server(cx)]));
+        }
+        sections.push(self.apps(cx));
+        self.sections(sections)
     }
 
     fn call_folder(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -100,51 +105,32 @@ impl Main {
         let column =
             |child: AnyElement| div().flex_none().w(px(COLUMN)).flex().justify_center().child(child).into_any_element();
         let title = |text: &'static str| column(look.caption(text).into_any_element());
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .child(self.search_field())
-            .child(title("Suggestions"))
-            .child(title("Clean-Up"));
-        let switches =
-            |name: &str, on: [bool; 2], action: fn(Option<String>, AppSwitch, bool) -> Action, id: Option<String>| {
-                let [suggest, clean_up] = on;
-                [(AppSwitch::Suggest, "Suggestions", suggest), (AppSwitch::CleanUp, "Clean-up", clean_up)].map(
-                    |(switch, what, on)| {
-                        let id = id.clone();
-                        column(toggle(format!("{what} in {name}"), on, &self.steno, move |on| {
-                            action(id.clone(), switch, on)
-                        }))
-                    },
-                )
-            };
-        let set: fn(Option<String>, AppSwitch, bool) -> Action = |id, switch, on| match id {
-            Some(id) => Action::SetApp(id, switch, on),
-            None => Action::Set(Switch::OtherApps(switch), on),
-        };
-        let row = |icon: Div, name: &str, controls: [AnyElement; 2]| {
+        // The columns that this version has.
+        let columns = [(AppSwitch::Suggest, "Suggestions", Mode::Tab), (AppSwitch::CleanUp, "Clean-Up", Mode::Talk)];
+        let columns: Vec<_> = columns.into_iter().filter(|(.., mode)| !state.later.contains(mode)).collect();
+        let titles = columns.iter().map(|(_, name, _)| title(name));
+        let head = div().flex().items_center().gap(px(12.)).child(self.search_field()).children(titles);
+        let row = |icon: Div, name: &str, app: Option<&AppRule>| {
+            let switches = columns.iter().map(|&(switch, what, _)| {
+                let on = app.map_or(state.is_on(Switch::OtherApps(switch)), |app| state.app_does(app, switch));
+                let id = app.map(|app| app.id.clone());
+                column(toggle(format!("{what} in {name}"), on, &self.steno, move |on| match &id {
+                    Some(id) => Action::SetApp(id.clone(), switch, on),
+                    None => Action::Set(Switch::OtherApps(switch), on),
+                }))
+            });
             div()
                 .flex()
                 .items_center()
                 .gap(px(12.))
                 .child(icon)
                 .child(look.headline(name.to_string()).flex_1().min_w_0().truncate())
-                .children(controls)
+                .children(switches)
                 .into_any_element()
         };
-        let others = [AppSwitch::Suggest, AppSwitch::CleanUp].map(|switch| state.is_on(Switch::OtherApps(switch)));
-        let others = search.is_empty().then(|| {
-            row(
-                symbol("app.dashed", 28., look.secondary),
-                "All other apps",
-                switches("all other apps", others, set, None),
-            )
-        });
-        let apps = state.apps.iter().filter(|app| app.name.to_lowercase().contains(&search)).map(|app: &AppRule| {
-            let on = [AppSwitch::Suggest, AppSwitch::CleanUp].map(|switch| state.app_does(app, switch));
-            row(app_icon(&app.path, 28.), &app.name, switches(&app.name, on, set, Some(app.id.clone())))
-        });
+        let others = search.is_empty().then(|| row(symbol("app.dashed", 28., look.secondary), "All other apps", None));
+        let apps = state.apps.iter().filter(|app| app.name.to_lowercase().contains(&search));
+        let apps = apps.map(|app| row(app_icon(&app.path, 28.), &app.name, Some(app)));
         look.section("Applications", std::iter::once(head.into_any_element()).chain(others).chain(apps))
     }
 }

@@ -2,13 +2,15 @@
 use super::Main;
 use crate::{
     look::{Look, push, symbol},
-    state::{Action, Permission},
+    models::Job,
+    state::{Action, Mode, Permission, State},
 };
 use gpui_kit::{
     component::{Sizable, button::ButtonVariants, clipboard::Clipboard},
     *,
 };
 use std::path::PathBuf;
+use steno_mac::permissions::Pane;
 
 impl Permission {
     fn title(self) -> &'static str {
@@ -45,14 +47,50 @@ impl Permission {
 impl Main {
     pub(super) fn setup(&self, cx: &mut Context<Self>) -> AnyElement {
         use Permission::*;
-        let mut sections = vec![self.look.section(
-            "Permissions",
-            [Apps, Microphone, AppSound, Screen, QuietMac].map(|one| self.permission(one, cx)),
-        )];
-        if !self.state(cx).granted.contains(&Apps) {
+        let state = self.state(cx);
+        let has = |mode| !state.later.contains(&mode);
+        // Only what the Modes in this version need.
+        let needed = [Microphone, Apps, AppSound, Screen, QuietMac].into_iter().filter(|permission| match permission {
+            Microphone | Apps => true,
+            AppSound => has(Mode::Call),
+            Screen | QuietMac => has(Mode::Tab),
+        });
+        let mut sections = vec![
+            self.look.section("Speech Model", [self.speech_model(state)]),
+            self.look.section("Permissions", needed.map(|one| self.permission(one, cx))),
+        ];
+        if !state.granted.contains(&Apps) {
             sections.push(self.look.section("Let Steno Write in Other Apps", self.steps()));
         }
         self.sections(sections)
+    }
+
+    fn speech_model(&self, state: &State) -> AnyElement {
+        let look = self.look;
+        let Some(name) = state.chosen.get(&Job::TalkSpeech) else { return div().into_any_element() };
+        let has_failed = state.download_failed.contains(name);
+        let (icon, tint, detail) = match () {
+            () if state.downloaded.contains(name) => ("checkmark.circle.fill", look.green, "Ready"),
+            () if state.downloading.contains_key(name) => ("arrow.down.circle.fill", look.accent_ink, "Downloading"),
+            () if has_failed => ("exclamationmark.circle.fill", look.secondary, "The download stopped"),
+            () => ("arrow.down.circle", look.secondary, "Not downloaded"),
+        };
+        let control = if let Some(done) = state.downloading.get(name) {
+            Some(self.downloading(name, *done).into_any_element())
+        } else if state.downloaded.contains(name) {
+            None
+        } else {
+            let label = if has_failed { "Try Again" } else { "Download" };
+            let button = push("download", label).primary().accessibility_label(format!("{label}: {name}"));
+            Some(button.on_click(self.sends(Action::Download(name.clone()))).into_any_element())
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .child(symbol(icon, 18., tint))
+            .child(look.row(name.clone(), detail, control).flex_1())
+            .into_any_element()
     }
 
     fn permission(&self, permission: Permission, cx: &App) -> AnyElement {
@@ -76,10 +114,13 @@ impl Main {
                 .on_click(self.sends(Action::Allow(permission)))
                 .into_any_element()
         });
-        let open = push(title, "Open Settings")
-            .accessibility_label(format!("Open Settings: {title}"))
-            .on_click(move |_, _, cx| cx.open_url(permission.pane()));
-        let open = if permission == Permission::Apps && !granted { open.primary() } else { open };
+        let open = push(title, "Open Settings").accessibility_label(format!("Open Settings: {title}"));
+        // Opening it through the Engine also puts Steno in the list there.
+        let open = if permission == Permission::Apps && !granted {
+            open.primary().on_click(self.sends(Action::Allow(permission)))
+        } else {
+            open.on_click(move |_, _, cx| cx.open_url(permission.pane()))
+        };
         div()
             .flex()
             .items_center()
@@ -108,6 +149,8 @@ impl Main {
         let path = app_path();
         let copy =
             Clipboard::new("path").small().label("Copy Path").value(path.display().to_string()).into_any_element();
+        // Before macOS 27.3 there is one switch for all apps.
+        let chooses_apps = Pane::Control.name() != "Accessibility";
         let show = push("finder", "Show in Finder").on_click(move |_, _, cx| cx.reveal_path(&path)).into_any_element();
         [
             ("Click Open Settings above, then + under the list".to_string(), vec![]),
@@ -119,6 +162,7 @@ impl Main {
             ("Set each app to Always".into(), vec![]),
         ]
         .into_iter()
+        .take(if chooses_apps { 4 } else { 2 })
         .zip(1..)
         .map(|((text, controls), number)| step(look, number, text, controls))
         .collect()

@@ -192,7 +192,12 @@ impl Main {
                 .on_click(self.sends(action))
                 .into_any_element()
         };
-        if state.chosen.get(&self.job) == Some(name) {
+        let is_later = state.later.contains(&self.job.mode());
+        if is_later || state.usable.as_ref().is_some_and(|usable| !usable.contains(name)) {
+            look.caption("Comes later").into_any_element()
+        } else if let Some(done) = state.downloading.get(name) {
+            self.downloading(name, *done).into_any_element()
+        } else if state.chosen.get(&self.job) == Some(name) && state.downloaded.contains(name) {
             div()
                 .flex()
                 .items_center()
@@ -204,33 +209,34 @@ impl Main {
             look.caption("Not supported yet").into_any_element()
         } else if !usable {
             look.caption("Too big for this Mac").into_any_element()
-        } else if let Some(done) = state.downloading.get(name) {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(look.caption(format!("{:.0}%", done * 100.)))
-                .child(
-                    div().w(px(64.)).child(
-                        Progress::new(SharedString::from(format!("progress {name}")))
-                            .value(done * 100.)
-                            .accessibility_label(format!("Downloading {name}")),
-                    ),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("stop {name}")))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Close)
-                        .accessibility_label(format!("Stop downloading {name}"))
-                        .on_click(self.sends(Action::StopDownload(name.clone()))),
-                )
-                .into_any_element()
         } else if row.model.url.is_none() || state.downloaded.contains(name) {
             button("Use", Action::UseModel(self.job, name.clone()))
         } else {
             button("Download", Action::Download(name.clone()))
         }
+    }
+
+    pub(super) fn downloading(&self, name: &str, done: f32) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(self.look.caption(format!("{:.0}%", done * 100.)))
+            .child(
+                div().w(px(64.)).child(
+                    Progress::new(SharedString::from(format!("progress {name}")))
+                        .value(done * 100.)
+                        .accessibility_label(format!("Downloading {name}")),
+                ),
+            )
+            .child(
+                Button::new(SharedString::from(format!("stop {name}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Close)
+                    .accessibility_label(format!("Stop downloading {name}"))
+                    .on_click(self.sends(Action::StopDownload(name.to_owned()))),
+            )
     }
 }
 

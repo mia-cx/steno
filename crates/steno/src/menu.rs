@@ -46,7 +46,7 @@ impl Line {
             // Turning Call off by accident would end a recording, so that takes End Call first.
             Self::Mode(mode) => Shown {
                 text: format!("{}: {}", mode.name(), state.status(mode)),
-                enabled: !(mode == Mode::Call && state.in_call()),
+                enabled: !(state.later.contains(&mode) || mode == Mode::Call && state.in_call()),
                 checked: state.is_on(Switch::Mode(mode)),
             },
             Self::Call if state.in_call() => line("End Call".into(), true),
@@ -63,6 +63,15 @@ impl Line {
             Self::Open => line("Open Steno".into(), true),
             Self::Settings => line("Settings…".into(), true),
             Self::Quit => line("Quit Steno".into(), true),
+        }
+    }
+
+    /// Whether this version has what the line is for.
+    fn is_here(self, state: &State) -> bool {
+        match self {
+            Self::Call => !state.later.contains(&Mode::Call),
+            Self::App => !state.later.contains(&Mode::Tab),
+            _ => true,
         }
     }
 
@@ -106,20 +115,22 @@ impl StenoMenu {
         })));
         let menu = Menu::new();
         let mut items = vec![];
+        let mut lines = Line::all().enumerate();
         for group in GROUPS {
-            if !items.is_empty() {
+            let group: Vec<_> = lines.by_ref().take(group.len()).filter(|(_, line)| line.is_here(state)).collect();
+            if !items.is_empty() && !group.is_empty() {
                 menu.append(&PredefinedMenuItem::separator()).expect("a line");
             }
-            for line in group {
+            for (index, line) in group {
                 let key = match line {
                     Line::Settings => Some(Code::Comma),
                     Line::Quit => Some(Code::KeyQ),
                     _ => None,
                 };
                 let key = key.map(|key| Accelerator::new(Modifiers::META, key));
-                let item = CheckMenuItem::with_id(items.len().to_string(), "", true, false, key);
+                let item = CheckMenuItem::with_id(index.to_string(), "", true, false, key);
                 menu.append(&item).expect("a menu item");
-                items.push((*line, item));
+                items.push((line, item));
             }
         }
         let tray = TrayIconBuilder::new().with_icon_templated(icon()).with_tooltip("Steno").with_menu(Box::new(menu));

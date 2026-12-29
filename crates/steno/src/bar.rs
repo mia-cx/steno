@@ -1,7 +1,7 @@
 //! The bar at the bottom of the screen while somebody dictates. It never takes the focus from the app being typed in.
 use crate::{
-    look::{self, Look, symbol},
-    state::{Action, Bar, Steno},
+    look::{self, Look, push, symbol},
+    state::{Action, Bar, Notice, Shown, Steno, Why},
 };
 use gpui_kit::{
     component::{
@@ -12,7 +12,6 @@ use gpui_kit::{
         spinner::Spinner,
         theme::Theme,
     },
-    prelude::FluentBuilder,
     *,
 };
 use objc2::rc::Retained;
@@ -31,6 +30,7 @@ struct View {
     steno: Steno,
     /// Kept after the bar closes, so it doesn't change while it leaves the screen.
     bar: Bar,
+    level: f32,
 }
 
 impl View {
@@ -63,37 +63,59 @@ impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let one_line = |text: String| div().child(LiveRegion::new("said", text));
+        let quiet = |name| symbol(name, 20., look.secondary);
+        let titled = |title: String, detail: String| {
+            let title = div().font_weight(FontWeight::BOLD).child(LiveRegion::new("said", title));
+            div().child(title).child(div().truncate().text_color(look.secondary).child(detail))
+        };
         let (lead, text) = match &self.bar {
-            Bar::Listening { level, words: said } if said.is_empty() => {
-                (self.meter(*level, look, cx), one_line("Listening".into()))
+            Bar::Listening { is_deaf: true, .. } => {
+                (quiet("mic.slash"), one_line("No sound from the microphone".into()))
             }
-            Bar::Listening { level, words: said } => (self.meter(*level, look, cx), words(said, look)),
+            Bar::Listening { words: said, .. } if said.is_empty() => {
+                (self.meter(self.level, look, cx), one_line("Listening".into()))
+            }
+            Bar::Listening { words: said, .. } => (self.meter(self.level, look, cx), words(said, look)),
             Bar::Finishing { words: said } => (
                 div().child(Spinner::new().small().color(look.secondary)),
                 words(said, look).text_color(look.secondary),
             ),
-            Bar::Done { app } => {
-                (symbol("checkmark.circle.fill", 20., look.green), one_line(format!("Inserted in {app}")))
+            Bar::Done => {
+                let app = &self.steno.shown.read(cx).written_in;
+                let text = if app.is_empty() { "Inserted".into() } else { format!("Inserted in {app}") };
+                (symbol("checkmark.circle.fill", 20., look.green), one_line(text))
             }
-            Bar::NoPlace { text } => (
-                symbol("text.cursor", 20., look.secondary),
-                div()
-                    .child(div().font_weight(FontWeight::BOLD).child(LiveRegion::new("said", "No text field")))
-                    .child(div().truncate().text_color(look.secondary).child(text.clone())),
+            Bar::NotWritten { why, text } => (quiet("text.cursor"), titled(reason(*why).into(), text.clone())),
+            Bar::Notice(notice) => {
+                let (title, detail) = message(*notice);
+                let text = if detail.is_empty() { one_line(title.into()) } else { titled(title.into(), detail.into()) };
+                (quiet("exclamationmark.circle"), text)
+            }
+            Bar::Ask { from, to } => (
+                quiet("character.book.closed"),
+                titled(format!("Always write “{to}”?"), format!("Instead of “{from}”")),
             ),
         };
-        let steno = self.steno.clone();
-        let copy = |text: &String| {
-            [
+        let send = |action: Action| {
+            let steno = self.steno.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| steno.send(action.clone(), cx)
+        };
+        let controls = match &self.bar {
+            Bar::NotWritten { text, .. } => vec![
                 Clipboard::new("copy").small().label("Copy").value(text.clone()).into_any_element(),
                 Button::new("close")
                     .ghost()
                     .small()
                     .icon(IconName::Close)
                     .accessibility_label("Close")
-                    .on_click(move |_, _, cx| steno.send(Action::CloseBar, cx))
+                    .on_click(send(Action::CloseBar))
                     .into_any_element(),
-            ]
+            ],
+            Bar::Ask { .. } => vec![
+                push("no", "No").on_click(send(Action::Correct(false))).into_any_element(),
+                push("always", "Always").primary().on_click(send(Action::Correct(true))).into_any_element(),
+            ],
+            _ => vec![],
         };
         div()
             .id("bar")
@@ -113,13 +135,34 @@ impl Render for View {
             .line_height(px(17.))
             .child(div().flex_none().w(px(28.)).flex().justify_center().child(lead))
             .child(text.flex_1().min_w_0())
-            .when_some(
-                match &self.bar {
-                    Bar::NoPlace { text } => Some(text),
-                    _ => None,
-                },
-                |bar, text| bar.children(copy(text)),
-            )
+            .children(controls)
+    }
+}
+
+/// Why a text isn't in the field, in a few words.
+fn reason(why: Why) -> &'static str {
+    match why {
+        Why::NoField => "No text field",
+        Why::NoPermission => "Steno may not write here yet",
+        Why::Password => "This is a password field",
+        Why::Moved => "The cursor is somewhere else now",
+        Why::KeysHeld => "A key was still down",
+        Why::Refused => "This app didn't take the text",
+        Why::Unsure => "Check if the text is there",
+        Why::Incomplete => "A part is missing",
+    }
+}
+
+fn message(notice: Notice) -> (&'static str, &'static str) {
+    match notice {
+        Notice::HeardNothing => ("Nothing heard", ""),
+        Notice::NoText => ("This didn't become text", "The sound is kept, and the next start tries again."),
+        Notice::NoMicrophonePermission => ("Steno may not use the microphone", "Allow it in Setup."),
+        Notice::NoMicrophone => ("The microphone doesn't work", ""),
+        Notice::ModelNotThere => ("The speech model isn't here yet", "Setup shows how far the download is."),
+        Notice::SpeechBroken => ("The speech model doesn't work", "Install Steno again."),
+        Notice::DiskFull => ("The disk is full", "The sound of this dictation isn't kept."),
+        Notice::NothingKept => ("This dictation isn't kept", "Steno can't open its data."),
     }
 }
 
@@ -150,7 +193,7 @@ pub fn open(steno: &Steno, cx: &mut App) {
         let steno = steno.clone();
         |window, cx| {
             window.observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
-            cx.new(|_| View { steno, bar: Bar::Listening { level: 0., words: String::new() } })
+            cx.new(|_| View { steno, bar: Bar::Done, level: 0. })
         }
     });
     cx.spawn(async move |cx| {
@@ -162,8 +205,8 @@ pub fn open(steno: &Steno, cx: &mut App) {
         })?;
         prepare(&panel);
         cx.update(|cx| {
-            let follow = move |state: &Entity<crate::state::State>, cx: &mut App| {
-                let bar = state.read(cx).bar.clone();
+            let follow = move |shown: &Entity<Shown>, cx: &mut App| {
+                let (bar, level) = (shown.read(cx).bar.clone(), shown.read(cx).level);
                 if bar.is_some() && !panel.isVisible() {
                     // GPUI Kit reads this once at the start, and the owner can change it any time.
                     base::apply_system_reduce_motion(cx);
@@ -171,13 +214,13 @@ pub fn open(steno: &Steno, cx: &mut App) {
                 show(&panel, bar.as_ref());
                 if let Some(bar) = bar {
                     view.update(cx, |view, cx| {
-                        view.bar = bar;
+                        (view.bar, view.level) = (bar, level);
                         cx.notify();
                     });
                 }
             };
-            follow(&steno.state, cx);
-            cx.observe(&steno.state, move |state, cx| follow(&state, cx)).detach();
+            follow(&steno.shown, cx);
+            cx.observe(&steno.shown, move |shown, cx| follow(&shown, cx)).detach();
         });
         anyhow::Ok(())
     })
@@ -201,7 +244,7 @@ fn prepare(panel: &NSWindow) {
 fn show(panel: &NSWindow, bar: Option<&Bar>) {
     let Some(bar) = bar else { return panel.orderOut(None) };
     // Clicks go to the app below, except when there is something to click.
-    panel.setIgnoresMouseEvents(!matches!(bar, Bar::NoPlace { .. }));
+    panel.setIgnoresMouseEvents(!matches!(bar, Bar::NotWritten { .. } | Bar::Ask { .. }));
     if panel.isVisible() {
         return;
     }

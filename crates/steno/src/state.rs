@@ -4,23 +4,30 @@
 use crate::models::{self, Job};
 use gpui_kit::{App, Entity};
 use jiff::ZonedDateTime;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
 };
+pub use steno_core::talk::{Bar, Notice, Why};
 
 #[derive(Clone, Default)]
 pub struct State {
     pub modes: BTreeMap<Mode, Now>,
+    /// Modes that this version doesn't have yet.
+    pub later: BTreeSet<Mode>,
     /// Switches that are on. A Mode that is off is not in here.
     pub on: BTreeSet<Switch>,
     pub granted: BTreeSet<Permission>,
     /// The app in front, by the ID it has in `apps`.
     pub front: Option<String>,
     pub apps: Vec<AppRule>,
-    /// Newest first.
-    pub history: Vec<Entry>,
+    /// The models that this version can use. `None` for all of them.
+    pub usable: Option<BTreeSet<String>>,
+    /// Newest first. Shared, because the whole state is copied to the window at every change.
+    pub history: Arc<Vec<Entry>>,
     pub dictionary: BTreeSet<String>,
     pub pairs: BTreeMap<Pairs, BTreeMap<String, String>>,
     /// What was deleted last, for Undo.
@@ -31,16 +38,59 @@ pub struct State {
     pub downloaded: BTreeSet<String>,
     /// How far each running download is, from 0 to 1.
     pub downloading: BTreeMap<String, f32>,
+    /// Downloads that stopped by themselves.
+    pub download_failed: BTreeSet<String>,
+    /// What keeps the clean-up model from working.
+    pub model_trouble: Option<ModelTrouble>,
+    pub trouble: Option<Trouble>,
+    pub export: Option<Export>,
+    /// Another app has Option+Space.
+    pub is_shortcut_taken: bool,
     pub server: Server,
     /// How the owner describes themself to Tab.
     pub about_me: String,
     pub call_folder: Option<PathBuf>,
     pub keep: BTreeMap<Kept, u16>,
     pub stored_bytes: u64,
-    pub bar: Option<Bar>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// What the bar shows. Apart from the rest, because it changes many times a second.
+#[derive(Default)]
+pub struct Shown {
+    pub bar: Option<Bar>,
+    /// How loud it is now, from 0 to 1.
+    pub level: f32,
+    /// The app that got the last text.
+    pub written_in: String,
+}
+
+/// How the last export went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Export {
+    Running,
+    Done,
+    Failed,
+}
+
+/// Why nothing is remembered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// The Keychain doesn't give the key.
+    KeyLocked,
+    KeyMissing,
+    DiskFull,
+    /// The database is damaged, or something else is wrong with it.
+    CantOpen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelTrouble {
+    NotOnThisMac,
+    TurnedOff,
+    Downloading,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Mode {
     Talk,
     Call,
@@ -53,12 +103,14 @@ pub enum Now {
     /// Its models are not in memory yet.
     #[default]
     Loading,
+    /// Its model still has to be downloaded.
+    NoModel,
     Ready,
     /// Listening, recording or suggesting.
     Busy,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Switch {
     Mode(Mode),
     LaunchAtLogin,
@@ -73,14 +125,14 @@ pub enum Switch {
 }
 
 /// What can be on or off per app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum AppSwitch {
     Suggest,
     CleanUp,
 }
 
 /// What Tab may tell its model besides the text in the field, as in `PromptSettings` of `steno-tab`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Context {
     Place,
     Screen,
@@ -91,7 +143,7 @@ pub enum Context {
 }
 
 /// A kind of private text that is hidden before anything goes to a cloud model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Detail {
     Passwords,
     Bank,
@@ -115,7 +167,7 @@ pub enum Permission {
     QuietMac,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppRule {
     pub id: String,
     pub name: String,
@@ -149,7 +201,7 @@ pub enum Kind {
 }
 
 /// A list where each text stands for another one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Pairs {
     Corrections,
     Replacements,
@@ -163,7 +215,7 @@ pub enum Deleted {
 }
 
 /// Where text models run.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Server {
     /// The llama server that already runs on this Mac, or else Steno's own.
     #[default]
@@ -172,32 +224,12 @@ pub enum Server {
     Other(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Kept {
     DictatedText,
     DictatedSound,
     CallSound,
     Writing,
-}
-
-/// What the bar at the bottom of the screen says while somebody dictates.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Bar {
-    /// `level` is the loudness, from 0 to 1.
-    Listening {
-        level: f32,
-        words: String,
-    },
-    Finishing {
-        words: String,
-    },
-    Done {
-        app: String,
-    },
-    /// No text field took the text.
-    NoPlace {
-        text: String,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -225,7 +257,12 @@ pub enum Action {
     SetCallFolder(Option<PathBuf>),
     /// How many days to keep something. 0 is forever.
     Keep(Kept, u16),
-    Export(PathBuf),
+    /// The file and its password.
+    Export(PathBuf, String),
+    /// Whether to always make the correction that the bar asks about.
+    Correct(bool),
+    /// Tries once more to open the database.
+    TryAgain,
     DeleteEverything,
     Allow(Permission),
     CloseBar,
@@ -242,7 +279,7 @@ impl Mode {
         }
     }
 
-    fn needs(self) -> &'static [Permission] {
+    pub fn needs(self) -> &'static [Permission] {
         match self {
             Self::Talk => &[Permission::Apps, Permission::Microphone],
             Self::Call => &[Permission::Microphone, Permission::AppSound],
@@ -269,6 +306,11 @@ impl State {
         Mode::ALL.iter().any(|mode| self.is_on(Switch::Mode(*mode)) && self.mode_lacks_permission(*mode))
     }
 
+    /// Whether a page of Setup still has work for the owner.
+    pub fn needs_setup(&self) -> bool {
+        self.lacks_permission() || self.modes.get(&Mode::Talk) == Some(&Now::NoModel)
+    }
+
     fn mode_lacks_permission(&self, mode: Mode) -> bool {
         !mode.needs().iter().all(|permission| self.granted.contains(permission))
     }
@@ -281,9 +323,12 @@ impl State {
     pub fn status(&self, mode: Mode) -> &'static str {
         let now = self.modes.get(&mode).copied().unwrap_or_default();
         match (mode, now) {
+            _ if self.later.contains(&mode) => "Comes Later",
             _ if !self.is_on(Switch::Mode(mode)) => "Turned Off",
             _ if self.mode_lacks_permission(mode) => "Needs Permission",
             (_, Now::Loading) => "Loading Model",
+            (Mode::Talk, _) if self.is_shortcut_taken => "Another App Uses ⌥Space",
+            (_, Now::NoModel) => "Needs Speech Model",
             (Mode::Talk, Now::Ready) => "Ready, Hold ⌥Space",
             (Mode::Talk, Now::Busy) => "Listening",
             (Mode::Call, Now::Ready) => "Not Recording",
@@ -330,34 +375,37 @@ impl State {
                 Some(Deleted::Word(word)) => drop(self.dictionary.insert(word)),
                 Some(Deleted::Pair(list, from, to)) => drop(self.pairs.entry(list).or_default().insert(from, to)),
                 Some(Deleted::Entries(entries)) => {
-                    self.history.extend(entries);
-                    self.history.sort_by(|a, b| b.at.cmp(&a.at));
+                    let history = Arc::make_mut(&mut self.history);
+                    history.extend(entries);
+                    history.sort_by(|a, b| b.at.cmp(&a.at));
                 }
                 None => {}
             },
             Action::Forget => self.deleted = None,
             Action::UseModel(job, model) => drop(self.chosen.insert(job, model)),
             Action::PickModels => self.chosen = models::pick(self.memory),
-            Action::Download(model) => drop(self.downloading.insert(model, 0.)),
+            Action::Download(model) => {
+                self.download_failed.remove(&model);
+                self.downloading.insert(model, 0.);
+            }
             Action::StopDownload(model) => drop(self.downloading.remove(&model)),
             Action::SetServer(server) => self.server = server,
             Action::SetAboutMe(text) => self.about_me = text,
             Action::SetCallFolder(folder) => self.call_folder = folder,
             Action::Keep(what, days) => drop(self.keep.insert(what, days)),
             Action::DeleteEverything => {
-                self.history.clear();
+                self.history = Arc::default();
                 self.deleted = None;
                 self.stored_bytes = 0;
             }
-            Action::CloseBar => self.bar = None,
             // Only the Engine can do these.
-            Action::Export(_) | Action::Allow(_) => {}
+            Action::CloseBar | Action::Correct(_) | Action::Export(..) | Action::Allow(_) | Action::TryAgain => {}
         }
     }
 
     fn delete_entries(&mut self, which: impl Fn(&Entry) -> bool) {
-        let (gone, left) = std::mem::take(&mut self.history).into_iter().partition(which);
-        self.history = left;
+        let (gone, left) = self.history.iter().cloned().partition(which);
+        self.history = Arc::new(left);
         self.deleted = Some(Deleted::Entries(gone));
     }
 }
@@ -368,12 +416,13 @@ type Send = dyn Fn(Action, &mut App);
 #[derive(Clone)]
 pub struct Steno {
     pub state: Entity<State>,
+    pub shown: Entity<Shown>,
     send: Rc<Send>,
 }
 
 impl Steno {
-    pub fn new(state: Entity<State>, send: impl Fn(Action, &mut App) + 'static) -> Self {
-        Self { state, send: Rc::new(send) }
+    pub fn new(state: Entity<State>, shown: Entity<Shown>, send: impl Fn(Action, &mut App) + 'static) -> Self {
+        Self { state, shown, send: Rc::new(send) }
     }
 
     pub fn send(&self, action: Action, cx: &mut App) {

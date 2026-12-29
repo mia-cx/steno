@@ -1,0 +1,77 @@
+//! Everything outside the Engine: the microphone, the models, other apps and the window.
+use super::{Input, log::Log};
+use crate::state::{AppRule, Permission, State};
+use std::path::{Path, PathBuf};
+use steno_core::talk::{Bar, Id};
+use steno_speech::ModelFile;
+
+/// Work for a thread of its own. What it gives comes back as input.
+pub type Chore = Box<dyn FnOnce() -> Option<Input> + Send>;
+
+/// What the Engine asks for. Nothing here may wait: the answers come later, as [`Input`]. A test brings its own.
+pub trait World {
+    /// The app in front, unless that is Steno.
+    fn front_app(&mut self) -> Option<AppRule>;
+
+    /// Sound comes as [`Input::Sound`] from now on, with the time since this call. [`Input::Stopped`] with this number
+    /// comes after the last of it.
+    fn record(&mut self, recording: u32) -> Result<(), steno_mac::Error>;
+    fn stop_recording(&mut self);
+
+    fn load_speech(&mut self, models: &Path);
+    fn unload_speech(&mut self);
+    fn listen(&mut self, models: &Path, from: u64);
+    fn hear(&mut self, samples: &[f32]);
+    fn finish_live(&mut self);
+    fn stop_live(&mut self);
+    /// Gives [`Input::Heard`] with the same `id` and `piece`.
+    fn transcribe(&mut self, id: Id, piece: usize, models: &Path, terms: Vec<String>, samples: &[f32]);
+    /// Turns what the speech models tell into input for the Engine.
+    fn speech(&mut self, event: steno_speech::Event) -> Vec<Input>;
+
+    /// The English name of the language that this text is in, when that is clear.
+    fn language(&mut self, text: &str) -> Option<String>;
+    /// Gives [`Input::Cleaned`].
+    fn clean(&mut self, ask: u64, prompt: String);
+    fn stop_cleaning(&mut self, ask: u64);
+    /// The model takes seconds for its first answer, so this lets it get ready. Gives [`Input::Cleaner`].
+    fn wake_cleaner(&mut self);
+
+    /// Gives [`Input::Place`].
+    fn find_place(&mut self, id: Id);
+    /// Writes at the place of this dictation, and gives [`Input::Written`].
+    fn write(&mut self, id: Id, text: String);
+    /// Gives [`Input::Field`] whenever the text changes in the field that was written to last.
+    fn watch_field(&mut self);
+    fn stop_watching(&mut self);
+
+    /// Gives [`Input::Download`].
+    fn download(&mut self, files: &'static [ModelFile], folder: PathBuf, model: String);
+    fn stop_download(&mut self);
+
+    fn ask_for(&mut self, permission: Permission);
+    fn launch_at_login(&mut self, is_on: bool);
+    fn later(&mut self, chore: Chore);
+    fn show(&mut self, update: Update);
+}
+
+/// What changed for the window, the menu and the bar.
+pub enum Update {
+    State(Box<State>),
+    /// With the name of the app that got the last text.
+    Bar(Option<Bar>, String),
+    /// How loud it is now, from 0 to 1.
+    Level(f32),
+    /// Which keys Steno takes from other apps.
+    Keys {
+        talk: bool,
+        escape: bool,
+    },
+}
+
+/// Where the Engine keeps its things.
+pub struct Folders {
+    pub store: PathBuf,
+    pub models: PathBuf,
+    pub log: Log,
+}

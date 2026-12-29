@@ -1,8 +1,8 @@
 //! What was said, newest first: dictated texts and Calls in one list per day.
 use super::Main;
 use crate::{
-    look::{app_icon, symbol},
-    state::{Action, AppRule, Entry, Kind},
+    look::{app_icon, push, symbol},
+    state::{Action, AppRule, Entry, Kind, Trouble},
 };
 use gpui_kit::{
     component::{
@@ -18,22 +18,31 @@ use jiff::{ToSpan, ZonedDateTime, civil::Date};
 
 /// The width of the column with the three dots.
 const MENU: f32 = 24.;
+/// How many entries show at first, and with every Show More.
+pub(super) const MOST: usize = 200;
 
 impl Main {
     pub(super) fn home(&self, cx: &mut Context<Self>) -> AnyElement {
         let search = self.searched(cx);
         let state = self.state(cx);
+        let trouble = state.trouble.map(|trouble| self.trouble(trouble));
         if state.history.is_empty() {
-            return self.nothing("waveform", "Nothing Said Yet", "Hold ⌥Space in any app and talk.").into_any_element();
+            let nothing = self.nothing("waveform", "Nothing Said Yet", "Hold ⌥Space in any app and talk.");
+            return self.sections(trouble.into_iter().chain([nothing]).collect());
         }
+        let mut shown = 0;
         let mut days: Vec<(Date, Vec<AnyElement>)> = vec![];
-        for entry in &state.history {
+        for entry in state.history.iter() {
             let app = match &entry.kind {
                 Kind::Dictated { app, .. } => state.app(app),
                 Kind::Call { .. } => None,
             };
             if !text_of(entry, app).contains(&search) {
                 continue;
+            }
+            shown += 1;
+            if shown > self.most {
+                break;
             }
             let day = entry.at.date();
             if days.last().is_none_or(|(last, _)| *last != day) {
@@ -44,7 +53,31 @@ impl Main {
         let nothing = days.is_empty().then(|| self.nothing("magnifyingglass", "No Results", ""));
         let today = ZonedDateTime::now().date();
         let sections = days.into_iter().map(|(day, rows)| self.look.section(day_name(day, today), rows));
-        self.sections(std::iter::once(div().child(self.search_field())).chain(sections).chain(nothing).collect())
+        let more = (shown > self.most).then(|| {
+            let more = push("show more", "Show More").on_click(cx.listener(|this, _, _, cx| {
+                this.most += MOST;
+                cx.notify();
+            }));
+            div().flex().justify_center().child(more)
+        });
+        let search = div().child(self.search_field());
+        self.sections(trouble.into_iter().chain([search]).chain(sections).chain(nothing).chain(more).collect())
+    }
+
+    fn trouble(&self, trouble: Trouble) -> Div {
+        let (title, detail) = match trouble {
+            Trouble::KeyLocked => {
+                ("Steno can't open its data", "The Keychain is locked. Nothing is kept until it opens.")
+            }
+            Trouble::KeyMissing => (
+                "Steno can't open its data",
+                "Its key isn't in the Keychain. The data stays as it is, and nothing new is kept.",
+            ),
+            Trouble::DiskFull => ("The disk is full", "Nothing new is kept."),
+            Trouble::CantOpen => ("Steno can't open its data", "Nothing new is kept."),
+        };
+        let again = push("try again", "Try Again").on_click(self.sends(Action::TryAgain));
+        self.look.row(title, detail, [again.into_any_element()])
     }
 
     fn entry(&self, entry: &Entry, app: Option<&AppRule>, cx: &Context<Self>) -> AnyElement {

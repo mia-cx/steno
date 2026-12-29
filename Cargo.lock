@@ -8200,6 +8200,11 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "steno-core",
+ "steno-mac",
+ "steno-speech",
+ "steno-store",
+ "tempfile",
  "tray-icon",
 ]
 

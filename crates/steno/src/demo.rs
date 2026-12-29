@@ -2,7 +2,7 @@
 use crate::{models, state::*};
 use gpui_kit::{App, Entity};
 use jiff::{ToSpan, ZonedDateTime, civil::time};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 pub fn state() -> State {
     use Switch::*;
@@ -113,7 +113,7 @@ pub fn state() -> State {
             app("com.apple.Terminal", "Terminal", "/System/Applications/Utilities", &[(AppSwitch::Suggest, false), (AppSwitch::CleanUp, false)]),
             app("com.apple.TextEdit", "TextEdit", "/System/Applications", &[]),
         ],
-        history: history.collect(),
+        history: Arc::new(history.collect()),
         dictionary: ["Daedalus", "GGUF", "Isala", "Mara", "Nemotron", "Noor", "Obsidian", "Textile", "T3 Code"].map(Into::into).into(),
         pairs: [
             (Pairs::Corrections, pairs(&[("oh city in", "Obsidian"), ("text aisle", "Textile")])),
@@ -132,7 +132,7 @@ pub fn state() -> State {
         call_folder: None,
         keep: [(Kept::DictatedText, 90), (Kept::DictatedSound, 7), (Kept::CallSound, 30), (Kept::Writing, 90)].into(),
         stored_bytes: 48_300_000,
-        bar: None,
+        ..State::default()
     }
 }
 
@@ -140,7 +140,7 @@ pub fn state() -> State {
 pub fn first_start() -> State {
     State {
         granted: Default::default(),
-        history: vec![],
+        history: Default::default(),
         dictionary: Default::default(),
         pairs: Default::default(),
         apps: vec![],
@@ -154,20 +154,29 @@ pub fn first_start() -> State {
 
 pub fn bar(name: &str) -> Option<Bar> {
     let words = "Hi Noor, the train gets in at ten past nine, so let's meet at the station. Can you bring the drawings and the long tape measure? I'll take care of the";
+    let text = "Remember to ask Sam about the projector cable, and whether the room is free on Thursday.";
     Some(match name {
-        "waiting" => Bar::Listening { level: 0.05, words: String::new() },
-        "listening" => Bar::Listening { level: 0.7, words: words.into() },
+        "waiting" => Bar::Listening { words: String::new(), is_deaf: false },
+        "listening" => Bar::Listening { words: words.into(), is_deaf: false },
+        "deaf" => Bar::Listening { words: words.into(), is_deaf: true },
         "finishing" => Bar::Finishing { words: words.into() },
-        "done" => Bar::Done { app: "Mail".into() },
-        "no-place" => Bar::NoPlace {
-            text: "Remember to ask Sam about the projector cable, and whether the room is free on Thursday.".into(),
-        },
+        "done" => Bar::Done,
+        "no-place" => Bar::NotWritten { why: Why::NoField, text: text.into() },
+        "unsure" => Bar::NotWritten { why: Why::Unsure, text: text.into() },
+        "notice" => Bar::Notice(Notice::NoMicrophonePermission),
+        "ask" => Bar::Ask { from: "text aisle".into(), to: "Textile".into() },
         _ => return None,
     })
 }
 
 /// Answers an action the way the Engine would, without doing anything.
-pub fn answer(state: &Entity<State>, action: Action, cx: &mut App) {
+pub fn answer(state: &Entity<State>, shown: &Entity<Shown>, action: Action, cx: &mut App) {
+    if matches!(action, Action::CloseBar | Action::Correct(_)) {
+        shown.update(cx, |shown, cx| {
+            shown.bar = None;
+            cx.notify();
+        });
+    }
     state.update(cx, |state, cx| {
         if let Action::Allow(permission) = action {
             state.granted.insert(permission);
