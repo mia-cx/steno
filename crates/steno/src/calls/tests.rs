@@ -855,7 +855,8 @@ fn what_the_owner_writes_on_a_full_disk_is_kept_later() {
     // The file has the last of it too.
     room.write_files();
     let file = files(&folder);
-    assert!(["# Plans", "Call Sam", "**Noor**"].iter().all(|part| file.contains(part)), "{file}");
+    let log = fs::read_to_string(room.folder.path().join("steno.log")).unwrap_or_default();
+    assert!(["# Plans", "Call Sam", "**Noor**"].iter().all(|part| file.contains(part)), "{file}\n{log}");
 }
 
 /// A disk of its own, and a Call that is kept there.

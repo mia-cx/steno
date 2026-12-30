@@ -157,7 +157,9 @@ fn nothing_is_read_where_tab_may_not_look() {
     // Where macOS asks for a password, no rule helps.
     let mut desk = Desk::new();
     let before = looks(&desk);
+    desk.state.apps.push(app("com.apple.SecurityAgent", "SecurityAgent"));
     desk.set(Action::SetApp("com.apple.SecurityAgent".into(), AppSwitch::Suggest, true));
+    assert!(Settings::of(&desk.state, &desk.models).rules.apps["com.apple.SecurityAgent"]);
     desk.opens(app("com.apple.SecurityAgent", "SecurityAgent"), "agent");
     desk.types("hunter2");
     assert_eq!(desk.screen().searches, before.0 + 1, "only the look at Notes after the switch");
@@ -202,11 +204,14 @@ fn other_apps_follow_the_switch_for_all_of_them() {
     }
 }
 
-/// Writes something that can be an example, and starts in the next field.
+/// Writes enough to be an example and to show a style, and starts in the next field.
 fn after_writing(desk: &mut Desk) {
     desk.set(Action::Set(Switch::LearnTyping, true));
-    desk.types("we meet at the greenhouse tomorrow");
-    desk.wait(3_000);
+    for number in 0..10 {
+        desk.goes_to(Paper { id: format!("paper {number}"), ..Paper::default() });
+        desk.types(&format!("we meet at the greenhouse on day {number}"));
+        desk.wait(3_000);
+    }
     desk.goes_to(away());
     desk.types("This is a");
 }
