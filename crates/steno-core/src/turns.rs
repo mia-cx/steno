@@ -9,6 +9,9 @@ use crate::{
     voices::{NotHeardYet, Person, Voices},
 };
 
+/// Stands for everybody while nobody is told apart.
+const ANYBODY: Person = SpeakerId::OPEN;
+
 const SECOND: u64 = SAMPLE_RATE as u64;
 /// A word ends where the next one starts, also after a silence, so a longer one says nothing about who spoke.
 const LONGEST_WORD: u64 = SECOND * 6 / 10;
@@ -28,6 +31,8 @@ const SILENCE: u64 = SECOND * 3 / 2;
 pub struct Turns {
     source: SourceId,
     is_one_person: bool,
+    /// No voices model listens, so it stays open who says something.
+    is_open_who: bool,
     /// Words that aren't in a turn yet.
     waiting: VecDeque<Word>,
     /// Whether the last waiting word can still get more tokens.
@@ -74,6 +79,7 @@ impl Turns {
         Self {
             source,
             is_one_person: false,
+            is_open_who: false,
             waiting: VecDeque::new(),
             is_open: false,
             words_heard: 0,
@@ -94,6 +100,12 @@ impl Turns {
         Self { is_one_person: true, ..Self::new(source) }
     }
 
+    /// While this is on, there is no voices model, and the new turns have an [open](SpeakerId::OPEN) Speaker. One name for
+    /// several people would be a guess, and it would stay.
+    pub fn leave_open(&mut self, is_open: bool) {
+        self.is_open_who = is_open && !self.is_one_person;
+    }
+
     /// Goes on with a recording after the app itself stopped. `turns` are the stored ones of this Source, with the Speakers
     /// that the builder gave them, and `resume_from` is from the last [`Update`] that was stored. Turn and Speaker numbers
     /// go on after theirs.
@@ -106,7 +118,8 @@ impl Turns {
     /// after a few words only or when they talked through somebody else, becomes a new Speaker.
     pub fn resume(mut self, turns: &[Turn], resume_from: Checkpoint) -> Self {
         // Every stored Speaker is the person with the same number.
-        let speaker_count = turns.iter().map(|turn| turn.speaker.number + 1).max().unwrap_or(0);
+        let known = turns.iter().filter(|turn| !turn.speaker.is_open());
+        let speaker_count = known.clone().map(|turn| turn.speaker.number + 1).max().unwrap_or(0);
         self.speakers = (0..speaker_count).collect();
         if let Some(last) = turns.iter().max_by_key(|turn| turn.id.number) {
             self.turn_count = last.id.number + 1;
@@ -114,8 +127,7 @@ impl Turns {
         }
         let Checkpoint { moment, words } = resume_from;
         let last_end = turns.iter().map(|turn| turn.end).max().unwrap_or(0);
-        let talked = turns
-            .iter()
+        let talked = known
             .map(|turn| (turn.speaker.number, turn.start.saturating_sub(LATENESS), turn.end.saturating_sub(LATENESS)));
         self.voices = Voices::resume(talked, speaker_count, moment.max(last_end.saturating_sub(LATENESS)));
         self.voices.restart(moment);
@@ -262,11 +274,15 @@ impl Turns {
             }
             changes.push(TurnChange::Finished(*id));
         }
-        let number = self.speakers.iter().position(|known| *known == person).unwrap_or_else(|| {
+        let known = self.speakers.iter().position(|known| *known == person);
+        let number = known.map(|number| number as u32).unwrap_or_else(|| {
+            if person == ANYBODY {
+                return SpeakerId::OPEN;
+            }
             self.speakers.push(person);
-            self.speakers.len() - 1
+            self.speakers.len() as u32 - 1
         });
-        let speaker = SpeakerId { source: self.source, number: number as u32 };
+        let speaker = SpeakerId { source: self.source, number };
         let id = TurnId { source: self.source, number: self.turn_count };
         changes.push(TurnChange::Started(Turn { id, speaker, start, end, text }));
         self.turn = Some((id, end));
@@ -275,6 +291,9 @@ impl Turns {
 
     /// Who talks most during a word, or else the nearest voice around it, or else whoever spoke last.
     fn person_of(&self, word: &Word, is_final: bool) -> Result<Person, NotHeardYet> {
+        if self.is_open_who {
+            return Ok(ANYBODY);
+        }
         if !self.is_one_person {
             let end = word.end.min(word.start + LONGEST_WORD);
             for margin in (0..=SEARCH).step_by(SEARCH_STEP) {

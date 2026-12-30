@@ -206,6 +206,8 @@ struct Row {
 }
 
 const INCOMPLETE: &str = "texts that miss a part";
+/// The same from before it was counted how many words were heard: only the numbers of the dictations.
+const INCOMPLETE_ONCE: &str = "incomplete dictations";
 /// Entries on Home that the store doesn't know at all are numbered down from the last number.
 const UNSAVED: u64 = u64::MAX / 2;
 
@@ -276,6 +278,8 @@ impl<W: World> Engine<W> {
 
     /// Opens the store and gets everything ready.
     pub fn start(&mut self, now: Duration) {
+        // A Call that goes on needs its models at once. Without the one for the Notes, its last pass would be over.
+        self.look_for_speech();
         if let Err(error) = self.open_store() {
             self.store_failed(&error);
         }
@@ -283,7 +287,6 @@ impl<W: World> Engine<W> {
             self.state.chosen = models::pick(self.state.memory);
         }
         self.world.wake_cleaner();
-        self.look_for_speech();
         if !self.has_speech {
             self.download(Package::Speech);
         }
@@ -309,8 +312,12 @@ impl<W: World> Engine<W> {
                     self.hear(input, now);
                 }
             }
-            Input::Press if self.leaves_by.is_none() => self.press(now),
-            Input::Press => {}
+            Input::Press => {
+                if self.leaves_by.is_none() {
+                    self.press(now);
+                }
+                self.world.key_is_known();
+            }
             Input::Release => self.tell(Event::Released, now),
             Input::Escape => self.tell(Event::Escaped, now),
             Input::ShortcutTaken(is_taken) => {
@@ -913,6 +920,7 @@ impl<W: World> Engine<W> {
         saved::load(&mut self.state, Some(&store))?;
         let dictations = store.dictations(MOST)?;
         self.incomplete = store.setting(INCOMPLETE)?.unwrap_or_default();
+        self.take_over(&store, &dictations)?;
         // Another copy of Steno that runs has dictations of its own, and they only look as if a crash cut them off.
         let for_calls = match store.share() {
             Ok(shared) => Some(shared),
@@ -941,6 +949,19 @@ impl<W: World> Engine<W> {
         self.delete(discarded);
         self.look_at_size();
         if is_alone { Ok(()) } else { Err(Error::InUse) }
+    }
+
+    /// Remembers what an earlier version knew of texts that miss a part.
+    fn take_over(&mut self, store: &Store, dictations: &[Dictation]) -> steno_store::Result<()> {
+        let once: BTreeSet<i64> = store.setting(INCOMPLETE_ONCE)?.unwrap_or_default();
+        if once.is_empty() {
+            return Ok(());
+        }
+        for dictation in dictations.iter().filter(|dictation| once.contains(&dictation.id.0)) {
+            self.incomplete.entry(dictation.id.0).or_insert(count_words(&dictation.raw));
+        }
+        store.set_setting(INCOMPLETE, &self.incomplete)?;
+        store.set_setting(INCOMPLETE_ONCE, &BTreeSet::<i64>::new())
     }
 
     /// Puts this Call on Home as it is now, or all of them.

@@ -1,8 +1,5 @@
 //! The real microphone, call app and models for a Call.
-use super::{
-    Answer, Failure, Input, Now, Parts, Pressure, Question, TextModel, Update,
-    live::{TOKENS, read},
-};
+use super::{Answer, Failure, Input, Now, Parts, Pressure, Question, TextModel, Update, live::TOKENS, sound::read};
 use crate::{
     engine::{self, Log},
     texts::{Local, Texts},
@@ -15,20 +12,17 @@ use std::{
     fs, io,
     ops::Range,
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        mpsc::Sender,
-    },
+    sync::{Arc, Mutex, mpsc::Sender},
     thread,
     time::{Duration, SystemTime},
 };
-use steno_core::{clean::INSTRUCTIONS, transcript::SourceId};
+use steno_core::{SAMPLE_RATE, clean::INSTRUCTIONS, transcript::SourceId};
 use steno_mac::{
     apple_model::{self, Answering},
-    call::Recording,
+    call::{Recording, clear_again},
 };
 use steno_speech::{Client, Company, Delay, Event, JobId, ModelFile, Settings};
-use steno_store::{CallId, Store};
+use steno_store::{Audio, CallId, Store};
 use steno_text::{Harness, Message, Prompt, RUNNING, Request, Role, Task};
 use tokio::task::AbortHandle;
 
@@ -36,7 +30,10 @@ use tokio::task::AbortHandle;
 const IDLE: Duration = Duration::from_secs(180);
 
 /// The Call whose sound the speech models can hear again from the disk.
-pub type Older = Arc<Mutex<Option<(Store, CallId)>>>;
+pub type Older = Arc<Mutex<Option<(Store, CallId, Again)>>>;
+
+/// The last sound that was read for them. They ask for it in small pieces, and taking the echo out needs what is around it.
+pub type Again = Option<(CallId, SourceId, u64, Vec<f32>)>;
 
 pub struct Mac {
     inbox: Sender<Input>,
@@ -71,19 +68,7 @@ impl Mac {
         let Links { inbox, engine, window, models, speech, texts, older, log } = links;
         let thinker = Thinker::new(texts, servers, log, inbox.clone());
         let (streams, cleaning) = Default::default();
-        Self {
-            inbox,
-            engine,
-            window,
-            models,
-            speech,
-            older,
-            recording: None,
-            streams,
-            cleaning,
-            thinker,
-            now: None,
-        }
+        Self { inbox, engine, window, models, speech, older, recording: None, streams, cleaning, thinker, now: None }
     }
 
     fn file(&self, file: &ModelFile) -> PathBuf {
@@ -93,17 +78,33 @@ impl Mac {
 
 /// Reads what the speech client doesn't have any more. Only a Call keeps its sound for that.
 pub fn read_older(older: &Older, source: SourceId, range: &Range<u64>) -> io::Result<Vec<f32>> {
-    let older = older.lock().expect("no panic inside");
-    let (store, call) = older.as_ref().ok_or(io::ErrorKind::NotFound)?;
-    read(store, *call, source, range).map_err(io::Error::other)
+    /// Ten seconds.
+    const PIECE: u64 = 10 * SAMPLE_RATE as u64;
+    let mut older = older.lock().expect("no panic inside");
+    let (store, call, again) = older.as_mut().ok_or(io::ErrorKind::NotFound)?;
+    let find = |again: &Again| {
+        let (of, there, start, samples) = again.as_ref()?;
+        let place = |at: u64| at.checked_sub(*start).map(|at| at as usize);
+        let is_same = (*of, *there) == (*call, source);
+        samples.get(place(range.start)?..place(range.end)?).filter(|_| is_same).map(<[f32]>::to_vec)
+    };
+    if let Some(samples) = find(again) {
+        return Ok(samples);
+    }
+    let recorded = store.listen(Audio::Call(*call, source)).map_err(io::Error::other)?.map_or(0, |sound| sound.end());
+    let end = (range.start + PIECE).min(recorded).max(range.end);
+    let samples = read(store, *call, source, &(range.start..end), clear_again).map_err(io::Error::other)?;
+    let wanted = samples[..(range.end - range.start) as usize].to_vec();
+    *again = Some((*call, source, range.start, samples));
+    Ok(wanted)
 }
 
 /// Says that a recording is over, once the last sound came out and its callback goes away.
-struct Ended(Sender<Input>);
+struct Ended(Sender<Input>, u64);
 
 impl Drop for Ended {
     fn drop(&mut self) {
-        let _ = self.0.send(Input::Stopped);
+        let _ = self.0.send(Input::Stopped(self.1));
     }
 }
 
@@ -112,19 +113,21 @@ impl Parts for Mac {
         SystemTime::now()
     }
 
-    fn record(&mut self, app: Option<&str>) -> Result<(), steno_mac::Error> {
+    fn record(&mut self, call: u64, app: Option<&str>) -> Result<u64, steno_mac::Error> {
         // Ready before the first word.
         self.speech.load(self.file(&ModelFile::WORDS));
-        let ended = Ended(self.inbox.clone());
-        let hear = move |event| drop(ended.0.send(Input::Sound(event)));
-        self.recording = Some(Recording::start(None, app.map(str::to_owned), hear)?);
-        Ok(())
+        let ended = Ended(self.inbox.clone(), call);
+        let hear = move |event| drop(ended.0.send(Input::Sound { call: ended.1, event }));
+        let recording = Recording::start(None, app.map(str::to_owned), hear)?;
+        let began = recording.began();
+        self.recording = Some(recording);
+        Ok(began)
     }
 
-    fn stop_recording(&mut self) {
+    fn stop_recording(&mut self, at: u64) {
         // It waits for the last sound.
         if let Some(recording) = self.recording.take() {
-            thread::spawn(move || recording.stop());
+            thread::spawn(move || recording.stop(at));
         }
     }
 
@@ -132,15 +135,22 @@ impl Parts for Mac {
         !NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(app)).is_empty()
     }
 
-    fn listen(&mut self, stream: u64, (call, source): (CallId, SourceId), is_alone: bool, from: u64) {
-        if let Some((_, current)) = &mut *self.older.lock().expect("no panic inside") {
+    fn clear_again(&self, microphone: &[f32], app: &[f32]) -> Vec<f32> {
+        clear_again(microphone, app)
+    }
+
+    fn tells_people_apart(&self) -> bool {
+        self.file(&ModelFile::SPEAKERS).exists()
+    }
+
+    fn listen(&mut self, stream: u64, (call, source): (CallId, SourceId), is_several: bool, from: u64) {
+        if let Some((_, current, _)) = &mut *self.older.lock().expect("no panic inside") {
             *current = call;
         }
-        let speakers = self.file(&ModelFile::SPEAKERS);
-        let company = if is_alone || !speakers.exists() {
-            Company::Alone { voice: self.file(&ModelFile::VOICE) }
+        let company = if is_several {
+            Company::Several { speakers: self.file(&ModelFile::SPEAKERS) }
         } else {
-            Company::Several { speakers }
+            Company::Alone { voice: self.file(&ModelFile::VOICE) }
         };
         let words = self.file(&ModelFile::WORDS);
         let settings = Settings { words, delay: Delay::Long, language: None, terms: Vec::new(), company };
@@ -259,10 +269,14 @@ impl Thinker {
         let (inbox, log) = (self.inbox.clone(), self.log.clone());
         let work = self.texts.runtime.spawn(async move {
             let answer = match model {
-                TextModel::Local(file) => match local.model(&file).await {
-                    Ok(model) => model.ask(request(question)).finish().await,
-                    Err(error) => Err(error),
-                },
+                TextModel::Local(file) => {
+                    let answer = match local.model(&file).await {
+                        Ok(model) => model.ask(request(question)).finish().await,
+                        Err(error) => Err(error),
+                    };
+                    local.leave_later();
+                    answer
+                }
                 TextModel::ClaudeCode => ask_harness(Harness::claude(texts.tools().await), question).await,
                 TextModel::Codex => ask_harness(Harness::codex(texts.tools().await), question).await,
             };
@@ -321,13 +335,13 @@ fn without_fence(text: &str, is_json: bool) -> &str {
     inside.map_or(text, str::trim)
 }
 
-/// The llama servers that the owner lets Steno use.
+/// The llama servers that Calls may use. Only an address on this Mac counts, because nothing is hidden from a model there.
 pub fn servers(server: &crate::state::Server) -> Vec<String> {
     use crate::state::Server::*;
     match server {
         Automatic => RUNNING.map(str::to_owned).into(),
         Own => Vec::new(),
-        Other(address) => vec![address.trim_end_matches('/').trim_end_matches("/v1").to_owned()],
+        Other(address) => steno_text::on_this_computer(address.trim_end_matches('/').trim_end_matches("/v1")),
     }
 }
 
@@ -344,8 +358,9 @@ mod tests {
     }
 
     #[test]
-    fn a_server_gets_its_bare_address() {
-        let other = crate::state::Server::Other("http://192.168.1.20:8080/v1/".into());
-        assert_eq!(servers(&other), ["http://192.168.1.20:8080"]);
+    fn a_server_gets_its_bare_address_and_another_computer_gets_nothing() {
+        let other = |address: &str| servers(&crate::state::Server::Other(address.into()));
+        assert_eq!(other("http://localhost:8080/v1/"), ["http://127.0.0.1:8080", "http://[::1]:8080"]);
+        assert_eq!(other("http://192.168.1.20:8080/v1/"), [""; 0]);
     }
 }

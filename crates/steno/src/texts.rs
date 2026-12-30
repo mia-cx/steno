@@ -53,9 +53,9 @@ impl Local {
         Self { texts, open: Arc::default(), count: Arc::default(), context, servers, idle }
     }
 
-    /// The model in this file, from memory when it is there. It leaves by itself some time after the last call.
+    /// The model in this file, from memory when it is there. Say [`leave_later`](Self::leave_later) after the answer.
     pub async fn model(&self, file: &Path) -> Result<Model, Error> {
-        self.leave_later();
+        self.count.fetch_add(1, Ordering::Relaxed);
         let mut open = self.open.lock().await;
         if let Some((_, model)) = open.as_ref().filter(|(there, _)| there == file) {
             return Ok(model.clone());
@@ -75,7 +75,8 @@ impl Local {
         Ok(model)
     }
 
-    fn leave_later(&self) {
+    /// Gives the memory back when nobody asks anything more for a while.
+    pub fn leave_later(&self) {
         let count = self.count.fetch_add(1, Ordering::Relaxed) + 1;
         let this = self.clone();
         self.texts.runtime.spawn(async move {

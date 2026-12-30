@@ -1,7 +1,9 @@
 //! The documents that the owner asks for, in a Call or afterwards. A model works on one at a time.
-use super::{Answer, Change, Desk, Failure, Paper, Parts, Question, Work};
+use super::{Answer, Change, Desk, Failure, Paper, Parts, Question, Work, restore};
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use steno_notes::{Draft, Request};
+use steno_redact::{Kind, Session};
 use steno_store::{Artifact, CallId};
 
 /// Questions about papers have this bit, so they never look like those of a Call.
@@ -23,6 +25,15 @@ struct Running {
     call: CallId,
     name: String,
     request: Request,
+    /// To the private details in this question, whatever the owner sets meanwhile.
+    way_back: Option<Session>,
+}
+
+/// What the store keeps of a document.
+#[derive(Serialize, Deserialize)]
+pub struct Kept {
+    pub draft: Draft,
+    pub hidden: Vec<(Kind, String)>,
 }
 
 impl Papers {
@@ -36,7 +47,8 @@ impl Papers {
         let names = (1..).map(|n| if n == 1 { format!("{first}.md") } else { format!("{first} {n}.md") });
         let name = names.into_iter().find(|name| page.papers.iter().all(|paper| paper.name != *name));
         let name = name.expect("there is always a next number");
-        desk.save_paper(call, Paper { name: name.clone(), draft: Draft::new(asked.trim()), work: Work::Waits });
+        let draft = Draft::new(asked.trim());
+        desk.save_paper(call, Paper { name: name.clone(), draft, hidden: Vec::new(), work: Work::Waits });
         self.waiting.push_back((call, name));
     }
 
@@ -76,6 +88,12 @@ impl Papers {
         }
     }
 
+    /// Whether something still has to be done for this Call.
+    pub fn need(&self, call: CallId) -> bool {
+        self.waiting.iter().any(|(other, _)| *other == call)
+            || self.running.as_ref().is_some_and(|running| running.call == call)
+    }
+
     fn wait(&mut self, call: CallId, name: &str) {
         if !self.waiting.iter().any(|(other, there)| *other == call && there == name) {
             self.waiting.push_back((call, name.to_owned()));
@@ -97,30 +115,37 @@ impl Papers {
                 if paper.work != Work::Done {
                     desk.change(call, Change::Paper(Paper { work: Work::Done, ..paper }));
                 }
-                desk.let_go_of(call);
                 continue;
             };
             self.last += 1;
             let ask = OURS | self.last;
+            let (text, way_back) = desk.hide(call, &model, &request.text, &paper.hidden);
             let question = Question {
                 system: request.system.clone(),
-                text: desk.hide(call, &model, request.text.clone()),
+                text,
                 schema: request.schema.clone(),
                 max_tokens: request.max_tokens,
             };
             desk.change(call, Change::Paper(Paper { work: Work::Runs, ..paper }));
             desk.parts.ask(ask, &model, question);
-            self.running = Some(Running { ask, call, name, request });
+            self.running = Some(Running { ask, call, name, request, way_back });
         }
     }
 
     pub fn answered<P: Parts>(&mut self, ask: u64, answer: Result<Answer, Failure>, desk: &mut Desk<P>) {
-        let Some(Running { call, name, request, .. }) = self.running.take_if(|running| running.ask == ask) else {
+        let Some(Running { call, name, request, way_back, .. }) = self.running.take_if(|running| running.ask == ask)
+        else {
             return;
         };
-        let (Some(mut paper), Some(model)) = (desk.paper(call, &name), desk.settings.drafts.clone()) else { return };
+        let Some(mut paper) = desk.paper(call, &name) else { return };
         let answer = match answer {
-            Ok(answer) => Answer { text: desk.restore(call, &model, &answer.text), ..answer },
+            Ok(answer) => {
+                let details = way_back.as_ref().map(|session| session.details_in(&answer.text)).unwrap_or_default();
+                for detail in details.into_iter().filter(|detail| !paper.hidden.contains(detail)).collect::<Vec<_>>() {
+                    paper.hidden.push(detail);
+                }
+                Answer { text: restore(way_back.as_ref(), &answer.text), ..answer }
+            }
             // An empty answer makes the next question shorter.
             Err(Failure::TooLong) => Answer { text: String::new(), is_cut_off: false },
             Err(Failure::Other) => return desk.change(call, Change::Paper(Paper { work: Work::Failed, ..paper })),
@@ -140,7 +165,9 @@ impl<P: Parts> Desk<P> {
 
     fn save_paper(&mut self, call: CallId, paper: Paper) {
         let artifact = Artifact { name: paper.name.clone(), content: paper.draft.text().into_bytes() };
-        self.write("a document isn't kept", |store| store.save_draft(call, &artifact, &paper.draft));
+        let kept = Kept { draft: paper.draft.clone(), hidden: paper.hidden.clone() };
+        let what = format!("document {}", paper.name);
+        self.keep(call, what, move |store| store.save_draft(call, &artifact, &kept));
         self.change(call, Change::Paper(paper));
     }
 }

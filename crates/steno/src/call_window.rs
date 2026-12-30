@@ -104,6 +104,8 @@ pub struct CallWindow {
     steno: Steno,
     page: Entity<Page>,
     title: Entity<InputState>,
+    /// The owner typed in it, and that isn't sent yet.
+    is_title_changed: bool,
     dock: Entity<DockArea>,
     pub transcript: Entity<TranscriptPane>,
     notes: Entity<NotesPane>,
@@ -138,10 +140,10 @@ impl CallWindow {
             cx.subscribe(&notes, |this, _, Jump(turn), cx| {
                 this.transcript.update(cx, |transcript, cx| transcript.go_to(*turn, cx));
             }),
-            cx.subscribe_in(&title, window, |this, _, event, _, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.save_title(cx);
-                }
+            cx.subscribe_in(&title, window, |this, _, event, _, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => this.save_title(cx),
+                InputEvent::Change => this.is_title_changed = true,
+                InputEvent::Focus => {}
             }),
             cx.subscribe(&dock, |this, _, event, cx| {
                 if matches!(event, DockEvent::LayoutChanged) {
@@ -170,6 +172,7 @@ impl CallWindow {
             steno,
             page,
             title,
+            is_title_changed: false,
             dock,
             transcript,
             notes,
@@ -188,11 +191,14 @@ impl CallWindow {
         match change {
             Change::Title(title) => {
                 window.set_window_title(title);
-                self.title.update(cx, |field, cx| field.set_value(title.clone(), window, cx));
+                // What the owner types now goes before a title that comes from the Notes.
+                if !self.title.read(cx).focus_handle(cx).is_focused(window) || !self.is_title_changed {
+                    self.title.update(cx, |field, cx| field.set_value(title.clone(), window, cx));
+                }
             }
             // A new one comes to the front, because the owner just asked for it.
             Change::Paper(_) => self.add_papers(true, window, cx),
-            Change::Status(_) | Change::Opened(_) => {}
+            Change::Status(_) | Change::Late(_) | Change::WantsNotes(_) | Change::Opened(_) => {}
             _ => return,
         }
         cx.notify();
@@ -219,6 +225,7 @@ impl CallWindow {
     }
 
     fn save_title(&mut self, cx: &mut Context<Self>) {
+        self.is_title_changed = false;
         let (title, page) = (self.title.read(cx).value().trim().to_owned(), self.page.read(cx));
         if !title.is_empty() && title != page.title {
             let wish = Wish::Title(page.id, title);
@@ -338,6 +345,10 @@ impl CallWindow {
         let look = Look::of(cx);
         let page = self.page.read(cx);
         let Shown { text, sign, button } = shown(status, page);
+        let microphone = status.and_then(microphone).map(|(sign, says)| {
+            let sign = symbol(sign, 12., look.secondary);
+            div().id("microphone").test_support().flex_none().role(Role::Image).aria_label(says).child(sign)
+        });
         let time = match status {
             Some(status) if status.phase == Phase::Recording => {
                 Some(running(page.started_at.elapsed().unwrap_or_default()))
@@ -362,6 +373,7 @@ impl CallWindow {
             .overflow_hidden()
             .when(is_live, |line| line.child(div().flex_none().size(px(7.)).rounded_full().bg(cx.theme().danger)))
             .children(time.map(|time| look.caption(time).flex_none()))
+            .children(microphone)
             .children(sign.map(|sign| symbol(sign, 12., look.secondary)))
             .children((!text.is_empty()).then(|| look.caption(text).truncate()))
             .children(button)
@@ -458,10 +470,27 @@ enum Fix {
     Permission,
 }
 
+/// What happens to the owner's voice, whatever else there is to say. It stands beside the time.
+fn microphone(status: &Status) -> Option<(&'static str, &'static str)> {
+    let is_on = status.phase == Phase::Recording;
+    is_on.then_some(match status.muted_by {
+        None => ("mic.fill", "Your microphone is in the call"),
+        Some(_) => ("mic.slash.fill", "Your microphone is not in the call"),
+    })
+}
+
 /// The most important thing to know about a Call now, and nothing when all is well.
 fn shown(status: Option<&Status>, page: &Page) -> Shown {
     let nothing = Shown { text: String::new(), sign: None, button: None };
-    let Some(status) = status else { return nothing };
+    let full = "The disk is full, so nothing new is kept";
+    let Some(status) = status.filter(|_| !page.is_late) else {
+        let text = match () {
+            () if page.is_late => full,
+            () if page.wants_notes => "The Notes aren't made yet",
+            () => "",
+        };
+        return Shown { text: text.into(), sign: page.is_late.then_some("exclamationmark.triangle"), ..nothing };
+    };
     let app = page.sources.iter().find(|source| !source.is_owner).map_or("the app", |source| &source.name);
     let warning = |text: String| Shown { text, sign: Some("exclamationmark.triangle"), button: None };
     let has = |trouble: Trouble| status.trouble.contains(&trouble);
@@ -470,7 +499,7 @@ fn shown(status: Option<&Status>, page: &Page) -> Shown {
         _ => None,
     });
     if has(Trouble::DiskFull) {
-        return warning("The disk is full, so nothing new is kept".into());
+        return warning(full.into());
     }
     if let Some((is_owner, why)) = lost {
         return match why {
@@ -491,19 +520,16 @@ fn shown(status: Option<&Status>, page: &Page) -> Shown {
         };
         return Shown { text: text.into(), ..nothing };
     }
+    let button = (status.reminds && page.end() > 0).then_some(Fix::Remind);
+    let muted = |text: String, button| Shown { text, button, ..nothing };
     match status.muted_by {
-        Some(MutedBy::Steno) => return Shown { text: "Muted".into(), sign: Some("mic.slash.fill"), ..nothing },
-        Some(MutedBy::App) => {
-            return Shown { text: format!("Muted in {app}"), sign: Some("mic.slash.fill"), ..nothing };
-        }
+        Some(MutedBy::Steno) => return muted("Muted".into(), button),
+        Some(MutedBy::App) => return muted(format!("Muted in {app}"), button),
+        Some(MutedBy::Dictation) => return muted("Muted while you dictate".into(), button),
         None => {}
     }
-    if status.reminds && page.end() > 0 {
-        return Shown {
-            text: "Tell everyone that you're writing this down".into(),
-            button: Some(Fix::Remind),
-            ..nothing
-        };
+    if button.is_some() {
+        return muted("Tell everyone that you're writing this down".into(), button);
     }
     if has(Trouble::MuteUnknown) {
         return Shown { text: format!("Steno can't see when you're muted in {app}"), ..nothing };

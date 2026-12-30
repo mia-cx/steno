@@ -43,7 +43,7 @@ impl Parts for Real {
         self.mac.time()
     }
 
-    fn record(&mut self, _: Option<&str>) -> Result<(), steno_mac::Error> {
+    fn record(&mut self, call: u64, _: Option<&str>) -> Result<u64, steno_mac::Error> {
         const STEP: usize = SAMPLE_RATE as usize / 10;
         let (inbox, sounds, stops) = (self.inbox.clone(), self.sounds.clone(), self.stops.clone());
         thread::spawn(move || {
@@ -54,16 +54,17 @@ impl Parts for Real {
                     break;
                 }
                 let chunk = |samples: &[f32]| microphone::Chunk { at: (step * STEP) as u64, samples: samples.into() };
-                let _ = inbox.send(Input::Sound(Event::Microphone(microphone::Event::Audio(chunk(own)))));
-                let _ = inbox.send(Input::Sound(Event::App(microphone::Event::Audio(chunk(app)))));
-                let _ = inbox.send(Input::Sound(Event::Voice(chunk(own))));
+                let _ =
+                    inbox.send(Input::Sound { call, event: Event::Microphone(microphone::Event::Audio(chunk(own))) });
+                let _ = inbox.send(Input::Sound { call, event: Event::App(microphone::Event::Audio(chunk(app))) });
+                let _ = inbox.send(Input::Sound { call, event: Event::Voice(chunk(own)) });
             }
-            let _ = inbox.send(Input::Stopped);
+            let _ = inbox.send(Input::Stopped(call));
         });
-        Ok(())
+        Ok(steno_mac::call::now())
     }
 
-    fn stop_recording(&mut self) {
+    fn stop_recording(&mut self, _: u64) {
         self.stops.store(true, Ordering::Relaxed);
     }
 
@@ -71,8 +72,16 @@ impl Parts for Real {
         true
     }
 
-    fn listen(&mut self, stream: u64, source: (CallId, SourceId), is_alone: bool, from: u64) {
-        self.mac.listen(stream, source, is_alone, from);
+    fn clear_again(&self, microphone: &[f32], app: &[f32]) -> Vec<f32> {
+        self.mac.clear_again(microphone, app)
+    }
+
+    fn tells_people_apart(&self) -> bool {
+        self.mac.tells_people_apart()
+    }
+
+    fn listen(&mut self, stream: u64, source: (CallId, SourceId), is_several: bool, from: u64) {
+        self.mac.listen(stream, source, is_several, from);
     }
 
     fn hear(&mut self, stream: u64, samples: &[f32]) {
@@ -177,7 +186,7 @@ fn a_real_call_from_two_recordings() {
     let (engine, _now) = channel();
     let (window, mut shown) = unbounded();
     let older = Older::default();
-    *older.lock().unwrap() = store.share().ok().map(|store| (store, CallId(0)));
+    *older.lock().unwrap() = store.share().ok().map(|store| (store, CallId(0), None));
     let (for_events, for_older) = (inbox.clone(), older.clone());
     let speech = Client::start(
         Helper::new(from("STENO_HELPER").into()),
@@ -206,14 +215,19 @@ fn a_real_call_from_two_recordings() {
         ..Settings::default()
     };
     fs::create_dir_all(folder.join("files")).unwrap();
-    let calls = Calls::new(real, store, settings, Log::to(log.clone()));
+    let gate = Arc::new(Gate::default());
+    let calls = Calls::new(real, store, settings, Log::to(log.clone()), gate.clone());
     let runs = thread::spawn(move || calls.run(&input));
 
     let mut report = String::new();
     let mut page: Option<Page> = None;
     let (mut delays, mut most) = (Vec::new(), BTreeMap::<String, u64>::new());
     let (mut began, mut looked, mut stopped) = (Instant::now(), Instant::now(), None);
-    inbox.send(Wish::Start(Some(("test.app".into(), "Meeting".into()))).into()).unwrap();
+    let wish = |wish: Wish| {
+        gate.hear(&wish);
+        inbox.send(wish.into()).unwrap();
+    };
+    wish(Wish::Start(Some(("test.app".into(), "Meeting".into()))));
     began += Duration::ZERO;
     let mut noted = 0;
     loop {
@@ -254,7 +268,7 @@ fn a_real_call_from_two_recordings() {
             }
         }
         if stopped.is_none() && began.elapsed() > Duration::from_secs(seconds as u64) {
-            inbox.send(Wish::Stop.into()).unwrap();
+            wish(Wish::Stop);
             stopped = Some(Instant::now());
         }
         if stopped.is_some_and(|_| {

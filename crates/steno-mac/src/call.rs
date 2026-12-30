@@ -2,7 +2,7 @@
 //! macOS 15.
 use crate::{
     Error, microphone, permissions,
-    sound::{Chunk, Event as Heard, Hearing, loudness::Loudness, pipe::now},
+    sound::{Chunk, Event as Heard, Hearing, loudness::Loudness},
 };
 use echo::Echo;
 use objc2::{rc::Retained, runtime::ProtocolObject};
@@ -22,6 +22,11 @@ pub fn hear_process(pid: i32, on_event: impl FnMut(Heard) + Send + 'static) -> R
     hearing.add(tap::AppSound::from(Box::new(|| "a test".into()), Box::new(find)), on_event);
     Ok(hearing)
 }
+/// Now, on the clock of every recording, in nanoseconds. A click has to be timed on this one as well, so that it falls
+/// between the right two samples.
+pub use crate::sound::pipe::now;
+/// The place of a moment in a recording that began at the first one.
+pub use crate::sound::track::place;
 pub use apps::{App, Sound, apps};
 pub(crate) use tap::make_macos_ask;
 
@@ -43,6 +48,7 @@ pub enum Event {
 /// A Call that is being recorded. The Mac doesn't go to sleep by itself meanwhile. When this is dropped, both sides end
 /// at that moment. Nothing waits for the last of it: the callback goes away after that.
 pub struct Recording {
+    began: u64,
     hearing: Option<Hearing>,
     awake: Awake,
 }
@@ -99,16 +105,47 @@ impl Recording {
         let reason = NSString::from_str("recording a call");
         let awake =
             NSProcessInfo::processInfo().beginActivityWithOptions_reason(NSActivityOptions::UserInitiated, &reason);
-        Self { hearing: Some(hearing), awake: Awake(awake) }
+        Self { began, hearing: Some(hearing), awake: Awake(awake) }
     }
 
-    /// Ends both sides now, and waits until everything has come out. That takes up to 0.2 seconds, or as long as the
-    /// callback needs for what it still gets, so don't call this on the main thread. Drop it there instead.
-    pub fn stop(mut self) {
+    /// The moment that every place counts from, on the clock of [`now`].
+    pub fn began(&self) -> u64 {
+        self.began
+    }
+
+    /// Ends both sides at this moment, and waits until everything has come out. That takes up to 0.2 seconds, or as long
+    /// as the callback needs for what it still gets, so don't call this on the main thread. Sound from after a moment that
+    /// has passed can be out already.
+    pub fn stop(mut self, at: u64) {
         if let Some(hearing) = self.hearing.take() {
-            hearing.stop();
+            hearing.stop(at);
         }
     }
+}
+
+/// How much sound [`clear_again`] needs from before the part that counts, to learn the room and the volume: 10 seconds.
+pub const LEARNS: u64 = 160_000;
+
+/// The microphone as [`Event::Voice`] has it, made once more from what was recorded. Both sides start at the same moment.
+pub fn clear_again(microphone: &[f32], app: &[f32]) -> Vec<f32> {
+    /// 0.1 seconds, about as the sound comes in.
+    const STEP: usize = 1_600;
+    let (mut loudness, mut echo) = (Loudness::default(), Echo::new());
+    let mut clear = Vec::with_capacity(microphone.len());
+    for start in (0..microphone.len()).step_by(STEP) {
+        let piece = |side: &[f32]| Chunk {
+            at: start as u64,
+            samples: side.get(start..).unwrap_or_default().iter().take(STEP).copied().collect(),
+        };
+        let was_quiet = loudness.is_quiet();
+        let louder = loudness.raise(&piece(microphone));
+        // The canceller looks a little ahead in the app's sound, so that goes first.
+        let first = echo.hear_app(&piece(app));
+        let then = echo.hear_microphone(&louder, loudness.is_quiet() != was_quiet);
+        clear.extend(first.into_iter().chain(then.into_iter().flatten()).flat_map(|chunk| chunk.samples));
+    }
+    clear.extend(echo.finish().into_iter().flat_map(|chunk| chunk.samples));
+    clear
 }
 
 impl Drop for Recording {
@@ -220,7 +257,7 @@ mod tests {
         // The app quits, and the microphone goes on.
         *app_there.lock().unwrap() = None;
         wait(700);
-        recording.stop();
+        recording.stop(now());
 
         let events = std::mem::take(&mut *events.lock().unwrap());
         let (mut of_microphone, mut of_app, mut voice, mut quiets) = (vec![], vec![], vec![], vec![]);
@@ -264,7 +301,7 @@ mod tests {
         let microphone = plays(speech(2, 1), began, (1, 16_000., 1));
         let recording = Recording::hear(began, microphone, None::<Fake>, move |event| seen.lock().unwrap().push(event));
         wait(600);
-        recording.stop();
+        recording.stop(now());
         let events = events.lock().unwrap();
         let heard =
             |event: &Event| if let Event::Microphone(Heard::Audio(chunk)) = event { Some(chunk.clone()) } else { None };
@@ -283,7 +320,7 @@ mod tests {
         let microphone = plays(vec![0.2; 32_000], began, (1, 48_000., 1));
         let recording = Recording::hear(began, microphone, Some(of_app), move |event| seen.lock().unwrap().push(event));
         wait(600);
-        recording.stop();
+        recording.stop(now());
         let events = events.lock().unwrap();
         let end = |of: fn(&Event) -> Option<&Chunk>| events.iter().filter_map(of).map(Chunk::end).max();
         let microphone =
@@ -291,5 +328,19 @@ mod tests {
         let app = end(|event| if let Event::App(Heard::Audio(chunk)) = event { Some(chunk) } else { None });
         let voice = end(|event| if let Event::Voice(chunk) = event { Some(chunk) } else { None });
         assert!(microphone.is_some() && microphone == app && voice == microphone, "{microphone:?} {app:?} {voice:?}");
+    }
+
+    #[test]
+    fn the_echo_goes_from_a_recording_too() {
+        const SECOND: usize = 16_000;
+        let (app, mut person) = (speech(1, 16), speech(2, 16));
+        person[..14 * SECOND].fill(0.);
+        let echo = room(&app, 100 * 16);
+        let heard: Vec<f32> = echo.iter().zip(&person).map(|(echo, person)| echo + person + 1e-4).collect();
+        let clear = clear_again(&heard, &app);
+        assert_eq!(clear.len(), heard.len());
+        let (alone, both) = (10 * SECOND..14 * SECOND, 14 * SECOND + SECOND / 2..16 * SECOND);
+        assert!(decibels(energy(&echo[alone.clone()]) / energy(&clear[alone])) > 20.);
+        assert!(share(&clear[both.clone()], &person[both]) > 0.8);
     }
 }

@@ -13,14 +13,20 @@ use steno_store::CallId;
 /// What the Engine of a Call asks for. Nothing here may wait: the answers come later, as [`Input`]. A test brings its own.
 pub trait Parts {
     fn time(&self) -> SystemTime;
-    /// Records the microphone, and this app when there is one. [`Input::Sound`] counts from this call, and
-    /// [`Input::Stopped`] comes after the last of it.
-    fn record(&mut self, app: Option<&str>) -> Result<(), steno_mac::Error>;
-    fn stop_recording(&mut self);
+    /// Records the microphone, and this app when there is one. Gives the moment that every place in [`Input::Sound`] counts
+    /// from, on the clock of the [`Gate`](super::Gate). [`Input::Stopped`] comes after the last of it. Both get this
+    /// number.
+    fn record(&mut self, call: u64, app: Option<&str>) -> Result<u64, steno_mac::Error>;
+    /// Ends it at this moment, which can be a little ago.
+    fn stop_recording(&mut self, at: u64);
     fn is_open(&self, app: &str) -> bool;
 
-    /// Starts a stream of the speech models for a Source of this Call.
-    fn listen(&mut self, stream: u64, source: (CallId, SourceId), is_alone: bool, from: u64);
+    /// The microphone from the disk without what the app played meanwhile. Both begin at the same moment.
+    fn clear_again(&self, microphone: &[f32], app: &[f32]) -> Vec<f32>;
+    /// Whether the model is there that hears who is who.
+    fn tells_people_apart(&self) -> bool;
+    /// Starts a stream of the speech models for a Source of this Call. `is_several` asks who is who in it.
+    fn listen(&mut self, stream: u64, source: (CallId, SourceId), is_several: bool, from: u64);
     fn hear(&mut self, stream: u64, samples: &[f32]);
     /// [`Input::Ended`] comes after its last words.
     fn finish(&mut self, stream: u64);
@@ -54,7 +60,7 @@ pub enum Pressure {
 /// Where a text model is.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TextModel {
-    /// A GGUF file, for a llama server on this Mac.
+    /// A GGUF file, for a llama server on this Mac. No other one gets text of a Call, see [`servers`](super::mac::servers).
     Local(PathBuf),
     /// The owner's own Claude Code or Codex.
     ClaudeCode,

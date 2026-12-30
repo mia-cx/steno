@@ -40,7 +40,7 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 ## The window of a Call
 
 - A window of its own, 1020 by 720 points and never smaller than 640 by 440, so a Call can stay beside other work. Each Call opens in its own.
-- The header holds the title, one line under it and at most three buttons. That line has a fixed place, so nothing moves when something goes wrong. It shows how long the Call takes and only the most important thing beside that: a full disk, then missing sound, a mute, the reminder, and last that the mute of the app can't be read.
+- The header holds the title, one line under it and at most three buttons. That line has a fixed place, so nothing moves when something goes wrong. It shows how long the Call takes and only the most important thing beside that: a full disk, then missing sound, a mute, the reminder, and last that the mute of the app can't be read. Whether the owner's microphone is in the Call stands beside the time in all of these, as a sign.
 - End Call is the only blue button while a Call runs. Before the first word it is Copy Sentence, in the empty transcript.
 - The transcript shows a name only when somebody else begins, with the moment beside it. Lines are at most 720 points wide. Uncertain words are grey and come after the certain ones.
 - A selection highlights exactly what Copy gives, names included. A turn that is cleaned while the selection ends in it keeps its raw text until the selection is gone.

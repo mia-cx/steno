@@ -33,6 +33,7 @@ use std::{
 };
 
 use regex::{Captures, Regex};
+use serde::{Deserialize, Serialize};
 
 pub use countries::Country;
 use known::Known;
@@ -41,7 +42,7 @@ use numbers::Finder;
 use text::{Readable, Span, regex};
 
 /// A kind of private detail, which the owner can turn on or off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Kind {
     Password,
     /// Keys and other long codes.
@@ -160,6 +161,9 @@ fn key(stand_in: &str) -> String {
 
 /// The stand-ins of one Call or one request. Only text that's exactly the same gets the same one, because otherwise it
 /// isn't clear what to put back. So "Pieter" and "Pieter Jansen" have two.
+///
+/// A copy puts back what was hidden until it was made, whatever happens to the first one.
+#[derive(Clone)]
 pub struct Session {
     redactor: Redactor,
     people: People,
@@ -173,6 +177,34 @@ pub struct Session {
 }
 
 impl Session {
+    /// Always hides this from now on wherever it stands alone, also when nothing around it says what it is. This is for
+    /// what is known to be private already: somebody who is there, or what a model got to see as a stand-in before. A
+    /// name also counts in parts, but only with its capitals, because "Will" is a word too. Kinds that aren't hidden stay
+    /// as they are.
+    pub fn insist(&mut self, detail: &str, kind: Kind) {
+        if self.redactor.finders.iter().all(|(there, _)| *there != kind) {
+            return;
+        }
+        self.known.insist(detail.trim(), kind);
+        if kind == Kind::Name {
+            let parts = detail.split_whitespace().filter(|part| part.starts_with(char::is_uppercase));
+            parts.filter(|part| part.chars().count() > 1).for_each(|part| self.known.insist(part, kind));
+        }
+    }
+
+    /// The details that [`restore`](Self::restore) puts in this answer, for [`insist`](Self::insist).
+    pub fn details_in(&self, answer: &str) -> Vec<(Kind, String)> {
+        let detail = |found: regex::Match| {
+            let key = key(found.as_str());
+            let kind = Kind::ALL.into_iter().find(|kind| key.starts_with(&self::key(&format!("[{}", kind.label()))))?;
+            Some((kind, self.details.get(&key)?.clone()))
+        };
+        let mut found: Vec<_> = STAND_IN.find_iter(answer).filter_map(detail).collect();
+        found.sort_by(|one, other| (one.0.label(), &one.1).cmp(&(other.0.label(), &other.1)));
+        found.dedup();
+        found
+    }
+
     /// The text with a stand-in for each private detail. What was hidden before is found again where it stands alone,
     /// unless it can be an ordinary word. A name is also found without the rest of it, and without capitals.
     pub fn hide(&mut self, text: &str) -> String {

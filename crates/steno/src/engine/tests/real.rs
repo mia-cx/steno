@@ -43,6 +43,8 @@ impl World for Real {
         Ok(())
     }
 
+    fn key_is_known(&mut self) {}
+
     fn stop_recording(&mut self) {
         (self.released, self.steps) = (Instant::now(), Vec::new());
         // It comes after the sound that is in the inbox already, as it does with a real microphone.
@@ -173,7 +175,7 @@ impl Studio {
         let folders = Folders { store, models: models.clone(), log: Log::to(folder.path().join("steno.log")) };
         let keys = Arc::new(Keys::new(folder.path().join("keys")));
         let engine = thread::spawn(move || {
-            let mac = Mac::new(helper, models, PathBuf::from("/dev/null"), 0, answers.clone(), window);
+            let mac = Mac::new(helper, models, PathBuf::from("/dev/null"), 0, Arc::default(), answers.clone(), window);
             let world = Real {
                 mac,
                 inbox: answers,

@@ -18,7 +18,10 @@ use gpui_kit::{
     *,
 };
 use std::collections::BTreeMap;
-use steno_core::call::{Phase, Room};
+use steno_core::{
+    call::{Phase, Room},
+    transcript::TurnId,
+};
 use steno_notes::{Kind, Line, LineId};
 
 pub struct NotesPane {
@@ -33,6 +36,8 @@ pub struct NotesPane {
 
 struct Editing {
     what: What,
+    /// The line as it was, because a model can take it away meanwhile.
+    before: Option<Line>,
     text: Entity<InputState>,
     _done: Subscription,
 }
@@ -63,11 +68,11 @@ impl NotesPane {
 
     fn edit(&mut self, what: What, window: &mut Window, cx: &mut Context<Self>) {
         self.save(cx);
-        let line = |id| self.page.read(cx).notes.lines().iter().find(|line| line.id == id).map(Line::to_string);
-        let now = match what {
-            What::Line(id) => line(id).unwrap_or_default(),
-            What::New(_) => String::new(),
+        let before = match what {
+            What::Line(id) => self.page.read(cx).notes.lines().iter().find(|line| line.id == id).cloned(),
+            What::New(_) => None,
         };
+        let now = before.as_ref().map(Line::to_string).unwrap_or_default();
         let text = cx.new(|cx| InputState::new(window, cx).default_value(now));
         text.update(cx, |text, cx| text.focus(window, cx));
         let done = cx.subscribe_in(&text, window, |this, _, event, window, cx| match event {
@@ -75,14 +80,17 @@ impl NotesPane {
             InputEvent::Blur => this.save(cx),
             _ => {}
         });
-        self.editing = Some(Editing { what, text, _done: done });
+        self.editing = Some(Editing { what, before, text, _done: done });
         cx.notify();
     }
 
     /// Ends the change with the keyboard, which goes back to where it was.
     fn finish(&mut self, is_kept: bool, window: &mut Window, cx: &mut Context<Self>) {
         let line = match self.editing.as_ref().map(|editing| editing.what) {
-            Some(What::Line(id)) => self.lines.get(&id),
+            // A line that is gone can't have the keyboard.
+            Some(What::Line(id)) if self.page.read(cx).notes.lines().iter().any(|line| line.id == id) => {
+                self.lines.get(&id)
+            }
             _ => None,
         };
         window.focus(&line.unwrap_or(&self.focus).clone(), cx);
@@ -94,17 +102,23 @@ impl NotesPane {
 
     /// Keeps what was typed. A line without any text is removed.
     fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(Editing { what, text, .. }) = self.editing.take() else { return };
+        let Some(Editing { what, before, text, .. }) = self.editing.take() else { return };
         let (page, text) = (self.page.read(cx), text.read(cx).value().trim().to_owned());
+        let is_same = before.as_ref().is_some_and(|before| before.to_string() == text);
+        let line = |id| page.notes.lines().iter().find(|line| line.id == id);
         let wish = match what {
             What::New(kind) => (!text.is_empty()).then_some(Wish::AddNote(page.id, kind, text)),
+            What::Line(_) if is_same => None,
             What::Line(id) if text.is_empty() => Some(Wish::RemoveNote(page.id, id)),
-            What::Line(id) => {
-                let line = page.notes.lines().iter().find(|line| line.id == id && line.to_string() != text);
+            What::Line(id) => match line(id) {
                 // Who and when are in the text now, so the owner can change those too.
-                line.map(|line| Line { text, who: String::new(), when: String::new(), ..line.clone() })
-                    .map(|line| Wish::EditNote(page.id, Box::new(line)))
-            }
+                Some(line) => {
+                    let line = Line { text, who: String::new(), when: String::new(), ..line.clone() };
+                    Some(Wish::EditNote(page.id, Box::new(line)))
+                }
+                // A model made one of this line and another while the owner typed. Their words are their own line then.
+                None => before.map(|before| Wish::AddNote(page.id, before.kind, text)),
+            },
         };
         if let Some(wish) = wish {
             self.steno.clone().send(Action::Call(wish), cx);
@@ -128,7 +142,11 @@ impl NotesPane {
         };
         let lines = self.page.read(cx).notes.lines().iter().filter(|line| line.kind == kind).cloned();
         let lines: Vec<_> = lines.collect::<Vec<_>>().into_iter().map(|line| self.line(line, cx)).collect();
-        let new = self.editing.as_ref().filter(|editing| editing.what == What::New(kind));
+        let is_gone = |id| self.page.read(cx).notes.lines().iter().all(|line| line.id != id);
+        let new = self.editing.as_ref().filter(|editing| match (editing.what, &editing.before) {
+            (What::Line(id), Some(before)) => before.kind == kind && is_gone(id),
+            (what, _) => what == What::New(kind),
+        });
         let new = new.map(|editing| div().py(px(3.)).child(field(&editing.text, add)));
         let plus = Button::new(title)
             .ghost()
@@ -164,10 +182,9 @@ impl NotesPane {
             return div().flex().gap(px(6.)).py(px(3.)).child(field).child(remove).into_any_element();
         }
         let text = line.to_string();
-        let said = line.turns.last().map(|turn| {
-            let turn = *turn;
-            link(("said", u64::from(id.0)), clock(line.at), look)
-                .accessibility_label(format!("Go to {} in the transcript", clock(line.at)))
+        let said = said_at(&line, self.page.read(cx)).map(|(turn, at)| {
+            link(("said", u64::from(id.0)), clock(at), look)
+                .accessibility_label(format!("Go to {} in the transcript", clock(at)))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(Jump(turn))))
         });
         div()
@@ -199,6 +216,13 @@ impl NotesPane {
             .child(div().flex_none().pt(px(5.)).children(said))
             .into_any_element()
     }
+}
+
+/// The turn that a line leads to, and when that began. A line can have several turns in any order, and its own time belongs
+/// to one of them.
+pub fn said_at(line: &Line, page: &Page) -> Option<(TurnId, u64)> {
+    let turns = line.turns.iter().filter_map(|id| page.turn(*id)).map(|turn| (turn.id, turn.start));
+    turns.min_by_key(|(_, start)| start.abs_diff(line.at))
 }
 
 impl EventEmitter<PanelEvent> for NotesPane {}

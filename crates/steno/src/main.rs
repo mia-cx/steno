@@ -14,7 +14,6 @@ mod made_up;
 mod menu;
 mod models;
 mod state;
-mod tab;
 mod texts;
 mod window;
 
@@ -228,6 +227,7 @@ fn demo(scene: &str, cx: &mut App) -> Steno {
 
 /// Joins the window with the Engine, which runs on a thread of its own until Steno quits.
 fn real(again: u32, cx: &mut App) -> Steno {
+    let gate = Arc::new(calls::Gate::default());
     let folder = std::env::home_dir().unwrap_or_default().join("Library/Application Support/Steno");
     let keys: engine::Keys = Arc::new(PasswordStore);
     #[cfg(feature = "driver")]
@@ -235,7 +235,7 @@ fn real(again: u32, cx: &mut App) -> Steno {
     let models = std::env::var_os("STENO_MODELS").map_or_else(|| folder.join("models"), PathBuf::from);
     let (inbox, input) = channel();
     let (window, mut updates) = mpsc::unbounded();
-    let answers = inbox.clone();
+    let (answers, for_engine) = (inbox.clone(), gate.clone());
     // Goes away together with the Engine.
     let (is_there, has_left) = futures::channel::oneshot::channel::<()>();
     std::thread::spawn(move || {
@@ -244,7 +244,7 @@ fn real(again: u32, cx: &mut App) -> Steno {
         let _ = std::fs::create_dir_all(&folder);
         let log = folder.join("steno.log");
         let folders = Folders { log: Log::to(log.clone()), store: folder, models: models.clone() };
-        let world = Mac::new(helper(), models, log, again, answers, window);
+        let world = Mac::new(helper(), models, log, again, for_engine, answers, window);
         let memory = NSProcessInfo::processInfo().physicalMemory() >> 30;
         Engine::new(world, folders, keys, memory).run(&input);
     });
@@ -262,11 +262,11 @@ fn real(again: u32, cx: &mut App) -> Steno {
         }
     })
     .detach();
-    cx.set_global(Leaves(inbox.clone()));
+    cx.set_global(Leaves(inbox.clone(), gate.clone()));
 
     let state = cx.new(|_| State::default());
     let shown = cx.new(|_| Shown::default());
-    let mut keys = TalkKeys::new(inbox.clone());
+    let mut keys = TalkKeys::new(inbox.clone(), gate.clone());
     let (for_state, for_bar) = (state.clone(), shown.clone());
     let watch = {
         let inbox = inbox.clone();
@@ -303,11 +303,17 @@ fn real(again: u32, cx: &mut App) -> Steno {
         }
     })
     .detach();
-    Steno::new(state, shown, move |action, _| drop(inbox.send(Input::Action(action))))
+    Steno::new(state, shown, move |action, _| {
+        // The moment of the click counts, and not the one when the Engine gets to it.
+        if let Action::Call(wish) = &action {
+            gate.hear(wish);
+        }
+        let _ = inbox.send(Input::Action(action));
+    })
 }
 
 /// Tells the Engine to finish. It can still need the main thread, to give the clipboard back.
-struct Leaves(Sender<Input>);
+struct Leaves(Sender<Input>, Arc<calls::Gate>);
 
 impl Global for Leaves {}
 
@@ -353,7 +359,8 @@ fn ask_to_leave(cx: &mut App) {
 
 /// Quits once the last sound is kept and the text that is on its way has landed. The windows go at once.
 fn leave(cx: &mut App) {
-    let Some(Leaves(engine)) = cx.try_global::<Leaves>() else { return cx.quit() };
+    let Some(Leaves(engine, gate)) = cx.try_global::<Leaves>() else { return cx.quit() };
+    gate.end();
     if engine.send(Input::Quit).is_err() {
         return cx.quit();
     }
@@ -390,12 +397,15 @@ struct TalkKeys {
 }
 
 impl TalkKeys {
-    fn new(inbox: Sender<Input>) -> Self {
+    fn new(inbox: Sender<Input>, gate: Arc<calls::Gate>) -> Self {
         let send = inbox.clone();
         let on_press = move |shortcut, press| {
             let input = match press {
                 Press::Down if shortcut == escape() => Input::Escape,
-                Press::Down => Input::Press,
+                Press::Down => {
+                    gate.key_down();
+                    Input::Press
+                }
                 Press::Up if shortcut == escape() => return,
                 Press::Up => Input::Release,
             };

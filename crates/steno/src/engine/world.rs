@@ -21,6 +21,8 @@ pub trait World {
     /// comes after the last of it, also when the next one is recorded already.
     fn record(&mut self, id: Id) -> Result<(), steno_mac::Error>;
     fn stop_recording(&mut self);
+    /// What the key to talk meant is clear now. Until then, the voice of the owner waits in front of a Call.
+    fn key_is_known(&mut self);
 
     fn load_speech(&mut self, models: &Path);
     fn unload_speech(&mut self);

@@ -479,3 +479,18 @@ fn the_owner_can_delete_something_tab_learned() {
     store.delete_learned(first).unwrap();
     assert_eq!(store.learned::<(String, u32)>().unwrap(), [(second, ("taken".into(), 2))]);
 }
+
+/// Only a state that is certain may open the microphone again after a crash.
+#[test]
+fn nobody_is_sure_of_a_call_whose_state_is_changing() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder);
+    let call = store.start_call("Plan", day(0)).unwrap();
+    let sure = store.sure();
+    assert!(!sure.is_sure(call));
+    sure.vouch(call).unwrap();
+    assert!(open(&folder).sure().is_sure(call) && !sure.is_sure(CallId(call.0 + 1)));
+    sure.doubt().unwrap();
+    sure.doubt().unwrap();
+    assert!(!sure.is_sure(call));
+}

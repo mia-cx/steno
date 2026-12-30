@@ -123,6 +123,8 @@ fn empty(id: CallId, title: &str, took: u64) -> Page {
         notes: Notes::default(),
         papers: Vec::new(),
         status: None,
+        is_late: false,
+        wants_notes: false,
         people: Vec::new(),
     }
 }
@@ -178,7 +180,7 @@ fn named(speakers: &Speakers, speaker: u32, name: &str) -> Speakers {
 fn paper(text: &str, work: Work) -> Paper {
     let mut draft = Draft::new("a mail to Sam");
     draft.edit(text);
-    Paper { name: "a mail to Sam.md".into(), draft, work }
+    Paper { name: "a mail to Sam.md".into(), draft, hidden: Vec::new(), work }
 }
 
 const MAIL: &str = "# The garden\n\nHi Sam,\n\nThis is what we decided:\n\n- The beds go **along the wall**, so the path stays free.\n- I order larch for three beds before Friday.\n- The pond waits until next year.\n\nCould you keep track of the sun in that corner every weekend?\n";
@@ -204,7 +206,23 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
             page.status = Some(Status { reminds: true, ..status(Phase::Recording) });
         }
         "remind" => now.reminds = true,
+        "waits" => {
+            page = garden(CallId(1), "Garden plans");
+            (page.notes, page.wants_notes) = (Notes::default(), true);
+            state.update(cx, |state, cx| {
+                state.downloaded.remove(&Package::Notes);
+                cx.notify();
+            });
+        }
         "muted" => now.muted_by = Some(MutedBy::Steno),
+        "dictates" => {
+            now.muted_by = Some(MutedBy::Dictation);
+            // Before the Speakers model was there.
+            let id = TurnId { source: SourceId(APP), number: 90 };
+            let speaker = SpeakerId { source: id.source, number: SpeakerId::OPEN };
+            let text = "Can everybody hear me now?".to_owned();
+            page.apply(heard(Turn { id, speaker, start: at(233), end: at(235), text }, true, ""));
+        }
         "lost" => now.trouble.push(Trouble::Lost(SourceId(APP), Lost::NoSound)),
         "forbidden" => now.trouble.push(Trouble::Lost(SourceId(OWNER), Lost::NoPermission)),
         "full" => now.trouble.push(Trouble::DiskFull),
@@ -349,7 +367,8 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
         Wish::EditNote(call, line) => edit_notes(call, |notes| notes.edit(*line), cx),
         Wish::RemoveNote(call, line) => edit_notes(call, |notes| notes.remove(line), cx),
         Wish::Draft(call, asked) => {
-            let new = Paper { name: format!("{asked}.md"), draft: Draft::new(&asked), work: Work::Runs };
+            let new =
+                Paper { name: format!("{asked}.md"), draft: Draft::new(&asked), hidden: Vec::new(), work: Work::Runs };
             change_call(call, Change::Paper(new.clone()), cx);
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
