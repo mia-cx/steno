@@ -184,6 +184,8 @@ final class MadeUpPermissions: Permissions, @unchecked Sendable {
     let cleaner = MadeUpCleaner()
     let phone = MadeUpPhone()
     let permissions = MadeUpPermissions()
+    /// How long the app waits before it tries something again.
+    var retry = Duration.milliseconds(20)
 
     init(_ speech: MadeUpSpeech, microphone: MadeUpMicrophone = MadeUpMicrophone()) {
         (self.speech, self.microphone) = (speech, microphone)
@@ -204,7 +206,7 @@ final class MadeUpPermissions: Permissions, @unchecked Sendable {
     /// The app before it has begun. With a store that is open already, it's the same app started again.
     func desk(_ steno: Steno? = nil) throws -> Desk {
         Desk(steno: try steno ?? open(), microphone: microphone, speech: speech, cleaner: cleaner, permissions: permissions, phone: phone,
-            retry: .milliseconds(20))
+            retry: retry)
     }
 }
 

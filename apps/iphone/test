@@ -3,5 +3,5 @@
 set -euo pipefail
 BUILD="${STENO_BUILD_DIR:-/Volumes/Daedalus/steno-scratch}"
 free=$(df -g "$BUILD" | awk 'END { print $4 }')
-if (( free < 6 )); then echo "Only $free GiB is free on this disk. Nothing started." >&2; exit 1; fi
+if (( free < 4 )); then echo "Only $free GiB is free on this disk. Nothing started." >&2; exit 1; fi
 exec lockf -k "$BUILD/build.lock" swift test -j 4 --package-path "$(dirname "$0")/Core" --scratch-path "$BUILD/iphone-build/swift" "$@"
