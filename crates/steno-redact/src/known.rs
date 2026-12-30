@@ -12,13 +12,14 @@ use crate::{
 /// With fewer characters, a text is too often something else.
 const LEAST_CHARACTERS: usize = 6;
 
-/// The details of a session that can't be ordinary words.
-#[derive(Default)]
+/// The details of a session that can't be ordinary words, and those that are private anyway.
+#[derive(Clone, Default)]
 pub struct Known {
     /// By their first word, because there can be hundreds.
     by_word: HashMap<String, Vec<Detail>>,
 }
 
+#[derive(Clone)]
 struct Detail {
     /// Quotes, dots and such around it, which don't have to be there the next time.
     before: String,
@@ -37,7 +38,20 @@ impl Known {
         if !core.contains(is_odd) || core.chars().count() < LEAST_CHARACTERS {
             return;
         }
-        let (before, behind) = (&detail[..start], &detail[start + core.len()..]);
+        self.add((&detail[..start], core, &detail[start + core.len()..]), kind);
+    }
+
+    /// Remembers a detail whatever it looks like.
+    pub fn insist(&mut self, detail: &str, kind: Kind) {
+        // What starts with a symbol is found by its first word.
+        let start = detail.find(char::is_alphanumeric).unwrap_or(detail.len());
+        let core = detail[start..].trim_end_matches(|character: char| !character.is_alphanumeric());
+        if !core.is_empty() {
+            self.add((&detail[..start], core, &detail[start + core.len()..]), kind);
+        }
+    }
+
+    fn add(&mut self, (before, core, behind): (&str, &str, &str), kind: Kind) {
         let word = core.split(|character: char| !character.is_alphanumeric()).next().unwrap_or(core);
         let same_word = self.by_word.entry(word.to_owned()).or_default();
         if !same_word.iter().any(|known| (&*known.before, &*known.core, &*known.behind) == (before, core, behind)) {
