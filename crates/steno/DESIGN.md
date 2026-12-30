@@ -57,9 +57,11 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 - A draft shows as finished text. Edit shows its Markdown, and PDF saves it for paper once it is written.
 - Delete takes a draft away with its pane. Undo floats over the window for half a minute.
 - New asks in one line what it should be, for a draft and for a whiteboard.
-- A whiteboard has boxes, groups and arrows, and nothing else to choose from. It opens at a size that can be read, from the top left corner. Scrolling moves it, a pinch zooms, and Show All shrinks it until everything is in sight.
-- A double click writes in a box, on an arrow or on the name of a group, and beside them it adds a box. A box that is hovered or selected shows a dot on every side, and dragging one draws an arrow. A click with the other button has the same things in words.
-- The keyboard goes from box to box. The arrow keys move one, Shift moves it further, Return writes in it and Delete takes it away. A group takes along what is in it.
-- All letters that are written in one go are one thing to undo.
-- The names of groups lie above everything, and the words on an arrow make room for them.
+- A whiteboard feels like Excalidraw: the same letters and numbers for the tools, scroll to move, pinch or ⌘ and scroll to zoom, Space to pull it. It opens at a size that can be read, from the top left corner, and Show All shrinks it until everything is in sight.
+- The tools are in one bar at the bottom. Right above it is a second one with all that can be chosen for what is selected, or for what the tool draws next: color, fill, line, order, and align from two things on. Nothing opens a menu, and nothing stands at the selection, because there is always something beside it.
+- What was chosen last is also what the next thing gets. After a shape the hand selects again, and only the pen, the eraser and the hand stay.
+- A selected thing has a thin line in the accent color a little outside of it, that follows its corners. A line or an arrow only shows its grips. More things have one frame around all, and a faint line each.
+- In the dark, all colors of a board turn around as in Excalidraw, so its files look the same in both. Images keep their colors.
+- With the keyboard, Tab goes through everything as somebody reads. The arrow keys move a thing a little and with Shift further, Return writes in it, and Return with a tool puts something new in the middle. VoiceOver says what a thing is, what it says, and what its arrows go to.
+- All letters that are written in one go are one thing to undo, and so is all that an agent did in one go.
 - The sentence about the recording is in the first language of the Mac that Steno knows, English or Dutch. The owner can change it in Settings, and an empty field brings Steno's own back.

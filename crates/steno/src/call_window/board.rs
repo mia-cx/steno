@@ -339,6 +339,13 @@ impl BoardPane {
         [f32::from(self.bounds.size.width).into(), f32::from(self.bounds.size.height).into()]
     }
 
+    /// The room above the tools.
+    fn free_room(&self) -> Spot {
+        const TOOLS: f64 = 50.;
+        let [width, height] = self.room();
+        [width, (height - TOOLS).max(1.)]
+    }
+
     fn middle(&self) -> Spot {
         self.now().to_board(self.room().map(|side| side / 2.))
     }
@@ -349,8 +356,8 @@ impl BoardPane {
 
     fn now(&self) -> View {
         match self.looks {
-            Looks::First => View::first(self.whole(), self.room()),
-            Looks::All => View::all(self.whole(), self.room()),
+            Looks::First => View::first(self.whole(), self.free_room()),
+            Looks::All => View::all(self.whole(), self.free_room()),
             Looks::Here(view) => view,
         }
     }
@@ -362,7 +369,7 @@ impl BoardPane {
 
     fn look_at_selection(&mut self) {
         if let Some(bounds) = self.shown.bounds(&self.selected) {
-            self.looks = Looks::Here(self.now().showing(bounds, self.room()));
+            self.looks = Looks::Here(self.now().showing(bounds, self.free_room()));
         }
     }
 

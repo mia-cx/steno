@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::json;
 use steno_board::{Agent, ArrowChange, Board, BoxChange, Change, Outcome, Step, Thing};
 
@@ -14,7 +14,7 @@ use crate::{
     words::{one_line, words},
 };
 
-pub(crate) const DRAW: &str = r#"You draw a whiteboard from a conversation: boxes with short texts, and arrows between them. You get the board so far, the notes and a part of the transcript. Return only what has to change. If the board is right already, all lists are empty. Use only what was said, and only what belongs to what the board is about. Where the speakers changed their mind, the board only shows where they ended up. Every thing has one box.
+const DRAW: &str = r#"You draw a whiteboard from a conversation: boxes with short texts, and arrows between them. You get the board so far, the notes and a part of the transcript. Return only what has to change. If the board is right already, all lists are empty. Use only what was said, and only what belongs to what the board is about. Where the speakers changed their mind, the board only shows where they ended up. Every thing has one box.
 - boxes: a new box has a new name as its id, such as "a". To change a box, or the group that it is in, use its number. The text is at most six words, without a remark about the change. group is the name of the part or place that it belongs to, if the speakers named such parts, and otherwise empty. Such a part is only a group, and never a box too.
 - arrows: from and to are the ids of boxes. An arrow goes from what comes first, or from what sends or needs something, to the other. The text is at most three words, or empty.
 - remove: the numbers of the boxes that are not true any more, and arrows as "1>2"."#;
@@ -58,6 +58,26 @@ struct Arrow {
     text: String,
 }
 
+/// How a whiteboard was kept before there was a drawing board, as far as a [`Sketch`] goes on from it.
+#[derive(Deserialize)]
+pub struct OldWhiteboard {
+    asked: String,
+    /// A file in the [JSON Canvas](https://jsoncanvas.org) format.
+    canvas: serde_json::Value,
+    /// What the owner wrote and what they moved, by its id.
+    owned: HashMap<String, IgnoredAny>,
+    put: HashMap<String, IgnoredAny>,
+    reader: Reader,
+}
+
+impl From<OldWhiteboard> for Sketch {
+    fn from(OldWhiteboard { asked, canvas, owned, put, reader }: OldWhiteboard) -> Self {
+        let drawing = steno_board::Drawing::from_canvas(&canvas.to_string()).unwrap_or_default();
+        let owners: Vec<_> = owned.into_keys().chain(put.into_keys()).collect();
+        Self { asked, board: Board::with_owners(drawing, &owners), reader }
+    }
+}
+
 impl Sketch {
     pub fn new(asked: &str) -> Self {
         Self::on(asked, Board::default())
@@ -66,10 +86,6 @@ impl Sketch {
     /// The same on a board that is there already.
     pub fn on(asked: &str, board: Board) -> Self {
         Self { asked: asked.into(), board, reader: Reader::default() }
-    }
-
-    pub(crate) fn going_on(asked: String, board: Board, reader: Reader) -> Self {
-        Self { asked, board, reader }
     }
 
     pub fn board(&self) -> &Board {

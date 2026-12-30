@@ -468,12 +468,12 @@ fn a_whiteboard_gets_a_file_once_its_call_is_over() {
     room.wish(Wish::Stop);
     room.wait(seconds(10));
     room.write_files();
-    let canvas = || {
+    let copy = || {
         let all = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().path());
         let path = all.into_iter().find(|path| path.extension().is_some_and(|end| end == "excalidraw"));
-        fs::read_to_string(path.expect("a canvas")).unwrap()
+        fs::read_to_string(path.expect("a copy")).unwrap()
     };
-    assert!(canvas().contains("Friday"));
+    assert!(copy().contains("Friday"));
     // The owner goes on with it afterwards.
     let board = room.page(call).papers[0].sheet.board().unwrap().board().drawing().clone();
     let id = board.find("Friday").unwrap().id().to_owned();
@@ -481,7 +481,7 @@ fn a_whiteboard_gets_a_file_once_its_call_is_over() {
     after.write(&id, "Saturday");
     room.wish(Wish::EditBoard(call, "the plan.excalidraw".into(), Step::between(&board, &after).into()));
     room.write_files();
-    assert!(canvas().contains("Saturday"));
+    assert!(copy().contains("Saturday"));
 }
 
 #[test]
@@ -731,12 +731,14 @@ fn a_card_number_that_the_owner_types_in_a_document_goes_nowhere() {
 /// The version that the owner had before kept whiteboards in another way.
 #[test]
 fn an_old_whiteboard_opens_as_a_board() {
-    let mut old = steno_notes::Whiteboard::new("the plan");
     let node =
         |id: &str, y: i64| json!({ "id": id, "type": "text", "text": id, "x": 0, "y": y, "width": 260, "height": 60 });
     let edge = json!({ "id": "e", "fromNode": "Tap", "toNode": "Beds", "label": "at six" });
-    let file = json!({ "nodes": [node("Tap", 0), node("Beds", 200)], "edges": [edge] });
-    old.edit(&file.to_string(), None).unwrap();
+    let old = json!({
+        "asked": "the plan", "canvas": { "nodes": [node("Tap", 0), node("Beds", 200)], "edges": [edge] },
+        "owned": { "Tap": null }, "put": {}, "gone": {}, "typing": null, "removed": [], "cut": [], "is_emptied": false,
+        "id_count": 3, "reader": { "position": {}, "round": 0, "limit": null },
+    });
     let kept = json!({ "board": old, "hidden": [["Name", "Will"]] });
     let paper = serde_json::from_value::<papers::Kept>(kept).unwrap().paper("the plan.canvas".into()).unwrap();
     let board = paper.sheet.board().unwrap().board();

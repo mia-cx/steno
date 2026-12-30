@@ -7,7 +7,7 @@ use steno_core::{
     transcript::{SourceId, TurnId},
     word_lists::WordLists,
 };
-use steno_notes::{Call, Error, Notes, Request, Said, Sketch, Whiteboard};
+use steno_notes::{Call, Error, Notes, OldWhiteboard, Request, Said, Sketch};
 
 const TALK: [&str; 3] = [
     "The shop sends every order to the mail server and to the stock list.",
@@ -169,17 +169,75 @@ fn a_big_board_still_fits() {
 
 #[test]
 fn a_whiteboard_from_before_goes_on_as_a_sketch() {
-    let (turns, notes) = (turns(&TALK), Notes::default());
-    let lists = WordLists::default();
-    let call = |count: usize| Call { turns: &turns[..count], lists: &lists, language: Some("English"), room: 4096 };
-    let mut old = Whiteboard::new("how an order goes");
-    let request = old.next(&call(1), &notes).unwrap();
-    let boxes = json!([a_box("a", "Shop", "Town"), a_box("b", "Mail server", "")]);
-    old.take(&request, &answer(boxes, json!([an_arrow("a", "b", "order")]), &[])).unwrap();
-    let mut canvas: Value = serde_json::from_str(&old.canvas()).unwrap();
-    let mail = canvas["nodes"].as_array_mut().unwrap().iter_mut().find(|node| node["text"] == "Mail server").unwrap();
-    mail["text"] = "Our mail server".into();
-    old.edit(&canvas.to_string(), None).unwrap();
+    let turns = turns(&TALK);
+    // The owner gave the mail server another text.
+    let old = json!({
+        "asked": "how an order goes",
+        "canvas": {
+            "nodes": [
+                {
+                    "id": "steno-3",
+                    "type": "group",
+                    "x": -30,
+                    "y": -30,
+                    "width": 320,
+                    "height": 120,
+                    "label": "Town"
+                },
+                {
+                    "id": "steno-1",
+                    "type": "text",
+                    "x": 0,
+                    "y": 0,
+                    "width": 260,
+                    "height": 60,
+                    "text": "Shop"
+                },
+                {
+                    "id": "steno-2",
+                    "type": "text",
+                    "x": 0,
+                    "y": 140,
+                    "width": 260,
+                    "height": 60,
+                    "text": "Our mail server"
+                }
+            ],
+            "edges": [
+                {
+                    "id": "steno-5",
+                    "fromNode": "steno-1",
+                    "toNode": "steno-2",
+                    "label": "order",
+                    "fromSide": "bottom",
+                    "toSide": "top"
+                }
+            ]
+        },
+        "owned": {
+            "steno-2": "Mail server"
+        },
+        "put": {},
+        "gone": {},
+        "typing": null,
+        "removed": [
+            "Mail server"
+        ],
+        "cut": [],
+        "is_emptied": false,
+        "id_count": 5,
+        "reader": {
+            "position": {
+                "0": [
+                    0,
+                    1
+                ]
+            },
+            "round": 2,
+            "limit": null
+        }
+    });
+    let old: OldWhiteboard = serde_json::from_value(old).unwrap();
 
     let mut sketch = Sketch::from(old);
     let read = sketch.board().read();

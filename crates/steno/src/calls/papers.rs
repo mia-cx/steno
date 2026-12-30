@@ -3,7 +3,7 @@ use super::{Answer, Change, Desk, Failure, Paper, Parts, Question, Sheet, Work, 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use steno_board::Step;
-use steno_notes::{Draft, Request, Sketch, Whiteboard};
+use steno_notes::{Draft, OldWhiteboard, Request, Sketch};
 use steno_redact::{Kind, Session};
 use steno_store::{Artifact, CallId};
 
@@ -43,7 +43,7 @@ pub struct Kept {
     sketch: Option<Sketch>,
     /// From before there was a drawing board.
     #[serde(default, skip_serializing)]
-    board: Option<Whiteboard>,
+    board: Option<OldWhiteboard>,
     hidden: Vec<(Kind, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     written: Option<Written>,
