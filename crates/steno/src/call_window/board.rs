@@ -20,7 +20,7 @@ use gpui_kit::{
     component::{
         Sizable,
         button::Button,
-        input::{InputEvent, Textarea, TextareaState},
+        input::{InputEvent, Position, Textarea, TextareaState},
         menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
@@ -55,8 +55,7 @@ pub struct BoardPane {
     sent: u64,
     done: Vec<Step>,
     undone: Vec<Step>,
-    /// `None` shows everything, also what comes later.
-    view: Option<View>,
+    looks: Looks,
     /// Where the board is in the window.
     bounds: Bounds<Pixels>,
     pull: Option<Pull>,
@@ -65,6 +64,15 @@ pub struct BoardPane {
     last_focused: Option<String>,
     focus: FocusHandle,
     _changes: Subscription,
+}
+
+/// What the owner looks at.
+enum Looks {
+    /// They did nothing yet. See [`View::first`].
+    First,
+    /// Everything, also what comes later.
+    All,
+    Here(View),
 }
 
 /// Something that the owner holds with the mouse.
@@ -110,7 +118,7 @@ impl BoardPane {
             sent: 0,
             done: Vec::new(),
             undone: Vec::new(),
-            view: None,
+            looks: Looks::First,
             bounds: Bounds::default(),
             pull: None,
             editor: None,
@@ -220,8 +228,13 @@ impl BoardPane {
     fn edit(&mut self, id: &str, is_new: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.finish(cx);
         let Some(text) = self.text_of(id) else { return };
+        let last = text.lines().last().unwrap_or_default().encode_utf16().count();
+        let end = Position::new(text.lines().count().saturating_sub(1) as u32, last as u32);
         let field = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
-        field.update(cx, |field, cx| field.focus(window, cx));
+        field.update(cx, |field, cx| {
+            field.focus(window, cx);
+            field.set_cursor_position(end, window, cx);
+        });
         let typed = cx.subscribe(&field, |this, field, event, cx| match event {
             InputEvent::Change => {
                 let Some(id) = this.editor.as_ref().map(|editor| editor.id.clone()) else { return };
@@ -273,19 +286,28 @@ impl BoardPane {
     }
 
     fn now(&self) -> View {
-        self.view.unwrap_or_else(|| View::all(self.drawing.whole(), self.room()))
+        match self.looks {
+            Looks::First => View::first(self.drawing.whole(), self.room()),
+            Looks::All => View::all(self.drawing.whole(), self.room()),
+            Looks::Here(view) => view,
+        }
     }
 
     /// What shows now stays where it is, while the owner works on it.
     fn stay(&mut self) {
-        self.view = Some(self.now());
+        self.looks = Looks::Here(self.now());
     }
 
     fn look_at(&mut self, id: &str) {
         let arrow = self.drawing.arrows.iter().find(|arrow| arrow.id == id).map(|arrow| arrow.label);
         let rect = arrow.or_else(|| self.drawing.find(id).map(|thing| thing.rect));
-        if let (Some(view), Some(rect)) = (self.view, rect) {
-            self.view = Some(view.showing(rect, self.room()));
+        if let Some(rect) = rect.filter(|_| !matches!(self.looks, Looks::All)) {
+            let now = self.now();
+            let view = now.showing(rect, self.room());
+            // What is in sight already moves nothing.
+            if view != now {
+                self.looks = Looks::Here(view);
+            }
         }
     }
 
@@ -298,7 +320,7 @@ impl BoardPane {
         let by = event.delta.pixel_delta(px(20.));
         let by: Spot = [by.x.into(), by.y.into()];
         let now = self.now();
-        self.view = Some(if event.modifiers.platform {
+        self.looks = Looks::Here(if event.modifiers.platform {
             now.zoomed((by[1] / 200.).exp(), self.spot(event.position))
         } else {
             now.moved(by)
@@ -351,7 +373,7 @@ impl BoardPane {
             this.add(middle, window, cx);
         }));
         let all = button("show all", "Show All").on_click(cx.listener(|this, _, _, cx| {
-            this.view = None;
+            this.looks = Looks::All;
             cx.notify();
         }));
         let controls = div().flex().items_center().gap(px(6.)).pr(px(4.));
@@ -360,9 +382,12 @@ impl BoardPane {
 
     /// The field in place of a text.
     fn field(&self, id: &str, name: &'static str, size: f32, line: f32) -> Option<AnyElement> {
+        /// The kit keeps this free on both sides, and then the text would jump.
+        const KIT: f32 = 4.;
         let editor = self.editor.as_ref().filter(|editor| editor.id == id)?;
-        let field = Textarea::new(&editor.field).appearance(false).size_full().p_0();
-        Some(field.text_size(px(size)).line_height(px(line)).aria_label(name).into_any_element())
+        let field = Textarea::new(&editor.field).xsmall().appearance(false).size_full().p_0();
+        let field = field.text_size(px(size)).line_height(px(line)).aria_label(name);
+        Some(div().flex_1().h_full().mx(px(-KIT)).child(field).into_any_element())
     }
 
     fn handle(&mut self, id: &str, cx: &mut Context<Self>) -> FocusHandle {
@@ -410,9 +435,10 @@ impl BoardPane {
             .track_focus(&self.handle(&id, cx))
             .aria_label(label)
             .flex()
-            .items_center()
             .size_full()
-            .p(px(10. * scale))
+            .px(px(10. * scale))
+            // As much as a box has above its first line, so one line stands in the middle.
+            .pt(px((Whiteboard::height("") as f32 - LINE) / 2. * scale))
             .overflow_hidden()
             .rounded(px(8. * scale))
             .border_1()
@@ -466,7 +492,7 @@ impl BoardPane {
     /// The name on a group, above everything that comes close to it.
     fn group_name(&mut self, group: &Thing, view: View, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (look, scale) = (Look::of(cx), view.scale);
-        let field = self.field(&group.id, "Name of the group", SMALL * scale, 18. * scale);
+        let field = self.field(&group.id, "Name of the group", SMALL * scale, 18. * scale - 2.);
         let is_field = field.is_some();
         let has_focus = self.handles.get(&group.id).is_some_and(|handle| handle.is_focused(window)) || is_field;
         let text = field.unwrap_or_else(|| div().truncate().child(group.text.clone()).into_any_element());
@@ -496,7 +522,7 @@ impl BoardPane {
 
     fn words(&mut self, arrow: &Arrow, view: View, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (look, scale) = (Look::of(cx), view.scale);
-        let field = self.field(&arrow.id, "Text on the arrow", SMALL * scale, 18. * scale);
+        let field = self.field(&arrow.id, "Text on the arrow", SMALL * scale, 18. * scale - 2.);
         let is_field = field.is_some();
         let has_focus = self.handles.get(&arrow.id).is_some_and(|handle| handle.is_focused(window)) || is_field;
         let is_empty = arrow.text.is_empty() && !is_field;
@@ -707,7 +733,7 @@ impl Render for BoardPane {
             }))
             .on_scroll(cx.listener(|this, event, _, cx| this.scroll(event, cx)))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
-                this.view = Some(this.now().zoomed(1. + event.delta, this.spot(event.position)));
+                this.looks = Looks::Here(this.now().zoomed(1. + event.delta, this.spot(event.position)));
                 cx.notify();
             }))
             .on_mouse_down(

@@ -21,6 +21,8 @@ const NAME: Spot = [12., 6.];
 /// Around everything when all of it shows.
 const MARGIN: f32 = 32.;
 const SCALES: [f32; 2] = [0.1, 2.];
+/// Texts are still easy to read at this one.
+const READABLE: f32 = 0.8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -163,7 +165,7 @@ fn width(words: &str) -> f32 {
 pub fn name(group: &Thing) -> Rect {
     let at = [0, 1].map(|way| group.rect.at[way] + NAME[way]);
     let room = (group.rect.size[0] - 2. * NAME[0]).max(LETTER);
-    Rect { at, size: [(width(&group.text) * 1.1 + 8.).min(room), SMALL_LINE] }
+    Rect { at, size: [(width(&group.text) * 1.15 + 14.).min(room), SMALL_LINE] }
 }
 
 impl Drawing {
@@ -263,6 +265,19 @@ impl View {
         Self { corner: [0, 1].map(|way| whole.middle()[way] - room[way] / 2. / scale), scale }
     }
 
+    /// Everything when that can be read, and otherwise as much as there is room for, from the top left corner.
+    pub fn first(whole: Option<Rect>, room: Spot) -> Self {
+        let all = Self::all(whole, room);
+        let scale = all.scale.max(READABLE);
+        let whole = whole.unwrap_or_default();
+        let corner = [0, 1].map(|way| {
+            let fits = whole.size[way] * scale + 2. * MARGIN <= room[way];
+            let middle = whole.middle()[way] - room[way] / 2. / scale;
+            if fits { middle } else { whole.at[way] - MARGIN / scale }
+        });
+        Self { corner, scale }
+    }
+
     pub fn to_screen(self, spot: Spot) -> Spot {
         [0, 1].map(|way| (spot[way] - self.corner[way]) * self.scale)
     }
@@ -348,6 +363,10 @@ mod tests {
             let (start, end) = (view.to_screen(whole.at), view.to_screen([2_500., 1_000.]));
             assert!([0, 1].iter().all(|way| start[*way] >= 0. && end[*way] <= room[*way]), "{start:?} {end:?}");
             assert!(view.scale <= 1.);
+            // At first it can be read, from the beginning.
+            let view = View::first(Some(whole), room);
+            let start = view.to_screen(whole.at);
+            assert!(view.scale >= READABLE && start.iter().all(|at| *at >= MARGIN - 0.01), "{start:?}");
         }
         let view = View { corner: [10., 20.], scale: 0.5 };
         let there = view.to_board([100., 100.]);

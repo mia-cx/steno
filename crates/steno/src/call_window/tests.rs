@@ -346,6 +346,11 @@ fn bounds(shown: &Screen, label: &str, cx: &mut TestAppContext) -> Bounds<Pixels
     all.iter().find(|it| it.label() == Some(label)).unwrap_or_else(|| panic!("no {label}")).bounds()
 }
 
+fn show_all(shown: &Screen, cx: &mut TestAppContext) {
+    shown.tab_to("Show All", cx);
+    shown.press("enter", cx);
+}
+
 const RAIN: &str = "Rain on the shed roof";
 const TAP: &str = "Tap in the kitchen";
 
@@ -424,6 +429,7 @@ fn the_keyboard_changes_a_whiteboard_and_takes_it_back(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn the_mouse_moves_boxes_and_draws_arrows(cx: &mut TestAppContext) {
     let shown = board(cx);
+    show_all(&shown, cx);
     let start = place(&shown, TAP, cx).unwrap();
     let there = bounds(&shown, TAP, cx);
     let to = there.center() + point(px(30.), px(24.));
@@ -443,28 +449,43 @@ fn the_mouse_moves_boxes_and_draws_arrows(cx: &mut TestAppContext) {
     assert_eq!(on_board(&shown, cx).len(), count + 1);
     assert!(shown.has("Arrow from Tap in the kitchen to Pond waits until next year", cx));
     // Beside every box, nothing comes of it.
-    let far = bounds(&shown, "how the water gets to the beds", cx).origin + point(px(3.), px(3.));
+    let far = shown.step(cx, |window, _| window.find("board").bounds()).origin + point(px(3.), px(3.));
     shown.step(cx, |window, cx| window.drag(handle, far, cx));
     assert_eq!(on_board(&shown, cx).len(), count + 1);
 }
 
 #[gpui_kit::test]
-fn all_of_a_whiteboard_can_be_seen_again(cx: &mut TestAppContext) {
+fn all_of_a_whiteboard_can_be_seen_at_once(cx: &mut TestAppContext) {
     let shown = board(cx);
+    let far = "Pond waits until next year";
+    let is_in_sight = |label: &str, cx: &mut TestAppContext| {
+        let board = shown.step(cx, |window, _| window.find("board").bounds());
+        let thing = bounds(&shown, label, cx);
+        board.contains(&thing.origin) && board.contains(&(thing.origin + point(thing.size.width, thing.size.height)))
+    };
+    // It begins where it can be read, and the pane is narrow.
+    assert!(!is_in_sight(far, cx));
     let there = bounds(&shown, RAIN, cx);
     let by = point(px(-40.), px(-60.));
     shown.step(cx, |window, cx| window.scroll("board", ScrollDelta::Pixels(by), cx));
-    let moved = bounds(&shown, RAIN, cx);
-    assert_eq!(moved.origin, there.origin + by);
-    shown.tab_to("Show All", cx);
-    shown.press("enter", cx);
-    assert_eq!(bounds(&shown, RAIN, cx), there);
+    assert_eq!(bounds(&shown, RAIN, cx).origin, there.origin + by);
+    // The keyboard takes what it reaches into sight.
+    shown.tab_to(far, cx);
+    assert!(is_in_sight(far, cx));
+    show_all(&shown, cx);
+    let page = shown.page(cx);
+    let file = step::file(page.papers[0].sheet.board().unwrap());
+    let boxes = step::things(&file, "nodes").filter(|node| step::text(node, "type") == "text");
+    for text in boxes.map(|node| step::text(node, "text")) {
+        assert!(is_in_sight(text, cx), "{text}");
+    }
 }
 
 /// The Engine answers a moment later, and a model changes the board meanwhile.
 #[gpui_kit::test]
 fn an_older_board_from_the_engine_takes_nothing_back(cx: &mut TestAppContext) {
     let shown = board(cx);
+    show_all(&shown, cx);
     shown.tab_to(TAP, cx);
     HELD.set(Some(Vec::new()));
     let there = bounds(&shown, TAP, cx);

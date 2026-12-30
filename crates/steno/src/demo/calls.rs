@@ -2,7 +2,7 @@
 //!
 //! `--demo call` is a Call that runs. These show it at other moments: `call-start`, `call-muted`, `call-lost`,
 //! `call-forbidden`, `call-full`, `call-small`, `call-ending`, `call-tidying`, `call-done`, `call-unfinished`, `call-draft`, `call-writing`,
-//! `call-failed` and `call-no-model`. `call-long` has two hours, and more words every moment.
+//! `call-failed`, `call-board`, `call-drawing` and `call-no-model`. `call-long` has two hours, and more words every moment.
 use crate::{
     calls::{Change, Page, Paper, Sheet, Wish, Work},
     change_call,
