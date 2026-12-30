@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::Connection;
 use tempfile::{NamedTempFile, TempDir};
 
 use crate::{CallId, Error, Result, Store, key::Id};
@@ -286,15 +286,7 @@ impl Store {
                     crate::remove_if_there(path)?;
                     self.forget_file(&name)?;
                 }
-                // On a disk that isn't there now, it can still come back.
-                Err(error) if error.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::exists) => {
-                    // Somebody can just be making it. They note it once more when it is there, and that waits for this.
-                    let step = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-                    if !path.exists() {
-                        self.forget_file(&name)?;
-                    }
-                    step.commit()?;
-                }
+                // What isn't there stays noted: its disk can come back, and somebody can just be making it.
                 _ => {}
             }
         }
