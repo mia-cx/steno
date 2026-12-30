@@ -157,6 +157,8 @@ struct Row {
     saved: Option<DictationId>,
     app: String,
     at: SystemTime,
+    /// Whether a model cleans its text.
+    cleans: bool,
 }
 
 /// Entries on Home that the store doesn't know at all are numbered down from the last number.
@@ -291,13 +293,13 @@ impl<W: World> Engine<W> {
                 }
             }
             Input::Cleaner(state) => {
-                self.state.model_trouble = match state {
+                let trouble = match state {
                     apple_model::State::Ready => None,
                     apple_model::State::NotOnThisMac => Some(ModelTrouble::NotOnThisMac),
                     apple_model::State::TurnedOff => Some(ModelTrouble::TurnedOff),
                     apple_model::State::Downloading => Some(ModelTrouble::Downloading),
                 };
-                self.is_changed = true;
+                self.is_changed |= std::mem::replace(&mut self.state.model_trouble, trouble) != trouble;
             }
             Input::Cleaned { ask, answer } => {
                 if let Err(error) = &answer
@@ -453,7 +455,7 @@ impl<W: World> Engine<W> {
         if !was_busy {
             self.last_id = id;
             let id_of_app = app.as_ref().map(|app| app.id.clone()).unwrap_or_default();
-            self.rows.insert(id, Row { saved: None, app: id_of_app, at: SystemTime::now() });
+            self.rows.insert(id, Row { saved: None, app: id_of_app, at: SystemTime::now(), cleans });
         }
         self.tell(Event::Pressed(press), now);
         if let Some(app) = app.filter(|app| self.state.app(&app.id).is_none()) {
@@ -574,6 +576,9 @@ impl<W: World> Engine<W> {
             microphone::Event::Device(name) => return self.tell(Event::Deaf(name.is_none()), now),
         };
         let Some(sound) = &mut self.sound else { return };
+        if self.rows.get(&sound.id).is_some_and(|row| row.cleans) {
+            self.world.wake_cleaner();
+        }
         // The disk comes before the models.
         let failed = sound.keep(&chunk);
         let chunk = sound.loudness.raise(&chunk);

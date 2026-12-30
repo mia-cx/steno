@@ -295,7 +295,8 @@ fn an_hour_of_dictating_leaves_memory_flat() {
         studio.dictate(sound, false, || {});
         (dictated, count) = (dictated + sound.len(), count + 1);
     }
-    // The first minutes fill what is kept for later, such as the memory of the graphics chip.
-    let (first, last) = (seen[2], seen[seen.len() - 1]);
-    assert!(last.0 < first.0 + 20 && last.1 < first.1 + 50, "{seen:?}");
+    // It goes up and down with the length of what is said, so the end is compared with the most of the first 20 minutes.
+    let most = |part: &[(u64, u64)]| part.iter().fold((0, 0), |most, now| (most.0.max(now.0), most.1.max(now.1)));
+    let ((app, helper), (app_later, helper_later)) = (most(&seen[..5]), most(&seen[5..]));
+    assert!(app_later < app + 20 && helper_later < helper + 50, "{seen:?}");
 }

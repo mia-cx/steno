@@ -34,7 +34,8 @@ pub trait World {
     /// Gives [`Input::Cleaned`].
     fn clean(&mut self, ask: u64, prompt: String);
     fn stop_cleaning(&mut self, ask: u64);
-    /// The model takes seconds for its first answer, so this lets it get ready. Gives [`Input::Cleaner`].
+    /// Keeps the model awake, so that its next answer comes sooner. This may be called for every bit of sound. Gives
+    /// [`Input::Cleaner`].
     fn wake_cleaner(&mut self);
 
     /// Gives [`Input::Place`].

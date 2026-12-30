@@ -29,8 +29,8 @@ use steno_mac::{
 };
 use steno_speech::{Helper, ModelFile, download};
 
-/// Apple's model stays ready about this long after an answer.
-const AWAKE: Duration = Duration::from_secs(60);
+/// Apple's model falls asleep about 5 seconds after it did something.
+const AWAKE: Duration = Duration::from_secs(3);
 
 pub struct Mac {
     inbox: Sender<Input>,
@@ -172,11 +172,7 @@ impl World for Mac {
         self.aside(|| {
             let state = apple_model::state();
             if state == apple_model::State::Ready {
-                let (done, waiting) = channel();
-                let _answering = apple_model::ask(INSTRUCTIONS, "New piece:\nHello.", move |_| {
-                    let _ = done.send(());
-                });
-                let _ = waiting.recv();
+                apple_model::wake(INSTRUCTIONS);
             }
             Input::Cleaner(state)
         });
