@@ -2,8 +2,8 @@
 
     python3 train.py <gguf> <base> <texts.json> <how many texts> <adapter.gguf> [setting=value ...]
 
-It learns from the latest texts, looks after every pass at the 100 texts that are kept for that, and keeps the best
-pass. The last line is JSON with what it took.
+It learns from the latest texts, looks now and then at the 100 texts that are kept for that, and writes the best state so
+far. The last line is JSON with what it took.
 """
 
 import json
@@ -19,17 +19,19 @@ import gguf
 import mlx.core as mx
 import mlx.optimizers as optim
 import numpy as np
-from mlx.utils import tree_flatten
+from mlx.utils import tree_flatten, tree_unflatten
 from mlx_lm.tuner.callbacks import TrainingCallback
-from mlx_lm.tuner.trainer import TrainingArgs, train
+from mlx_lm.tuner.trainer import TrainingArgs, evaluate, grad_checkpoint, train
 from mlx_lm.tuner.utils import linear_to_lora_layers
 
 from model import NAMES, load
 
 SETTINGS = {
-    "length": 512, "batch": 1, "layers": 16, "rank": 8, "scale": 2.0, "rate": 2e-4, "passes": 4, "checkpoint": 1,
-    # Seconds after which it stops with the best pass so far.
-    "most": 540,
+    "length": 512, "layers": 16, "rank": 8, "scale": 2.0, "rate": 2e-4, "passes": 1, "checkpoint": 1,
+    # Memory that MLX may keep for the next step, in GB.
+    "cache": 0.6,
+    # Seconds after which it stops. The same command goes on from there, and the exit code 75 says that it should.
+    "most": 420,
 }
 
 
@@ -65,28 +67,14 @@ def power():
 
 
 class Watch(TrainingCallback):
-    def __init__(self, model, most):
-        self.model, self.end = model, time.time() + most
-        self.best, self.losses, self.speeds, self.heat, self.kept = float("inf"), [], [], [], None
+    """Keeps an eye on speed and heat."""
+
+    def __init__(self):
+        self.speeds, self.heat = [], []
 
     def on_train_loss_report(self, info):
-        self.speeds.append(info["tokens_per_second"])
+        self.speeds.append(round(info["tokens_per_second"]))
         self.heat.append(power())
-
-    def on_val_loss_report(self, info):
-        loss = info["val_loss"]
-        self.losses.append(round(loss, 4))
-        if loss < self.best:
-            self.best = loss
-            self.kept = {name: mx.array(value) for name, value in tree_flatten(self.model.trainable_parameters())}
-        elif len(self.losses) > 2 and loss > self.best * 1.01:
-            raise Enough
-        if time.time() > self.end:
-            raise Enough
-
-
-class Enough(Exception):
-    pass
 
 
 def write(weights, rank, scale, path):
@@ -111,46 +99,84 @@ def main():
     settings = SETTINGS | {name: json.loads(value) for name, value in (change.split("=") for change in changes)}
     started = time.time()
     mx.random.seed(0)
-    np.random.seed(0)
     model, tokenizer = load(path, base)
+    # Enough to use a step's memory again in the next one. With less, a step takes a quarter longer.
+    mx.set_cache_limit(int(settings["cache"] * 1e9))
     model.freeze()
-    how = {"rank": settings["rank"], "scale": settings["scale"], "dropout": 0.0}
-    linear_to_lora_layers(model, settings["layers"], how)
+    linear_to_lora_layers(model, settings["layers"], {"rank": settings["rank"], "scale": settings["scale"], "dropout": 0.0})
+    if settings["checkpoint"]:
+        grad_checkpoint(model.layers[0])
     header = (Path(base) / "header.txt").read_text()
     texts = json.loads(Path(texts).read_text())
     learn = texts["learn"][-int(count) :]
-    random.Random(0).shuffle(learn)
-    learn = Packed(learn, tokenizer, header, settings["length"])
+    dice = random.Random(0)
+    passes = []
+    for _ in range(settings["passes"]):
+        # Every pass puts other texts beside each other, or else the model learns whole sequences by heart.
+        dice.shuffle(learn)
+        passes.append(Packed(learn, tokenizer, header, settings["length"]))
+    order = [item for one in passes for item in one.items]
     stop = Packed(texts["stop"], tokenizer, header, settings["length"])
-    tokens = sum(len(item) - start for item, start in learn.items)
-    steps = max(1, len(learn) // settings["batch"])
-    ready, before = time.time(), power()
+    warm = max(1, min(20, len(order) // 5))
+    rate = optim.join_schedules(
+        [optim.linear_schedule(1e-6, settings["rate"], warm), optim.cosine_decay(settings["rate"], len(order) - warm, settings["rate"] / 10)],
+        [warm],
+    )
+    optimizer = optim.AdamW(learning_rate=rate)
+
+    # What an earlier round got to.
+    saved, state = Path(f"{out}.state.safetensors"), {"step": 0, "losses": [], "train_s": 0, "rounds": 0, "speeds": [], "heat": [], "peak_gb": 0}
+    if saved.exists():
+        weights, kept = mx.load(str(saved), return_metadata=True)
+        state = json.loads(kept["state"])
+        model.load_weights([(name[6:], value) for name, value in weights.items() if name.startswith("model.")], strict=False)
+        optimizer.state = tree_unflatten([(name[10:], value) for name, value in weights.items() if name.startswith("optimizer.")])
+    ready = time.time()
     mx.reset_peak_memory()
-    watch = Watch(model, settings["most"] - (ready - started))
-    iters = max(steps * settings["passes"], 20)
-    # At least a few looks in between, also when there is little to learn from.
-    look = max(steps, iters // 8) if steps < 20 else steps // 2 if steps > 200 else steps
-    arguments = TrainingArgs(
-        batch_size=settings["batch"], iters=iters, val_batches=-1, steps_per_report=10, steps_per_eval=look,
-        steps_per_save=10**9, max_seq_length=settings["length"], grad_checkpoint=bool(settings["checkpoint"]),
-        adapter_file=f"{tempfile.gettempdir()}/unused.safetensors", clear_cache_threshold=100_000_000,
-    )
-    warm = optim.join_schedules(
-        [optim.linear_schedule(0, settings["rate"], min(20, iters // 5)), optim.cosine_decay(settings["rate"], iters)],
-        [min(20, iters // 5)],
-    )
-    try:
-        train(model, optim.AdamW(learning_rate=warm), learn, stop, args=arguments, training_callback=watch)
-    except Enough:
-        pass
-    write(watch.kept, settings["rank"], settings["scale"], out)
+
+    def look():
+        """The loss on the texts that are kept apart. The best one so far is what comes out."""
+        loss = evaluate(model, stop, 1, -1, settings["length"])
+        if loss < min((loss for _, loss in state["losses"]), default=float("inf")):
+            write(dict(tree_flatten(model.trainable_parameters())), settings["rank"], settings["scale"], out)
+        state["losses"].append((state["step"], round(loss, 4)))
+        print("after", state["step"], "of", len(order), "steps:", round(loss, 4), f"{time.time() - started:.0f} s", flush=True)
+
+    if state["step"] == 0:
+        look()
+    piece = max(5, min(60, len(order) // (4 * settings["passes"]) or 1))
+    while state["step"] < len(order):
+        steps = order[state["step"] : state["step"] + piece]
+        batches = lambda **_: ((mx.array([item]), mx.array([[start, len(item)]])) for item, start in steps)
+        arguments = TrainingArgs(
+            batch_size=1, iters=len(steps), steps_per_report=min(10, len(steps)), steps_per_save=10**9,
+            max_seq_length=settings["length"], adapter_file=f"{tempfile.gettempdir()}/unused.safetensors",
+        )
+        watch = Watch()
+        train(model, optimizer, order, args=arguments, training_callback=watch, iterate_batches=batches)
+        state["step"] += len(steps)
+        state["speeds"] += watch.speeds
+        state["heat"] += watch.heat
+        # After every quarter of a pass, or every few hundred steps.
+        look()
+        if time.time() - started > settings["most"]:
+            break
     done = time.time()
-    print(json.dumps({
-        "texts": sys.argv[3], "count": int(count), "settings": settings, "tokens": tokens, "sequences": len(learn),
-        "losses": watch.losses, "peak_gb": mx.get_peak_memory() / 1e9, "load_s": ready - started,
-        "train_s": done - ready, "tokens_per_s": [round(speed) for speed in watch.speeds[:: max(1, len(watch.speeds) // 8)]],
-        "watts_and_heat": [before, *watch.heat[:: max(1, len(watch.heat) // 8)]],
-        "adapter_mb": Path(out).stat().st_size / 1e6,
+    state["train_s"] += done - ready
+    state["rounds"] += 1
+    state["peak_gb"] = max(state["peak_gb"], mx.get_peak_memory() / 1e9)
+    if state["step"] < len(order):
+        weights = {f"model.{name}": value for name, value in tree_flatten(model.trainable_parameters())}
+        weights |= {f"optimizer.{name}": value for name, value in tree_flatten(optimizer.state)}
+        mx.save_safetensors(str(saved), weights, {"state": json.dumps(state)})
+        print("to be continued")
+        sys.exit(75)
+    saved.unlink(missing_ok=True)
+    few = lambda values: values[:: max(1, len(values) // 10)]
+    print(json.dumps(state | {
+        "texts": sys.argv[3], "count": int(count), "settings": settings, "sequences": len(passes[0]),
+        "tokens": sum(len(item) - start for item, start in passes[0].items), "load_s": round(ready - started, 1),
+        "speeds": few(state["speeds"]), "heat": few(state["heat"]), "adapter_mb": Path(out).stat().st_size / 1e6,
     }))
 
 

@@ -75,10 +75,14 @@ def main():
                 time.sleep(0.2)
         same_cut = all(call("tokenize", {"content": p})["tokens"] == tokenizer.encode(p) for p in prompts)
         print("both cut the text into the same pieces:", same_cut)
-        for on in [0, 1]:
-            if on:
+        plain = []
+        for on, exact in [(0, False), (1, False), (1, True)]:
+            if exact:
+                # MLX counts with 16 bits here, and llama.cpp mostly with more.
+                model.set_dtype(mx.float32)
+            elif on:
                 wear(model, adapter, int(layers), int(rank), float(scale))
-            same_first, off, same_text, shared = 0, [], 0, []
+            same_first, off, same_text, shared, moved = 0, [], 0, [], []
             for index, prompt in enumerate(prompts):
                 tokens, count = tokenizer.encode(prompt), LENGTH if index < WRITTEN else 1
                 odds, ours = write(model, tokens, count)
@@ -87,14 +91,17 @@ def main():
                 answer = call("completion", body)
                 first = answer["completion_probabilities"][0]["top_logprobs"][0]
                 same_first += first["id"] == ours[0]
+                if not on:
+                    plain.append(odds)
+                moved.append(abs(odds - plain[index])[first["id"]].item())
                 off.append(abs(np.exp(first["logprob"]) - odds[first["id"]].item()))
                 if index < WRITTEN:
                     theirs = answer["tokens"]
                     same_text += ours == theirs
                     shared.append(next((at for at, (a, b) in enumerate(zip(ours, theirs)) if a != b), count))
             print(json.dumps({
-                "adapter": bool(on), "same_next_piece": same_first / len(prompts), "odds_differ_by": float(np.mean(off)),
-                "at_most": float(np.max(off)), "same_24_pieces": f"{same_text} of {WRITTEN}",
+                "adapter": bool(on), "32_bits": exact, "same_next_piece": same_first / len(prompts), "odds_differ_by": float(np.mean(off)),
+                "at_most": float(np.max(off)), "the_adapter_itself_moves_them_by": float(np.mean(moved)), "same_24_pieces": f"{same_text} of {WRITTEN}",
                 "same_until": float(np.mean(shared)),
             }))
     finally:
