@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Error, Result,
-    shape::{Point, Rect, along, distance},
+    shape::{Outline, Point, Rect, along, distance},
     thing::{Kind, SIDES, Thing, number},
     words::{Font, HELVETICA_ID, LINE, words},
 };
@@ -503,10 +503,13 @@ impl Drawing {
             let Some((thing, spot, is_inside)) = end else { continue };
             let gap = GAP + thing.number_of("strokeWidth") / 2.;
             let line = [*spot, aimed[next]];
-            let outline = thing.outline_with(gap);
-            let part = outline
-                .crossings(line)
-                .fold(None, |most: Option<f64>, part| Some(most.map_or(part, |most| most.max(part))));
+            let last = |outline: Outline| outline.crossings(line).reduce(f64::max);
+            // The corners of a diamond are sharp, and a line around it would be far away there.
+            let part = if thing.kind() == Kind::Diamond {
+                Some(last(thing.outline()).unwrap_or_default() + gap / distance(line[0], line[1]).max(gap))
+            } else {
+                last(thing.outline_with(gap))
+            };
             if let Some(part) = part.filter(|_| !is_inside) {
                 points[at] = along(line, part);
             }

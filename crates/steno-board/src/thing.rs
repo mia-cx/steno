@@ -259,13 +259,7 @@ impl Thing {
         let (kind, rect) = (self.kind(), self.rect());
         let outline = match kind {
             Kind::Ellipse => rect.wider(room).ellipse(),
-            Kind::Diamond => {
-                let [half, up] = rect.size().map(|size| (size / 2.).max(0.5));
-                let slope = half.hypot(up);
-                let [across, down] = [room * slope / up, room * slope / half];
-                Rect { x: rect.x - across, y: rect.y - down, right: rect.right + across, bottom: rect.bottom + down }
-                    .diamond()
-            }
+            Kind::Diamond => rect.wider(room).diamond(),
             _ if kind.has_points() => {
                 let points = self.points();
                 let is_closed = kind != Kind::Arrow && points.len() > 2 && points.first() == points.last();

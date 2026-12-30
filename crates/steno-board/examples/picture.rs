@@ -5,7 +5,7 @@
 
 use std::{env, fs, path::Path};
 
-use steno_board::{Board, Change, Drawing};
+use steno_board::{Agent, Board, Change, Drawing};
 
 fn main() {
     for name in env::args().skip(1) {
@@ -15,7 +15,7 @@ fn main() {
             Some("json") => {
                 let mut board = Board::default();
                 for change in serde_json::from_str::<Vec<Change>>(&text).expect("a list of changes") {
-                    let outcome = board.change(change);
+                    let outcome = board.change(Agent::ByItself, change);
                     println!("{:?}\n{:?}\n{}", outcome.names, outcome.refused, board.read());
                 }
                 board.drawing().clone()

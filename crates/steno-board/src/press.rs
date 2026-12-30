@@ -30,6 +30,10 @@ impl Drawing {
     /// is empty board. `near` is how far next to a line still counts.
     pub fn is_on(&self, thing: &Thing, point: Point, near: f64) -> bool {
         let near = near + thing.number_of("strokeWidth") / 2.;
+        let is_arrow = thing.kind() == Kind::Arrow;
+        if is_arrow && self.label(thing.id()).is_some_and(|label| label.rect().has(point)) {
+            return true;
+        }
         if !thing.bounds().wider(near).has(point) {
             return false;
         }
@@ -39,9 +43,7 @@ impl Drawing {
             Kind::Group | Kind::Arrow => false,
             _ => thing.is_filled() || self.label(thing.id()).is_some(),
         };
-        is_whole && outline.holds(point)
-            || outline.distance_to(point) <= near
-            || thing.kind() == Kind::Arrow && self.label(thing.id()).is_some_and(|label| label.rect().has(point))
+        is_whole && outline.holds(point) || outline.distance_to(point) <= near
     }
 
     /// What can be selected, from the top. A text in something stands for that.

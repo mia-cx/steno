@@ -7,7 +7,8 @@
 //! - [`Step`] is what is different between two drawings. The owner's window sends steps and never a whole board, because an agent
 //!   can have changed that meanwhile. A step can be taken back, and then it gives way to whatever is newer.
 //! - [`Board`] is a drawing with what the owner decided about it. [`Board::edit`] takes a step of theirs. [`Board::change`] does
-//!   what an agent wants, as far as the owner has no other opinion, and says what it left out.
+//!   what an agent wants, and says what it left out. One that draws by itself gets nothing that the owner has another opinion on.
+//!   One that was asked for something can change what is theirs too, and then says so.
 //!
 //! All of it can be stored with serde. The place of a text in a box and the way of an attached arrow are never decided by
 //! anybody: they follow from what they belong to, whoever moved that. The widths of letters are in here too, so the window, an
@@ -31,7 +32,7 @@ mod svg;
 mod thing;
 mod words;
 
-pub use board::{ArrowChange, Board, BoxChange, Change, Outcome};
+pub use board::{Agent, ArrowChange, Board, BoxChange, Change, Outcome};
 pub use drawing::{Drawing, FONT_SIZE, HEIGHT, PAD, WIDTH};
 pub use hand::{Color, Fill, Grip, Keys, Line, Look, Weight};
 pub use press::{Drag, Press};

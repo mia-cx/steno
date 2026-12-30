@@ -166,7 +166,13 @@ impl Step {
                 }
             }
         }
-        drawing.delete(&gone);
+        // A text goes and stays with what it is in, when both were made at once.
+        let is_new = |id: &str| self.pieces.iter().any(|piece| piece.id() == id && piece.after.is_none());
+        let stays = |id: &str| is_new(id) && !gone.iter().any(|gone| gone == id);
+        let lost: Vec<_> =
+            gone.iter().filter(|id| !drawing.thing(id).and_then(Thing::holder).is_some_and(stays)).collect();
+        let lost: Vec<_> = lost.into_iter().cloned().collect();
+        drawing.delete(&lost);
         // An arrow goes with its box, and a text with both.
         loop {
             let is_lost = |thing: &Thing| thing.needs().any(|need| drawing.thing(need).is_none());
@@ -193,7 +199,7 @@ impl Step {
     }
 
     /// Puts something back that isn't there any more. A new arrow brings both of its boxes, and a text brings what it is in. An
-    /// older arrow only comes back between boxes that are there, and undo brings nothing else along.
+    /// older arrow brings nothing, and neither does undo. Without its boxes it goes again in the end.
     fn bring(&self, id: &str, drawing: &mut Drawing, touched: &mut BTreeSet<String>) {
         let piece = self.pieces.iter().find(|piece| piece.id() == id);
         let thing = piece.map_or_else(|| self.around(id), |piece| piece.after.as_ref());
@@ -201,9 +207,6 @@ impl Step {
         let is_new = piece.is_some_and(|piece| piece.before.is_none());
         if !self.gives_way && (is_new || thing.holder().is_some()) {
             thing.needs().for_each(|id| self.bring(id, drawing, touched));
-        }
-        if thing.needs().any(|need| drawing.thing(need).is_none()) {
-            return;
         }
         let above = piece.and_then(|piece| piece.above[1].as_deref());
         drawing.add(thing.clone(), above);

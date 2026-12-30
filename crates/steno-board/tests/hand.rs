@@ -163,6 +163,19 @@ fn an_arrow_stays_attached_and_goes_around_what_is_in_its_way() {
 }
 
 #[test]
+fn an_arrow_can_be_pressed_at_its_text() {
+    let mut drawing = Drawing::default();
+    drawing.draw_line("e", Kind::Arrow, [[0., 0.], [300., 0.]]);
+    drawing.write("e", "order\nand bill");
+    let label = drawing.label("e").unwrap().rect();
+    for point in [[150., 0.], [label.x + 2., label.y + 2.], [label.right - 2., label.bottom - 2.]] {
+        assert_eq!(drawing.hit(point, 4.).map(|thing| thing.id()), Some("e"), "{point:?}");
+        assert_eq!(drawing.press(point, 4., &[], false).selected, ["e"]);
+    }
+    assert!(drawing.hit([150., label.bottom + 6.], 4.).is_none());
+}
+
+#[test]
 fn an_end_of_an_arrow_attaches_where_it_is_dropped() {
     let mut drawing = Drawing::default();
     add_box(&mut drawing, "a", "Shop", [0., 0.]);

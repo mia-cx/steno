@@ -5,7 +5,7 @@ mod common;
 use std::collections::{BTreeMap, VecDeque};
 
 use common::{Random, add_box, arrows, check, ids, rect, texts};
-use steno_board::{Board, Change, Drawing, Kind, Rect, Step, Typing};
+use steno_board::{Agent, Board, Change, Drawing, Kind, Rect, Step, Typing};
 
 fn after(drawing: &Drawing, change: impl FnOnce(&mut Drawing)) -> Drawing {
     let mut new = drawing.clone();
@@ -144,6 +144,23 @@ fn what_the_owner_changed_comes_back_when_somebody_took_it_away_meanwhile() {
     assert_eq!((&texts[3], arrows), (&"Mail".to_owned(), ids(["Mail > Bank"])));
 }
 
+/// In a file from Excalidraw, an arrow can lie below its boxes.
+#[test]
+fn undo_brings_an_arrow_back_that_lies_below_its_box() {
+    let mut drawing = Drawing::default();
+    add_box(&mut drawing, "a", "Shop", [0., 0.]);
+    drawing.draw_line("e", Kind::Arrow, [[50., 30.], [600., 30.]]);
+    drawing.write("e", "order");
+    add_box(&mut drawing, "b", "Mail", [500., 0.]);
+    drawing.pull_end("e", 1, [550., 30.]);
+    assert_eq!(arrows(&drawing), ["Shop > Mail: order"]);
+    let deleted = after(&drawing, |drawing| drawing.delete(&ids(["b"])));
+    let mut now = deleted.clone();
+    Step::between(&drawing, &deleted).undone().apply(&mut now);
+    assert!(now.is_like(&drawing), "{}", now.file());
+    check(&now, "back again");
+}
+
 /// What the owner wants of one thing.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Wanted {
@@ -187,6 +204,56 @@ fn random_owners(seeds: std::ops::Range<u64>) -> [usize; 4] {
         // What agents made, until somebody takes it away.
         let mut made: Vec<String> = Vec::new();
         for round in 1..60 {
+            // Somebody asks an agent for something, and that can be about what the owner did. Sometimes they regret it.
+            if on_the_way.is_empty() && random.below(20) == 0 {
+                let old = board.clone();
+                let all: Vec<_> = old.drawing().things().map(|thing| thing.id().to_owned()).collect();
+                let held = random.one_of(&all).filter(|_| random.below(2) == 0);
+                board.hold(held.as_slice());
+                let name = |random: &mut Random| random.one_of(&all).unwrap_or("x".into());
+                let boxes = serde_json::json!([
+                    { "id": name(&mut random), "text": "Asked", "color": "green", "x": random.about(500), "y": random.about(500) },
+                    { "id": name(&mut random), "group": "Asked", "kind": "diamond" },
+                ]);
+                let lines =
+                    serde_json::json!([{ "from": name(&mut random), "to": name(&mut random), "text": "asked" }]);
+                let change = serde_json::json!({ "boxes": boxes, "arrows": lines, "remove": [name(&mut random)] });
+                let outcome = board.change(Agent::Asked, serde_json::from_value(change.clone()).unwrap());
+                let told = format!("seed {seed}, round {round}: {change}");
+                check(board.drawing(), &told);
+                for id in held.iter().filter(|id| old.drawing().thing(id).unwrap().holder().is_none()) {
+                    let is = board.drawing().thing(id).map(|thing| (thing.kind(), board.drawing().words(id)));
+                    let was = old.drawing().thing(id).map(|thing| (thing.kind(), old.drawing().words(id)));
+                    assert_eq!(is, was, "{id}, {told}");
+                }
+                if random.below(2) == 0 {
+                    board.edit(&outcome.step.undone());
+                    let ids =
+                        |board: &Board| board.drawing().things().map(|thing| thing.id().to_owned()).collect::<Vec<_>>();
+                    let left = Step::between(old.drawing(), board.drawing());
+                    assert!(
+                        board.drawing().is_like(old.drawing()),
+                        "{told}\n{:?}\n{:?}\n{left:#?}",
+                        ids(&old),
+                        ids(&board)
+                    );
+                } else {
+                    let is_same = |id: &str| {
+                        let [old, new] =
+                            [&old, &board].map(|board| (board.drawing().thing(id), board.drawing().label(id)));
+                        old == new
+                    };
+                    // They have no other opinion on what they asked for.
+                    wanted
+                        .iter_mut()
+                        .filter(|(id, _)| !is_same(id))
+                        .for_each(|(_, wanted)| *wanted = Wanted::default());
+                    made.retain(|id| board.drawing().thing(id).is_some());
+                    done.clear();
+                }
+                board.hold(&[]);
+                shown = board.drawing().clone();
+            }
             let of = |drawing: &Drawing, kinds: &[Kind]| -> Vec<String> {
                 let all = drawing.things().filter(|thing| kinds.contains(&thing.kind()) && thing.holder().is_none());
                 all.map(|thing| thing.id().to_owned()).collect()
@@ -288,7 +355,8 @@ fn random_owners(seeds: std::ops::Range<u64>) -> [usize; 4] {
                         .collect();
                     let gone = &names[..random.below(2)];
                     let change = serde_json::json!({ "boxes": boxes, "arrows": lines, "remove": gone });
-                    let outcome = board.change(serde_json::from_value::<Change>(change.clone()).unwrap());
+                    let outcome =
+                        board.change(Agent::ByItself, serde_json::from_value::<Change>(change.clone()).unwrap());
                     refused += outcome.refused.len();
                     let now = board.drawing();
                     check(now, &format!("seed {seed}, round {round}: {change}"));

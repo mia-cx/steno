@@ -1,5 +1,5 @@
-//! A board that the owner and agents change together. The owner comes first: no agent changes what they wrote, moves what they
-//! put somewhere, or brings back what they threw away.
+//! A board that the owner and agents change together. The owner comes first: an agent that draws by itself doesn't change what
+//! they wrote, move what they put somewhere, or bring back what they threw away. One that somebody asked for something can.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -34,9 +34,14 @@ pub struct Board {
     typing: Option<[String; 2]>,
     /// The texts that they threw away or changed.
     removed: Vec<String>,
+    /// What of all this an agent decided because somebody asked it to. Nothing in the second place says that it made the thing.
+    asked: BTreeSet<(String, Option<Trait>)>,
+    /// What they hold with the mouse right now.
+    #[serde(skip)]
+    held: Vec<String>,
     /// The things between which they threw an arrow away.
     cut: Vec<[String; 2]>,
-    /// Whether they threw everything away.
+    /// Whether they threw everything away, and did nothing else since.
     is_emptied: bool,
     id_count: u32,
 }
@@ -54,6 +59,15 @@ enum Trait {
 impl Trait {
     const ALL: [Self; 4] = [Self::Text, Self::Place, Self::Kind, Self::Color];
 
+    fn name(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Place => "place",
+            Self::Kind => "kind",
+            Self::Color => "color",
+        }
+    }
+
     fn of(self, drawing: &Drawing, thing: &Thing) -> Value {
         match self {
             Self::Text => drawing.words(thing.id()).into(),
@@ -64,6 +78,15 @@ impl Trait {
             Self::Color => json!([thing.get("strokeColor"), thing.get("backgroundColor")]),
         }
     }
+}
+
+/// How an agent came to its change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Agent {
+    /// It draws by itself, as during a Call. What the owner decided stays.
+    ByItself,
+    /// Somebody just asked it to, so it can change what is the owner's too. After that, it counts as if they did it themselves.
+    Asked,
 }
 
 /// What an agent wants to change, all at once. See [`Board::change`].
@@ -109,6 +132,17 @@ pub struct Outcome {
     pub names: Vec<[String; 2]>,
     /// What wasn't done, and why, in words for the agent.
     pub refused: Vec<String>,
+    /// What was done to something of the owner's, in words for the agent. Only one that was asked can.
+    pub of_owner: Vec<String>,
+}
+
+/// A change on its way.
+struct Work {
+    agent: Agent,
+    /// The ids behind the names that the agent uses.
+    named: HashMap<String, String>,
+    homeless: Vec<Homeless>,
+    outcome: Outcome,
 }
 
 /// A box that still needs a place.
@@ -129,7 +163,7 @@ impl Board {
         &self.drawing
     }
 
-    /// Whether the owner threw everything away. Nobody draws anything then until they do.
+    /// Whether the owner cleared the board. No agent draws on it by itself then, until the owner does something on it.
     pub fn is_emptied(&self) -> bool {
         self.is_emptied
     }
@@ -144,8 +178,18 @@ impl Board {
         self.typing.as_ref().filter(|[typing, _]| typing == id).map_or(self.drawing.words(id), |[_, before]| before)
     }
 
+    /// The owner holds these with the mouse, until this gets an empty list. No agent touches them meanwhile.
+    pub fn hold(&mut self, ids: &[String]) {
+        self.held = self.drawing.together(ids);
+    }
+
     /// Takes over what the owner did. While they type, only the whole edit counts as a change.
     pub fn edit(&mut self, step: &Step) {
+        self.decide(step, false);
+    }
+
+    /// Does a step that counts as the owner's own, also when an agent did it because somebody asked for it.
+    fn decide(&mut self, step: &Step, is_asked: bool) {
         let old = self.drawing.clone();
         step.apply(&mut self.drawing);
         let typed = std::mem::replace(&mut self.typing, step.typing.clone());
@@ -175,19 +219,36 @@ impl Board {
                 self.removed.push(text);
             }
         }
-        self.is_emptied = new.is_empty() && (self.is_emptied || !old.is_empty());
+        let is_cleared = new.is_empty() && !old.is_empty();
+        let has_drawn = !is_asked && changed.iter().any(|id| new.thing(id).is_some());
+        self.is_emptied = is_cleared || self.is_emptied && !has_drawn;
 
         for id in changed {
             match (old.thing(id), new.thing(id)) {
                 (Some(was), Some(thing)) => {
                     for what in Trait::ALL {
-                        keep_first(&mut self.owned, id, what, what.of(&old, was), what.of(new, thing));
+                        let (was, is) = (what.of(&old, was), what.of(new, thing));
+                        let decided = (id.to_owned(), Some(what));
+                        if was != is && is_asked {
+                            self.asked.insert(decided);
+                        } else if was != is {
+                            self.asked.remove(&decided);
+                        }
+                        keep_first(&mut self.owned, id, what, was, is);
                     }
                 }
-                (None, Some(_)) => match self.gone.remove(id) {
-                    Some(text) => keep_first(&mut self.owned, id, Trait::Text, text.into(), new.words(id).into()),
-                    None => drop(self.made.insert(id.to_owned())),
-                },
+                (None, Some(_)) => {
+                    self.asked.retain(|(other, _)| other != id);
+                    if is_asked {
+                        self.asked.insert((id.to_owned(), None));
+                    }
+                    match self.gone.remove(id) {
+                        Some(text) => {
+                            keep_first(&mut self.owned, id, Trait::Text, text.into(), new.words(id).into());
+                        }
+                        None => drop(self.made.insert(id.to_owned())),
+                    }
+                }
                 (Some(was), None) => {
                     self.gone.insert(id.to_owned(), before(id));
                     let ends = was.ends();
@@ -203,15 +264,44 @@ impl Board {
         self.cut.retain(|[from, to]| new.arrow([from, to]).is_none());
     }
 
-    /// Whether the owner decided this about a thing.
-    fn is_owned(&self, id: &str, what: Trait) -> bool {
+    /// Whether this is decided about a thing: by the owner, or by an agent that somebody asked.
+    fn is_decided(&self, id: &str, what: Trait) -> bool {
         self.made.contains(id) || self.owned.get(id).is_some_and(|owned| owned.contains_key(&what))
     }
 
-    /// Whether the owner made it, changed it or drew an arrow to it.
-    fn is_held(&self, id: &str) -> bool {
+    /// Whether the owner themselves decided it.
+    fn is_the_owners(&self, id: &str, what: Trait) -> bool {
+        let is_asked = |what| self.asked.contains(&(id.to_owned(), what));
+        let is_theirs = self.owned.get(id).is_some_and(|owned| owned.contains_key(&what));
+        !is_asked(Some(what)) && (is_theirs || self.made.contains(id) && !is_asked(None))
+    }
+
+    /// Whether anything is decided about it, or about an arrow at it.
+    fn is_kept(&self, id: &str) -> bool {
         let is_touched = |id: &str| self.made.contains(id) || self.owned.contains_key(id);
         is_touched(id) || self.drawing.arrows(id).any(|arrow| is_touched(arrow.id()))
+    }
+
+    /// Whether the owner writes in it or holds it right now.
+    fn is_busy(&self, id: &str) -> bool {
+        self.typing.as_ref().is_some_and(|[typing, _]| typing == id) || self.held.iter().any(|held| held == id)
+    }
+
+    /// Whether an agent can decide this about a thing. The outcome says why not, or what of the owner's it is.
+    fn may(&self, work: &mut Work, name: &str, id: &str, what: Trait) -> bool {
+        let field = what.name();
+        if self.is_busy(id) {
+            work.outcome.refused.push(format!("{name} keeps its {field}, because the owner is busy with it right now"));
+            return false;
+        }
+        if work.agent == Agent::ByItself && self.is_decided(id, what) {
+            work.outcome.refused.push(format!("{name} keeps its {field}, because the owner chose it"));
+            return false;
+        }
+        if self.is_the_owners(id, what) {
+            work.outcome.of_owner.push(format!("the {field} of {name} was the owner's choice"));
+        }
+        true
     }
 
     fn is_removed(&self, text: &str) -> bool {
@@ -277,39 +367,46 @@ impl Board {
         text
     }
 
-    /// Does what an agent wants, as far as the owner has no other opinion. Boxes without a place get a free one, and nothing else
-    /// moves for that.
-    pub fn change(&mut self, Change { boxes, arrows, remove }: Change) -> Outcome {
+    /// Does what an agent wants. One that draws by itself only gets what the owner has no other opinion on, and nobody touches
+    /// what the owner is busy with. Boxes without a place get a free one, and nothing else moves for that.
+    pub fn change(&mut self, agent: Agent, Change { boxes, arrows, remove }: Change) -> Outcome {
         let old = self.drawing.clone();
-        let mut outcome = Outcome::default();
+        let (named, homeless, outcome) = Default::default();
+        let mut work = Work { agent, named, homeless, outcome };
+        if agent == Agent::ByItself && self.is_emptied {
+            let why = "the owner cleared the board, so nothing gets on it until they draw something";
+            work.outcome.refused.push(why.into());
+            return work.outcome;
+        }
         // What gets a new text isn't gone.
         for gone in remove.iter().filter(|gone| !boxes.iter().any(|new| new.id == **gone)) {
-            self.remove(gone, &mut outcome.refused);
+            self.remove(gone, &mut work);
         }
-        let mut named: HashMap<String, String> = HashMap::new();
-        let mut homeless: Vec<Homeless> = Vec::new();
         for new in boxes {
-            self.change_box(new, &mut named, &mut homeless, &mut outcome);
+            self.change_box(new, &mut work);
         }
+        let homeless = std::mem::take(&mut work.homeless);
         let moved: Vec<_> = homeless.iter().map(|new| new.thing.id().to_owned()).collect();
 
         let mut led = Vec::new();
         for ArrowChange { from, to, text } in arrows {
             let end = |name: &String| {
-                named.get(name.trim()).cloned().or_else(|| self.meant(name).filter(|id| self.is_box(id)))
+                let known = work.named.get(name.trim()).cloned().or_else(|| self.meant(name));
+                known.filter(|id| self.is_box(id) || homeless.iter().any(|new| new.thing.id() == id))
             };
-            let (Some(first), Some(last)) = (end(&from), end(&to)) else {
-                outcome.refused.push(format!("{from}>{to} needs two boxes that are there"));
-                continue;
+            let refused = match (end(&from), end(&to)) {
+                (Some(first), Some(last)) if first == last => "goes nowhere",
+                (Some(first), Some(last)) => {
+                    let ends = [first, last];
+                    if agent == Agent::Asked || !self.cut.contains(&ends) {
+                        led.push((ends, text));
+                        continue;
+                    }
+                    "stays away, because the owner deleted it"
+                }
+                _ => "needs two boxes that are there",
             };
-            let ends = [first, last];
-            if ends[0] == ends[1] {
-                outcome.refused.push(format!("{from}>{to} goes nowhere"));
-            } else if self.cut.contains(&ends) {
-                outcome.refused.push(format!("{from}>{to} stays away, because the owner deleted it"));
-            } else {
-                led.push((ends, text));
-            }
+            work.outcome.refused.push(format!("{from}>{to} {refused}"));
         }
         let ends = |arrow: &Thing| {
             Some(arrow.ends().map(|end| end.map(str::to_owned))).and_then(|[from, to]| Some([from?, to?]))
@@ -325,44 +422,53 @@ impl Board {
             if there.is_none() {
                 self.drawing.connect(&id, [&from, &to]);
             }
-            match text {
-                Some(text) if text != self.drawing.words(&id) => {
-                    if self.is_owned(&id, Trait::Text) {
-                        let name = format!("{}>{}", self.name(&from), self.name(&to));
-                        outcome.refused.push(format!("{name} keeps its text, because the owner wrote it"));
-                    } else {
-                        self.drawing.write(&id, &text);
-                    }
-                }
-                _ => {}
+            let Some(text) = text.filter(|text| text != self.drawing.words(&id)) else { continue };
+            let name = format!("{}>{}", self.name(&from), self.name(&to));
+            if self.may(&mut work, &name, &id, Trait::Text) {
+                self.drawing.write(&id, &text);
             }
         }
+        let mut outcome = work.outcome;
         for [_, name] in &mut outcome.names {
             *name = self.name(name).to_owned();
         }
         outcome.step = Step::between(&old, &self.drawing);
-        // The books, as after any other step.
+        // Again, as any other step.
         self.drawing = old;
-        outcome.step.apply(&mut self.drawing);
+        match agent {
+            Agent::ByItself => outcome.step.apply(&mut self.drawing),
+            Agent::Asked => {
+                // The owner goes on typing.
+                let mut step = outcome.step.clone();
+                step.typing = self.typing.clone();
+                self.decide(&step, true);
+            }
+        }
         outcome
     }
 
-    fn change_box(
-        &mut self,
-        new: BoxChange,
-        named: &mut HashMap<String, String>,
-        homeless: &mut Vec<Homeless>,
-        outcome: &mut Outcome,
-    ) {
+    fn change_box(&mut self, new: BoxChange, work: &mut Work) {
         let name = new.id.trim().to_owned();
         let text = new.text.as_deref().map(one_line);
-        let group = new.group.as_deref().map(one_line).filter(|group| !self.is_removed(group) || group.is_empty());
+        let is_away = |text: &str| work.agent == Agent::ByItself && self.is_removed(text);
+        let mut group = new.group.as_deref().map(one_line);
+        if let Some(away) = group.take_if(|group| is_away(group)) {
+            work.outcome.refused.push(format!("the group {away} stays away, because the owner deleted it"));
+        }
         let wants = group.clone().unwrap_or_default();
-        let given = named.get(&name).cloned().or_else(|| self.drawing.thing(&name).map(|_| name.clone()));
+        let place = new.x.zip(new.y);
+        if !words(&wants).is_empty() && place.is_some() {
+            let why = format!("{name} has no place of its own, because it goes where its group is");
+            work.outcome.refused.push(why);
+        } else if place.is_none() && (new.x.is_some() || new.y.is_some()) {
+            work.outcome.refused.push(format!("{name} needs both x and y for a place"));
+        }
+        let place = place.filter(|_| words(&wants).is_empty());
+        let given = work.named.get(&name).cloned().or_else(|| self.drawing.thing(&name).map(|_| name.clone()));
         let given = given.or_else(|| self.meant(&name).filter(|_| name.len() >= NAME));
         let is_group = |id: &str| self.drawing.thing(id).is_some_and(|thing| thing.kind() == Kind::Group);
         if given.as_ref().is_some_and(|id| self.drawing.thing(id).is_some() && !self.is_box(id) && !is_group(id)) {
-            return outcome.refused.push(format!("{name} isn't a box"));
+            return work.outcome.refused.push(format!("{name} isn't a box"));
         }
         let is_same =
             |other: &str| text.as_deref().is_some_and(|text| words(other) == words(text) && !words(text).is_empty());
@@ -372,115 +478,108 @@ impl Board {
         let there = there.filter(|thing| is_same(self.drawing.words(thing.id())));
         let there = there.min_by_key(|thing| self.group_of(thing) != words(&wants)).map(|thing| thing.id().to_owned());
         let is_in = |other: &str| other.is_empty() || wants.is_empty() || words(other) == words(&wants);
-        let pending = homeless.iter().find(|new| is_same(&new.text) && is_in(&new.group));
+        let pending = work.homeless.iter().find(|new| is_same(&new.text) && is_in(&new.group));
         let twin = there.or(pending.map(|new| new.thing.id().to_owned()));
-        let is_refused = text.as_deref().is_some_and(|text| self.is_removed(text));
+        let is_refused = text.as_deref().is_some_and(is_away);
+        let (kind, color) = (new.kind.as_deref().map(kind_named), new.color.as_deref().map(color_named));
+        for (wrong, all) in [
+            (new.kind.as_deref().filter(|_| kind == Some(None)), "box, ellipse, diamond and text"),
+            (
+                new.color.as_deref().filter(|_| color == Some(None)),
+                "black, grey, red, orange, yellow, green, blue and violet",
+            ),
+        ] {
+            work.outcome.refused.extend(wrong.map(|wrong| format!("there is no \"{wrong}\", only {all}")));
+        }
+        let (kind, color) = (kind.flatten(), color.flatten());
 
         let Some(id) = given.or(twin.clone()) else {
             let text = text.unwrap_or_default();
             if is_refused {
-                outcome.refused.push(format!("{name} stays away, because the owner deleted \"{text}\""));
+                let why = format!("{name} stays away, because the owner deleted \"{text}\"");
+                work.outcome.refused.push(why);
             } else if words(&text).is_empty() {
-                outcome.refused.push(format!("{name} isn't there, and a new box needs a text"));
+                work.outcome.refused.push(format!("{name} isn't there, and a new box needs a text"));
             } else {
                 let id = self.new_id("b");
-                named.insert(name.clone(), id.clone());
-                outcome.names.push([name, id.clone()]);
-                self.add_box(&id, text, wants, &new, homeless);
+                work.named.insert(name.clone(), id.clone());
+                work.outcome.names.push([name, id.clone()]);
+                let mut thing = new_box(&id, &text, kind.unwrap_or(Kind::Box), color);
+                if let Some((x, y)) = place {
+                    thing.shift([x, y]);
+                    self.drawing.add(thing, None);
+                    self.drawing.write(&id, &text);
+                    // The group that is there takes it.
+                    self.drawing.shift(&[id], [0., 0.]);
+                } else {
+                    work.homeless.push(Homeless { thing, text, group: wants });
+                }
             }
             return;
         };
-        named.insert(name.clone(), id.clone());
+        work.named.insert(name.clone(), id.clone());
         // One that already waits for its new place was named twice.
-        if self.drawing.thing(&id).is_none() || homeless.iter().any(|new| new.thing.id() == id) {
+        if self.drawing.thing(&id).is_none() || work.homeless.iter().any(|new| new.thing.id() == id) {
             return;
         }
-        let mut refuse =
-            |what: &str| outcome.refused.push(format!("{name} keeps its {what}, because the owner chose it"));
-        if let Some(text) =
-            text.filter(|text| twin.is_none() && !words(text).is_empty() && text != self.drawing.words(&id))
-        {
-            if is_refused || self.is_owned(&id, Trait::Text) {
-                refuse("text");
-            } else {
+        if let Some(text) = text.filter(|text| text != self.drawing.words(&id)) {
+            let why = match &twin {
+                _ if words(&text).is_empty() => Some("a box needs one".into()),
+                Some(twin) if *twin != id => Some(format!("{} has the new one already", self.name(twin))),
+                _ if is_refused => Some(format!("the owner deleted \"{text}\"")),
+                _ => None,
+            };
+            if let Some(why) = why {
+                work.outcome.refused.push(format!("{name} keeps its text, because {why}"));
+            } else if twin.is_none() && self.may(work, &name, &id, Trait::Text) {
                 self.drawing.write(&id, &text);
             }
         }
-        if let Some(kind) = new.kind.as_deref().and_then(kind_named).filter(|kind| kind.is_shape()) {
-            let thing = self.drawing.thing(&id).filter(|thing| thing.kind().is_shape() && thing.kind() != kind);
-            if thing.is_some() && self.is_owned(&id, Trait::Kind) {
-                refuse("kind");
-            } else if thing.is_some() {
+        let thing = |board: &Self| board.drawing.thing(&id).cloned().unwrap_or_default();
+        if let Some(kind) = kind.filter(|kind| thing(self).kind() != *kind) {
+            if !kind.is_shape() || !thing(self).kind().is_shape() {
+                work.outcome.refused.push(format!("{name} can't turn from a shape into a text, or back"));
+            } else if self.may(work, &name, &id, Trait::Kind) {
                 let like = Thing::new(&id, kind, Rect::default());
                 self.drawing.change(&id, |thing| {
                     for field in ["type", "roundness"] {
                         thing.set(field, like.get(field).cloned().unwrap_or_default());
                     }
                 });
-                let height = self.drawing.thing(&id).map_or(0., |thing| thing.rect().size()[1]);
+                let height = thing(self).rect().size()[1];
                 self.drawing.grow(&id, self.drawing.needed(&id).max(height));
                 self.drawing.settle(&id);
             }
         }
-        if let Some(color) = new.color.as_deref().and_then(color_named) {
-            let is_new = self.drawing.thing(&id).is_some_and(|thing| Color::of(thing) != Some(color));
-            if is_new && self.is_owned(&id, Trait::Color) {
-                refuse("color");
-            } else if is_new {
-                self.paint(&id, color);
-            }
+        if let Some(color) = color.filter(|color| Color::of(&thing(self)) != Some(*color))
+            && self.may(work, &name, &id, Trait::Color)
+        {
+            self.paint(&id, color);
         }
-        // A group is where its boxes are, and some of those can be the owner's.
-        if let Some(place) = new.x.zip(new.y).filter(|_| self.is_box(&id)) {
-            let old = self.drawing.thing(&id).map(|thing| [thing.number_of("x"), thing.number_of("y")]);
-            let old = old.filter(|old| *old != [place.0, place.1]);
-            if old.is_some() && self.is_owned(&id, Trait::Place) {
-                refuse("place");
-            } else if let Some([x, y]) = old {
-                self.drawing.shift(std::slice::from_ref(&id), [place.0 - x, place.1 - y]);
+        let is_group = thing(self).kind() == Kind::Group;
+        if is_group && (new.x.is_some() || new.y.is_some() || group.is_some()) {
+            work.outcome.refused.push(format!("{name} is a group, and that is where its boxes are"));
+            return;
+        }
+        if let Some((x, y)) = place {
+            let by = [x - thing(self).number_of("x"), y - thing(self).number_of("y")];
+            let leaves = group.is_some() && thing(self).group().is_some();
+            if (by != [0., 0.] || leaves) && self.may(work, &name, &id, Trait::Place) {
+                self.drawing.shift(std::slice::from_ref(&id), by);
+                if group.is_some() {
+                    self.leave_group(&id);
+                }
             }
             return;
         }
         // Somebody said that it belongs to another part, so it goes there.
-        let Some(group) = group else { return };
-        let thing = self
-            .drawing
-            .thing(&id)
-            .filter(|thing| words(&group) != self.group_of(thing) && thing.kind() != Kind::Group);
-        if thing.is_some() && self.is_owned(&id, Trait::Place) {
-            refuse("place");
-        } else if let Some(mut thing) = thing.cloned() {
+        let Some(group) = group.filter(|group| words(group) != self.group_of(&thing(self))) else { return };
+        if self.may(work, &name, &id, Trait::Place) {
+            let mut thing = thing(self);
             thing.set("frameId", Value::Null);
             let text = self.drawing.words(&id).to_owned();
             self.leave_group(&id);
-            homeless.push(Homeless { thing, text, group });
-        }
-    }
-
-    fn add_box(&mut self, id: &str, text: String, group: String, new: &BoxChange, homeless: &mut Vec<Homeless>) {
-        let kind = new.kind.as_deref().and_then(kind_named).unwrap_or(Kind::Box);
-        let mut one = Drawing::default();
-        if kind == Kind::Text {
-            one.draw_text(id, &text, [0., 0.]);
-        } else {
-            one.draw(id, kind, Rect::new([0., 0.], [WIDTH, Drawing::height(kind, WIDTH, &text)]));
-        }
-        let mut thing = one.thing(id).expect("it was just drawn").clone();
-        if let Some((x, y)) = new.x.zip(new.y) {
-            thing.set("x", x);
-            thing.set("y", y);
-            self.drawing.add(thing, None);
-            self.drawing.write(id, &text);
-            self.drawing.shift(&[id.to_owned()], [0., 0.]);
-        } else {
-            thing.0.shift_remove("boundElements");
-            homeless.push(Homeless { thing, text: text.clone(), group });
-        }
-        if let Some(color) = new.color.as_deref().and_then(color_named) {
-            match homeless.iter_mut().find(|new| new.thing.id() == id) {
-                Some(new) => paint(&mut new.thing, color),
-                None => self.paint(id, color),
-            }
+            work.homeless.push(Homeless { thing, text, group });
         }
     }
 
@@ -544,13 +643,13 @@ impl Board {
     }
 
     fn drop_if_empty(&mut self, group: &str) {
-        if self.drawing.members(group).next().is_none() && !self.is_held(group) {
+        if self.drawing.members(group).next().is_none() && !self.is_kept(group) && !self.is_busy(group) {
             self.drawing.delete(&[group.to_owned()]);
         }
     }
 
-    /// Removes a box with its arrows, or one arrow, unless the owner has something in it.
-    fn remove(&mut self, name: &str, refused: &mut Vec<String>) {
+    /// Removes a box with its arrows, or one arrow.
+    fn remove(&mut self, name: &str, work: &mut Work) {
         let id = match name.split_once('>') {
             Some((from, to)) => {
                 let ends = self.meant(from).zip(self.meant(to));
@@ -558,11 +657,20 @@ impl Board {
             }
             None => self.meant(name),
         };
-        let Some(id) = id.filter(|id| self.drawing.thing(id).is_some_and(|thing| thing.holder().is_none())) else {
-            return refused.push(format!("{name} isn't there"));
+        let is_whole = |id: &String| self.drawing.thing(id).is_some_and(|thing| thing.holder().is_none());
+        let Some(id) = id.filter(is_whole) else {
+            return work.outcome.refused.push(format!("{name} isn't there"));
         };
-        if self.is_held(&id) {
-            return refused.push(format!("{name} stays, because the owner has something in it"));
+        let all = || self.drawing.arrows(&id).map(Thing::id).chain([id.as_str()]);
+        if all().any(|id| self.is_busy(id)) {
+            let why = format!("{name} stays, because the owner is busy with it right now");
+            return work.outcome.refused.push(why);
+        }
+        if work.agent == Agent::ByItself && self.is_kept(&id) {
+            return work.outcome.refused.push(format!("{name} stays, because the owner has something in it"));
+        }
+        if all().any(|id| Trait::ALL.into_iter().any(|what| self.is_the_owners(id, what))) {
+            work.outcome.of_owner.push(format!("{name} had something of the owner's in it, and is gone"));
         }
         let group = self.drawing.thing(&id).and_then(Thing::group).map(str::to_owned);
         self.drawing.delete(&[id]);
@@ -578,11 +686,25 @@ impl Board {
         loop {
             self.id_count += 1;
             let id = format!("{letter}{}", self.id_count);
-            if !self.drawing.has_id(&id) {
+            // Undo would take it for something that had this id before.
+            let was_there = self.made.contains(&id) || self.gone.contains_key(&id) || self.owned.contains_key(&id);
+            if !was_there && !self.drawing.has_id(&id) {
                 return id;
             }
         }
     }
+}
+
+fn new_box(id: &str, text: &str, kind: Kind, color: Option<Color>) -> Thing {
+    let mut one = Drawing::default();
+    if kind == Kind::Text {
+        one.draw_text(id, text, [0., 0.]);
+    } else {
+        one.draw(id, kind, Rect::new([0., 0.], [WIDTH, Drawing::height(kind, WIDTH, text)]));
+    }
+    let mut thing = one.thing(id).expect("it was just drawn").clone();
+    color.into_iter().for_each(|color| paint(&mut thing, color));
+    thing
 }
 
 /// Keeps how something was before the owner changed it, until it is like that again.
