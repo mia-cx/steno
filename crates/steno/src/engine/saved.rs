@@ -28,8 +28,6 @@ struct Saved {
     /// Whether this was saved by a version that has Calls. An older one has them neither on nor off.
     #[serde(default)]
     knows_calls: bool,
-    /// How many days to keep what Tab learned from. 0 is forever.
-    keep_writing: u16,
 }
 
 impl Default for Saved {
@@ -56,7 +54,6 @@ impl Default for Saved {
             sentence: None,
             drafts: None,
             knows_calls: false,
-            keep_writing: 90,
         }
     }
 }
@@ -83,7 +80,7 @@ pub fn load(state: &mut State, store: Option<&Store>) -> Result<()> {
         (Kept::DictatedText, days(keep.dictations)),
         (Kept::DictatedSound, days(keep.dictation_audio)),
         (Kept::CallSound, days(keep.call_audio)),
-        (Kept::Writing, saved.keep_writing),
+        (Kept::Writing, days(keep.learned)),
     ]
     .into();
     let lists = store.map(Store::word_lists).transpose()?.unwrap_or_default();
@@ -106,7 +103,6 @@ pub fn save(state: &State, store: &Store) -> Result<()> {
         sentence: state.sentence.clone(),
         drafts: state.drafts,
         knows_calls: true,
-        keep_writing: state.keep.get(&Kept::Writing).copied().unwrap_or_default(),
     };
     store.set_setting(NAME, &saved)?;
     store.set_word_lists(&word_lists(state))?;
@@ -115,6 +111,7 @@ pub fn save(state: &State, store: &Store) -> Result<()> {
         dictations: days(Kept::DictatedText),
         dictation_audio: days(Kept::DictatedSound),
         call_audio: days(Kept::CallSound),
+        learned: days(Kept::Writing),
         ..store.keep()?
     })
 }

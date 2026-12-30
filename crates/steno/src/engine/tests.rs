@@ -53,6 +53,9 @@ struct Fake {
     /// What the Engine of Calls was told, and began with.
     calls: Vec<calls::Input>,
     calls_settings: Option<calls::Settings>,
+    /// The same for the Engine of Tab.
+    tabs: Vec<tab::Input>,
+    tab_settings: Option<tab::Settings>,
     /// How often it was said what the key to talk meant, and whether a dictation was recorded by then.
     known_keys: Vec<bool>,
     /// Steno would open again after a crash.
@@ -217,6 +220,17 @@ impl World for Fake {
         self.calls.push(input);
     }
 
+    fn start_tabs(&mut self, _: Store, settings: tab::Settings) {
+        self.tab_settings = Some(settings);
+    }
+
+    fn tell_tabs(&mut self, input: tab::Input) {
+        if let tab::Input::Settings(settings) = &input {
+            self.tab_settings = Some((**settings).clone());
+        }
+        self.tabs.push(input);
+    }
+
     fn guard(&mut self, is_on: bool) {
         self.is_guarded = is_on;
     }
@@ -311,6 +325,8 @@ impl Desk {
             asked_for: Vec::new(),
             calls: Vec::new(),
             calls_settings: None,
+            tabs: Vec::new(),
+            tab_settings: None,
             known_keys: Vec::new(),
             is_guarded: false,
             state: State::default(),

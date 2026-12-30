@@ -307,6 +307,8 @@ impl<P: Parts> Calls<P> {
         let current = self.live.as_ref().filter(|live| live.phase() == Phase::Recording);
         let current = current.and_then(|live| live.now(&self.desk));
         self.desk.parts.show(Update::Now(current));
+        let needs_memory = self.live.as_ref().is_some_and(|live| live.needs_memory(&self.desk));
+        self.desk.parts.show(Update::NeedsMemory(needs_memory));
         if self.saves_at <= now && !self.desk.save_late() {
             self.saves_at = now + RETRY;
         }

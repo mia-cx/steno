@@ -4,6 +4,7 @@ use crate::{
     calls,
     models::Package,
     state::{AppRule, Permission, State},
+    tab,
 };
 use std::path::{Path, PathBuf};
 use steno_core::talk::{Bar, Id};
@@ -64,6 +65,9 @@ pub trait World {
     /// Starts the Engine of Calls with a store of its own. The llama servers in `servers` may be used.
     fn start_calls(&mut self, store: Store, settings: calls::Settings, servers: Vec<String>);
     fn tell_calls(&mut self, input: calls::Input);
+    /// Starts the Engine of Tab with a store of its own.
+    fn start_tabs(&mut self, store: Store, settings: tab::Settings);
+    fn tell_tabs(&mut self, input: tab::Input);
     /// While this is on, Steno opens again by itself after a crash.
     fn guard(&mut self, is_on: bool);
     /// Where the owner is, as ISO codes.

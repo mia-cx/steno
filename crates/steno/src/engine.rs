@@ -21,6 +21,7 @@ use crate::{
         Action, AppRule, AppSwitch, CallApp, Deleted, Detail, Entry, Export, Kind, Mode, ModelTrouble, Now, Pairs,
         Permission, Service, State, Switch, Trouble,
     },
+    tab,
 };
 use noticing::Noticing;
 use recovery::Recovery;
@@ -134,8 +135,11 @@ pub enum Input {
     /// Calls as Home shows them. `None` for one that isn't there now.
     CallEntries(Vec<(CallId, Option<Entry>)>),
     CallNotStarted(Error),
+    /// Whether Tab has to give its memory to a Call.
+    CallNeedsMemory(bool),
     /// The Engine of Calls has finished.
     CallsLeft,
+    Tab(tab::Update),
     /// The open apps that a Call can hear changed.
     CallApps(Vec<CallApp>),
     /// With how many recordings it had to leave out, because they are damaged.
@@ -180,6 +184,10 @@ pub struct Engine<W> {
     /// Whether the Engine of Calls runs, and what it knows.
     has_calls: bool,
     call_settings: Option<calls::Settings>,
+    /// What the Engine of Tab knows. `None` until that runs.
+    tab_settings: Option<tab::Settings>,
+    /// Texts that Tab learned from became too old, and it doesn't know that yet.
+    is_clearing: bool,
     /// The dictation that the microphone records now.
     recording: Option<Id>,
     /// Until when Steno may still finish what it does before it quits.
@@ -235,8 +243,7 @@ struct Sound {
 
 /// What this version has and does before the owner changed anything, on a Mac with this much memory in GB.
 pub fn new_installation(memory: u64) -> State {
-    let mut state =
-        State { memory, later: [Mode::Tab].into(), modes: [(Mode::Talk, Now::NoModel)].into(), ..State::default() };
+    let mut state = State { memory, modes: [(Mode::Talk, Now::NoModel)].into(), ..State::default() };
     saved::load(&mut state, None).expect("only a store can fail");
     state.chosen = models::pick(memory);
     state
@@ -265,6 +272,8 @@ impl<W: World> Engine<W> {
             incomplete: BTreeMap::new(),
             has_calls: false,
             call_settings: None,
+            tab_settings: None,
+            is_clearing: false,
             recording: None,
             leaves_by: None,
             clear_at: Duration::ZERO,
@@ -400,6 +409,9 @@ impl<W: World> Engine<W> {
             }
             Input::Download { .. } => {}
             Input::Stored { bytes, trouble } => {
+                if std::mem::take(&mut self.is_clearing) {
+                    self.world.tell_tabs(tab::Input::Remember);
+                }
                 self.state.stored_bytes = bytes;
                 self.is_changed = true;
                 match trouble {
@@ -421,6 +433,8 @@ impl<W: World> Engine<W> {
             // The bar shows it, because the owner can be anywhere.
             Input::CallNotStarted(error) => self.tell(self.recording_failed(&error), now),
             Input::CallsLeft => self.has_calls = false,
+            Input::CallNeedsMemory(needs) => self.world.tell_tabs(tab::Input::CallNeedsMemory(needs)),
+            Input::Tab(update) => self.hear_tab(update),
             Input::CallApps(apps) => {
                 self.state.call_apps = apps;
                 self.is_changed = true;
@@ -438,6 +452,7 @@ impl<W: World> Engine<W> {
                 if self.recording.is_some() {
                     self.world.stop_recording();
                 }
+                self.world.tell_tabs(tab::Input::Quit);
                 if self.has_calls {
                     self.world.tell_calls(calls::Input::Quit);
                 }
@@ -499,6 +514,7 @@ impl<W: World> Engine<W> {
         }
         if self.store.is_some() && self.clear_at <= now {
             self.clear_at = now + DAY;
+            self.is_clearing = true;
             self.with_store(|store| store.clear(SystemTime::now()));
         }
         if self.is_late() && self.save_at <= now {
@@ -516,6 +532,7 @@ impl<W: World> Engine<W> {
         let mode = if self.has_speech { Now::Ready } else { Now::NoModel };
         self.is_changed |= self.state.modes.insert(Mode::Call, mode) != Some(mode);
         self.tell_settings();
+        self.tell_tab_settings();
         if std::mem::take(&mut self.is_changed) {
             self.world.show(Update::State(Box::new(self.state.clone())));
         }
@@ -875,6 +892,15 @@ impl<W: World> Engine<W> {
                     self.world.stop_download();
                 }
             }
+            // Nothing else can be done without it.
+            Action::Set(Switch::Mode(Mode::Tab), true) if !self.state.downloaded.contains(&Package::Tab) => {
+                self.download(Package::Tab);
+            }
+            Action::ForgetWriting => {
+                self.world.tell_tabs(tab::Input::Forget);
+                // Something that reads the store now can keep the deleted text in its log. This empties that.
+                self.clear_at = now + AGAIN;
+            }
             Action::Set(Switch::LaunchAtLogin, is_on) => self.world.launch_at_login(*is_on),
             _ => {}
         }
@@ -928,6 +954,8 @@ impl<W: World> Engine<W> {
             Err(error) => return Err(error),
         };
         let is_alone = for_calls.is_some();
+        // Only one Steno learns, and the keys of the two would get in each other's way.
+        let for_tab = is_alone.then(|| store.share()).transpose()?;
         let running: Vec<_> = self.rows.values().filter_map(|row| row.saved).collect();
         let is_unfinished = |dictation: &&Dictation| {
             let is_open = dictation.raw.is_empty() || self.incomplete.contains_key(&dictation.id.0);
@@ -944,6 +972,13 @@ impl<W: World> Engine<W> {
             self.call_settings = Some(settings.clone());
             self.world.start_calls(store, settings, calls::mac::servers(&self.state.server));
             self.has_calls = true;
+        }
+        if self.tab_settings.is_none()
+            && let Some(store) = for_tab
+        {
+            let settings = tab::Settings::of(&self.state, &self.folders.models);
+            self.tab_settings = Some(settings.clone());
+            self.world.start_tabs(store, settings);
         }
         self.load_calls(None);
         self.delete(discarded);
@@ -1018,6 +1053,32 @@ impl<W: World> Engine<W> {
             hides: hides.flat_map(|(_, kinds)| kinds.iter().copied()).collect(),
             countries: self.world.countries(),
             folder: state.call_folder.clone(),
+        }
+    }
+
+    /// Tab hears about the settings only when one of its own changed.
+    fn tell_tab_settings(&mut self) {
+        if self.tab_settings.is_none() {
+            return;
+        }
+        let settings = tab::Settings::of(&self.state, &self.folders.models);
+        if self.tab_settings.as_ref() != Some(&settings) {
+            self.tab_settings = Some(settings.clone());
+            self.world.tell_tabs(tab::Input::Settings(Box::new(settings)));
+        }
+    }
+
+    fn hear_tab(&mut self, update: tab::Update) {
+        self.is_changed = true;
+        match update {
+            tab::Update::Front(app) => {
+                self.state.front = Some(app.id.clone());
+                if self.state.app(&app.id).is_none() {
+                    self.add_app(app);
+                }
+            }
+            tab::Update::Doing(now) => drop(self.state.modes.insert(Mode::Tab, now)),
+            tab::Update::Learned(count) => self.state.learned = count,
         }
     }
 
@@ -1120,6 +1181,7 @@ impl<W: World> Engine<W> {
                 Ok(all) => {
                     self.delete(all);
                     self.delete_calls(calls);
+                    self.world.tell_tabs(tab::Input::Forget);
                 }
                 Err(error) => {
                     self.store_failed(&error);

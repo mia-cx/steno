@@ -8,6 +8,7 @@ use crate::{
     guard::Guard,
     models::Package,
     state::{AppRule, CallApp, Permission},
+    tab::{self, Tabs},
     texts::Texts,
 };
 use futures::channel::mpsc::UnboundedSender;
@@ -74,6 +75,9 @@ pub struct Mac {
     /// What the Engine of Calls hears, and its other half until that starts.
     calls: Sender<calls::Input>,
     calls_inbox: Option<Receiver<calls::Input>>,
+    /// The same for the Engine of Tab. The window has the first one too, for its keys.
+    tabs: Sender<tab::Input>,
+    tabs_inbox: Option<Receiver<tab::Input>>,
     older: Older,
     log: PathBuf,
     guard: Option<Guard>,
@@ -91,6 +95,7 @@ impl Mac {
         log: PathBuf,
         again: u32,
         gate: Arc<Gate>,
+        tabs: (Sender<tab::Input>, Receiver<tab::Input>),
         inbox: Sender<Input>,
         window: UnboundedSender<Update>,
     ) -> Self {
@@ -107,6 +112,8 @@ impl Mac {
             speech: Speech::new(Helper::new(helper), inbox.clone(), calls.clone(), older.clone()),
             calls,
             calls_inbox: Some(calls_inbox),
+            tabs: tabs.0,
+            tabs_inbox: Some(tabs.1),
             older,
             log,
             guard: None,
@@ -204,16 +211,7 @@ impl Drop for Ended {
 
 impl World for Mac {
     fn front_app(&mut self) -> Option<AppRule> {
-        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        if app.processIdentifier() == std::process::id() as i32 {
-            return None;
-        }
-        Some(AppRule {
-            id: app.bundleIdentifier()?.to_string(),
-            name: app.localizedName()?.to_string(),
-            path: app.bundleURL().and_then(|url| url.path()).map(|path| path.to_string()).unwrap_or_default(),
-            set: Default::default(),
-        })
+        front_app()
     }
 
     fn record(&mut self, id: Id) -> Result<(), Error> {
@@ -432,6 +430,25 @@ impl World for Mac {
         let _ = self.calls.send(input);
     }
 
+    fn start_tabs(&mut self, store: Store, settings: tab::Settings) {
+        let (Some(texts), Some(inbox)) = (self.texts(), self.tabs_inbox.take()) else { return };
+        let links = tab::mac::Links {
+            inbox: self.tabs.clone(),
+            engine: self.inbox.clone(),
+            texts,
+            is_driven: crate::is_driven(),
+        };
+        let (servers, log) = (settings.servers.clone(), self.log.clone());
+        thread::spawn(move || {
+            let parts = tab::mac::Mac::new(links, servers, Log::to(log.clone()));
+            Tabs::new(parts, store, settings, Log::to(log)).run(&inbox);
+        });
+    }
+
+    fn tell_tabs(&mut self, input: tab::Input) {
+        let _ = self.tabs.send(input);
+    }
+
     fn guard(&mut self, is_on: bool) {
         if !is_on {
             return self.guard.take().into_iter().for_each(Guard::end);
@@ -480,6 +497,20 @@ impl World for Mac {
     fn show(&mut self, update: Update) {
         let _ = self.window.unbounded_send(update);
     }
+}
+
+/// The app in front, unless that is Steno.
+pub fn front_app() -> Option<AppRule> {
+    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    if app.processIdentifier() == std::process::id() as i32 {
+        return None;
+    }
+    Some(AppRule {
+        id: app.bundleIdentifier()?.to_string(),
+        name: app.localizedName()?.to_string(),
+        path: app.bundleURL().and_then(|url| url.path()).map(|path| path.to_string()).unwrap_or_default(),
+        set: Default::default(),
+    })
 }
 
 /// The open apps that a Call can hear, the likeliest first.

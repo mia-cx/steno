@@ -91,6 +91,10 @@ impl World for Real {
 
     fn tell_calls(&mut self, _: calls::Input) {}
 
+    fn start_tabs(&mut self, _: Store, _: crate::tab::Settings) {}
+
+    fn tell_tabs(&mut self, _: crate::tab::Input) {}
+
     fn guard(&mut self, _: bool) {}
 
     fn countries(&self) -> Vec<String> {
@@ -175,7 +179,16 @@ impl Studio {
         let folders = Folders { store, models: models.clone(), log: Log::to(folder.path().join("steno.log")) };
         let keys = Arc::new(Keys::new(folder.path().join("keys")));
         let engine = thread::spawn(move || {
-            let mac = Mac::new(helper, models, PathBuf::from("/dev/null"), 0, Arc::default(), answers.clone(), window);
+            let mac = Mac::new(
+                helper,
+                models,
+                PathBuf::from("/dev/null"),
+                0,
+                Arc::default(),
+                channel(),
+                answers.clone(),
+                window,
+            );
             let world = Real {
                 mac,
                 inbox: answers,

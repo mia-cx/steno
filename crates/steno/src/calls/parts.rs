@@ -116,6 +116,8 @@ pub struct Settings {
 pub enum Update {
     Page(CallId, Change),
     Now(Option<Now>),
+    /// Whether a Call or its Notes need the memory that Tab has.
+    NeedsMemory(bool),
     /// A Call was added, or changed in what Home shows of it.
     Saved(CallId),
     /// The owner wanted a Call, and there is none.

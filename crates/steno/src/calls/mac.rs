@@ -48,6 +48,7 @@ pub struct Mac {
     cleaning: HashMap<u64, Answering>,
     thinker: Thinker,
     now: Option<Now>,
+    needs_memory: bool,
 }
 
 /// What a real Call needs from the rest of the app.
@@ -68,7 +69,20 @@ impl Mac {
         let Links { inbox, engine, window, models, speech, texts, older, log } = links;
         let thinker = Thinker::new(texts, servers, log, inbox.clone());
         let (streams, cleaning) = Default::default();
-        Self { inbox, engine, window, models, speech, older, recording: None, streams, cleaning, thinker, now: None }
+        Self {
+            inbox,
+            engine,
+            window,
+            models,
+            speech,
+            older,
+            recording: None,
+            streams,
+            cleaning,
+            thinker,
+            now: None,
+            needs_memory: false,
+        }
     }
 
     fn file(&self, file: &ModelFile) -> PathBuf {
@@ -212,23 +226,7 @@ impl Parts for Mac {
     }
 
     fn pressure(&self) -> Pressure {
-        let (mut level, mut size) = (0_i32, size_of::<i32>());
-        // SAFETY: the name is a text, and `level` has room for the number that this one gives.
-        let result = unsafe {
-            let level = (&raw mut level).cast();
-            libc::sysctlbyname(
-                c"kern.memorystatus_vm_pressure_level".as_ptr(),
-                level,
-                &mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        match level {
-            2 if result == 0 => Pressure::Some,
-            4 if result == 0 => Pressure::Much,
-            _ => Pressure::None,
-        }
+        pressure()
     }
 
     fn show(&mut self, update: Update) {
@@ -241,10 +239,30 @@ impl Parts for Mac {
                     let _ = self.engine.send(engine::Input::Call(now));
                 }
             }
+            Update::NeedsMemory(needs) => {
+                if std::mem::replace(&mut self.needs_memory, needs) != needs {
+                    let _ = self.engine.send(engine::Input::CallNeedsMemory(needs));
+                }
+            }
             Update::Saved(call) => drop(self.engine.send(engine::Input::CallSaved(call))),
             Update::NotStarted(error) => drop(self.engine.send(engine::Input::CallNotStarted(error))),
             Update::Left => drop(self.engine.send(engine::Input::CallsLeft)),
         }
+    }
+}
+
+/// How short macOS is of memory now.
+pub fn pressure() -> Pressure {
+    let (mut level, mut size) = (0_i32, size_of::<i32>());
+    // SAFETY: the name is a text, and `level` has room for the number that this one gives.
+    let result = unsafe {
+        let level = (&raw mut level).cast();
+        libc::sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), level, &mut size, std::ptr::null_mut(), 0)
+    };
+    match level {
+        2 if result == 0 => Pressure::Some,
+        4 if result == 0 => Pressure::Much,
+        _ => Pressure::None,
     }
 }
 

@@ -14,6 +14,7 @@ mod made_up;
 mod menu;
 mod models;
 mod state;
+mod tab;
 mod texts;
 mod window;
 
@@ -236,6 +237,8 @@ fn real(again: u32, cx: &mut App) -> Steno {
     let (inbox, input) = channel();
     let (window, mut updates) = mpsc::unbounded();
     let (answers, for_engine) = (inbox.clone(), gate.clone());
+    let tabs = channel();
+    let for_tab = tabs.0.clone();
     // Goes away together with the Engine.
     let (is_there, has_left) = futures::channel::oneshot::channel::<()>();
     std::thread::spawn(move || {
@@ -244,7 +247,7 @@ fn real(again: u32, cx: &mut App) -> Steno {
         let _ = std::fs::create_dir_all(&folder);
         let log = folder.join("steno.log");
         let folders = Folders { log: Log::to(log.clone()), store: folder, models: models.clone() };
-        let world = Mac::new(helper(), models, log, again, for_engine, answers, window);
+        let world = Mac::new(helper(), models, log, again, for_engine, tabs, answers, window);
         let memory = NSProcessInfo::processInfo().physicalMemory() >> 30;
         Engine::new(world, folders, keys, memory).run(&input);
     });
@@ -266,7 +269,7 @@ fn real(again: u32, cx: &mut App) -> Steno {
 
     let state = cx.new(|_| State::default());
     let shown = cx.new(|_| Shown::default());
-    let mut keys = TalkKeys::new(inbox.clone(), gate.clone());
+    let mut keys = TalkKeys::new(inbox.clone(), gate.clone(), for_tab);
     let (for_state, for_bar) = (state.clone(), shown.clone());
     let watch = {
         let inbox = inbox.clone();
@@ -391,15 +394,18 @@ fn close(cx: &mut App) {
 
 /// The keys that Steno takes from every other app. They belong to the main thread.
 struct TalkKeys {
-    shortcuts: Option<Shortcuts>,
+    shortcuts: Option<Rc<Shortcuts>>,
     inbox: Sender<Input>,
     is_on: [bool; 2],
 }
 
 impl TalkKeys {
-    fn new(inbox: Sender<Input>, gate: Arc<calls::Gate>) -> Self {
+    fn new(inbox: Sender<Input>, gate: Arc<calls::Gate>, for_tab: Sender<tab::Input>) -> Self {
         let send = inbox.clone();
         let on_press = move |shortcut, press| {
+            if tab::mac::hear_key(shortcut, press) {
+                return;
+            }
             let input = match press {
                 Press::Down if shortcut == escape() => Input::Escape,
                 Press::Down => {
@@ -412,7 +418,12 @@ impl TalkKeys {
             let _ = send.send(input);
         };
         let mtm = MainThreadMarker::new().expect("the app starts on the main thread");
-        Self { shortcuts: Shortcuts::new(on_press, mtm).ok(), inbox, is_on: [false; 2] }
+        let shortcuts = Shortcuts::new(on_press, mtm).ok().map(Rc::new);
+        // A test never takes a key from the person who works on this Mac, and shows nothing over their apps.
+        if let Some(shortcuts) = shortcuts.clone().filter(|_| !is_driven()) {
+            tab::mac::open_screen(shortcuts, for_tab, mtm);
+        }
+        Self { shortcuts, inbox, is_on: [false; 2] }
     }
 
     fn set(&mut self, talk: bool, throws_away: bool) {

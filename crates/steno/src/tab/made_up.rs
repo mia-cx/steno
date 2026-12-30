@@ -1,0 +1,369 @@
+//! Fields, a model and an owner that the test plays. Every look at a field is counted, so a test can say that nothing
+//! was read.
+use super::{
+    eyes::{Eyes, Fields},
+    parts::{KeyPress, Parts, Rules, Settings, Update},
+    *,
+};
+use crate::{
+    engine,
+    made_up::Keys,
+    models::Package,
+    state::{Action, AppRule, Mode, Permission, State, Switch},
+};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+};
+use steno_mac::{App, Caret, Refusal, Role, Take, Writing};
+use steno_tab::Time;
+
+/// One text field, with the cursor behind `before`.
+#[derive(Clone, Default)]
+pub struct Paper {
+    pub id: String,
+    pub before: String,
+    pub after: String,
+    pub is_password: bool,
+}
+
+/// What is on the screen, and what was asked about it.
+#[derive(Default)]
+pub struct Screen {
+    pub app: Option<AppRule>,
+    pub paper: Option<Paper>,
+    pub website: Option<String>,
+    /// How often somebody looked for a field, and how often text was read.
+    pub searches: usize,
+    pub reads: usize,
+}
+
+#[derive(Clone, Default)]
+pub struct Played(pub Arc<Mutex<Screen>>);
+
+impl Played {
+    pub fn screen(&self) -> MutexGuard<'_, Screen> {
+        self.0.lock().unwrap()
+    }
+}
+
+impl Fields for Played {
+    type Field = (App, Paper);
+
+    fn front(&self) -> Option<AppRule> {
+        self.screen().app.clone()
+    }
+
+    fn find(&self) -> Result<(App, Paper), Refusal> {
+        let mut screen = self.screen();
+        screen.searches += 1;
+        let paper = screen.paper.clone().ok_or(Refusal::NoField)?;
+        if paper.is_password {
+            return Err(Refusal::Password);
+        }
+        let id = screen.app.as_ref().expect("a field is in an app").id.clone();
+        Ok((App { id, pid: 1 }, paper))
+    }
+
+    fn app_of(&self, field: &(App, Paper)) -> App {
+        field.0.clone()
+    }
+
+    fn read(&self, (_, paper): &(App, Paper)) -> Option<Around> {
+        let mut screen = self.screen();
+        screen.reads += 1;
+        let writing = Writing { font: None, size: 13., spacing: 0., is_right_to_left: false, room: 500. };
+        Some(Around {
+            field: paper.id.clone(),
+            before: paper.before.clone(),
+            selected: String::new(),
+            after: paper.after.clone(),
+            is_composing: Some(false),
+            role: Role::TextArea,
+            is_web_page: screen.website.is_some(),
+            hints: Vec::new(),
+            website: screen.website.clone(),
+            caret: Some(Caret { x: 10., y: 10., height: 16. }),
+            writing: Some(writing),
+        })
+    }
+}
+
+/// What the test answers to a question. A real model can stand here as well.
+pub enum Model {
+    /// It always goes on like this, as soon as it is asked.
+    Says(&'static str),
+    Hangs,
+    Real(mac::Thinker),
+}
+
+pub struct Fake {
+    pub answers: VecDeque<Input>,
+    pub time: Time,
+    pub eyes: Eyes<Played>,
+    pub is_followed: bool,
+    pub model: Model,
+    /// Every prompt that went to the model, with its number and how many tokens it may write.
+    pub asked: Vec<(u64, String, u32)>,
+    pub stopped: Vec<u64>,
+    pub unloads: usize,
+    pub shown: Option<String>,
+    /// When the grey text appeared or changed.
+    pub shown_at: Option<Instant>,
+    pub result: Insertion,
+    /// The text lands, but nobody says so until the test does.
+    pub is_slow: bool,
+    pub written: Vec<String>,
+    pub given_back: usize,
+    pub clipboard: Option<String>,
+    pub servers: Vec<String>,
+    pub is_short: bool,
+    pub has_rival: bool,
+    pub updates: Vec<Update>,
+}
+
+impl Parts for Fake {
+    fn time(&self) -> Time {
+        self.time
+    }
+
+    fn follow(&mut self, rules: Option<Rules>) {
+        self.is_followed = rules.is_some();
+        self.eyes.allow(rules);
+        self.look();
+    }
+
+    fn look(&mut self) {
+        self.answers.extend(self.eyes.look().map(Input::Seen));
+    }
+
+    fn show(&mut self, text: Option<(String, Box<Around>)>) {
+        let text = text.map(|(text, _)| text);
+        if text != self.shown {
+            (self.shown, self.shown_at) = (text, Some(Instant::now()));
+        }
+    }
+
+    fn write(&mut self, text: String, field: String, key: KeyPress) {
+        if self.result != Insertion::Refused(Refusal::FieldChanged) {
+            let mut screen = self.eyes.fields.screen();
+            let paper = screen.paper.as_mut().expect("a field");
+            assert_eq!(paper.id, field);
+            paper.before += &text;
+        }
+        self.written.push(text);
+        if self.is_slow {
+            // The field shows it already.
+            self.look();
+        }
+        self.answers.push_back(Input::Written { result: self.result.clone(), key });
+    }
+
+    fn give_back(&mut self, _: KeyPress) {
+        self.given_back += 1;
+    }
+
+    fn ask(&mut self, ask: u64, model: PathBuf, prompt: String, most: u32) {
+        self.asked.push((ask, prompt.clone(), most));
+        match &mut self.model {
+            Model::Says(text) => {
+                let pieces = [Some((*text).to_owned()).filter(|_| ask != READY), None];
+                self.answers.extend(pieces.into_iter().map(|piece| Input::Answer { ask, piece }));
+            }
+            Model::Hangs => {}
+            Model::Real(thinker) => thinker.ask(ask, model, prompt, most),
+        }
+    }
+
+    fn stop(&mut self, ask: u64) {
+        self.stopped.push(ask);
+        if let Model::Real(thinker) = &mut self.model {
+            thinker.stop(ask);
+        }
+    }
+
+    fn unload(&mut self) {
+        self.unloads += 1;
+        if let Model::Real(thinker) = &mut self.model {
+            thinker.unload();
+        }
+    }
+
+    fn use_servers(&mut self, servers: Vec<String>) {
+        self.servers = servers;
+    }
+
+    fn clipboard(&mut self) -> Option<String> {
+        self.clipboard.clone()
+    }
+
+    fn words(&mut self, half: String) {
+        self.answers.push_back(Input::Words { half, words: Vec::new() });
+    }
+
+    fn is_short_of_memory(&self) -> bool {
+        self.is_short
+    }
+
+    fn has_rival(&self) -> bool {
+        self.has_rival
+    }
+
+    fn tell(&mut self, update: Update) {
+        self.updates.push(update);
+    }
+}
+
+pub fn app(id: &str, name: &str) -> AppRule {
+    AppRule { id: id.into(), name: name.into(), path: String::new(), set: Default::default() }
+}
+
+/// Somebody who writes, with everything that they can set.
+pub struct Desk {
+    pub tabs: Tabs<Fake>,
+    pub state: State,
+    pub now: Duration,
+    pub folder: tempfile::TempDir,
+}
+
+const MODELS: &str = "/models";
+
+impl Desk {
+    /// Tab is on and has its model, and the cursor is in an empty field of Notes.
+    pub fn new() -> Self {
+        let mut state = engine::new_installation(16);
+        state.apply(Action::Set(Switch::Mode(Mode::Tab), true));
+        state.downloaded = Package::ALL.into();
+        state.granted = [Permission::Apps].into();
+        state.apps = vec![app("com.apple.Notes", "Notes"), app("com.apple.mail", "Mail")];
+        Self::with(state)
+    }
+
+    pub fn with(state: State) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("store"), &Keys::new(folder.path().join("keys"))).unwrap();
+        let fields = Played::default();
+        fields.screen().app = Some(app("com.apple.Notes", "Notes"));
+        fields.screen().paper = Some(Paper { id: "1".into(), ..Paper::default() });
+        let fake = Fake {
+            answers: VecDeque::new(),
+            time: 1_780_000_000.,
+            eyes: Eyes::new(fields),
+            is_followed: false,
+            model: Model::Says(" good answer to all of this"),
+            asked: Vec::new(),
+            stopped: Vec::new(),
+            unloads: 0,
+            shown: None,
+            shown_at: None,
+            result: Insertion::Confirmed,
+            is_slow: false,
+            written: Vec::new(),
+            given_back: 0,
+            clipboard: None,
+            servers: Vec::new(),
+            is_short: false,
+            has_rival: false,
+            updates: Vec::new(),
+        };
+        let settings = Settings::of(&state, Path::new(MODELS));
+        let log = Log::to(folder.path().join("steno.log"));
+        let mut desk = Self { tabs: Tabs::new(fake, store, settings, log), state, now: Duration::from_secs(1), folder };
+        desk.tabs.start(desk.now);
+        desk.settle();
+        desk
+    }
+
+    pub fn fake(&mut self) -> &mut Fake {
+        &mut self.tabs.parts
+    }
+
+    pub fn screen(&self) -> MutexGuard<'_, Screen> {
+        self.tabs.parts.eyes.fields.0.lock().unwrap()
+    }
+
+    /// How often the text of a field was read.
+    pub fn reads(&self) -> usize {
+        self.screen().reads
+    }
+
+    /// The owner changes something in the window.
+    pub fn set(&mut self, action: Action) {
+        self.state.apply(action);
+        let settings = Settings::of(&self.state, Path::new(MODELS));
+        self.send(Input::Settings(Box::new(settings)));
+    }
+
+    pub fn send(&mut self, input: Input) {
+        self.tabs.parts.answers.push_back(input);
+        self.settle();
+    }
+
+    pub fn settle(&mut self) {
+        while let Some(input) = self.tabs.parts.answers.pop_front() {
+            self.tabs.hear(input, self.now);
+        }
+    }
+
+    pub fn wait(&mut self, milliseconds: u64) {
+        let until = self.now + Duration::from_millis(milliseconds);
+        while let Some(wake_at) = self.tabs.wake_at().filter(|wake_at| *wake_at <= until) {
+            self.pass(wake_at.max(self.now) - self.now);
+            self.send(Input::Tick);
+        }
+        self.pass(until - self.now);
+    }
+
+    fn pass(&mut self, time: Duration) {
+        self.now += time;
+        self.tabs.parts.time += time.as_secs_f64();
+    }
+
+    /// An app only gives notice when somebody follows it.
+    pub fn notice(&mut self) {
+        if self.tabs.parts.is_followed {
+            self.tabs.parts.look();
+        }
+        self.settle();
+    }
+
+    /// Letter by letter, at the pace of a quick typist.
+    pub fn types(&mut self, text: &str) {
+        for letter in text.chars() {
+            self.screen().paper.as_mut().expect("a field").before.push(letter);
+            self.notice();
+            self.wait(80);
+        }
+    }
+
+    pub fn goes_to(&mut self, paper: Paper) {
+        self.screen().paper = Some(paper);
+        self.notice();
+    }
+
+    pub fn opens(&mut self, app: AppRule, field: &str) {
+        self.screen().app = Some(app);
+        self.goes_to(Paper { id: field.into(), ..Paper::default() });
+    }
+
+    pub fn press(&mut self, take: Take) {
+        self.send(Input::Pressed(KeyPress { take, real: None }));
+    }
+
+    pub fn text(&self) -> String {
+        self.screen().paper.as_ref().map(|paper| paper.before.clone()).unwrap_or_default()
+    }
+
+    /// The last prompt of a question.
+    pub fn prompt(&self) -> String {
+        self.tabs.parts.asked.iter().rfind(|(ask, ..)| *ask != READY).expect("a question").1.clone()
+    }
+
+    /// What the store has to learn from.
+    pub fn learned(&self) -> Vec<Learned> {
+        let keys = Keys::new(self.folder.path().join("keys"));
+        let store = Store::open(&self.folder.path().join("store"), &keys).unwrap();
+        store.learned().unwrap().into_iter().map(|(_, learned)| learned).collect()
+    }
+}
