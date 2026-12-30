@@ -9,6 +9,8 @@ pub mod mac;
 mod made_up;
 mod parts;
 #[cfg(test)]
+mod real;
+#[cfg(test)]
 mod tests;
 
 pub use parts::{KeyPress, Parts, Seen, Settings, Update, What};

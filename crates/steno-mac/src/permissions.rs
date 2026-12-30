@@ -7,7 +7,7 @@ use objc2_application_services::{AXIsProcessTrusted, AXIsProcessTrustedWithOptio
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CFType};
 use objc2_core_graphics::CGRequestPostEventAccess;
-use objc2_foundation::{NSProcessInfo, NSString, NSURL};
+use objc2_foundation::{NSNumber, NSProcessInfo, NSString, NSURL, NSUserDefaults};
 use std::{
     ffi::CStr,
     sync::{
@@ -48,11 +48,13 @@ pub struct Permissions {
     pub microphone: Microphone,
     pub app_sound: AppSound,
     pub control: Control,
+    /// macOS writes no grey text of its own behind the cursor, where Tab wants to write.
+    pub is_quiet: bool,
 }
 
 impl Permissions {
     pub fn now() -> Self {
-        Self { microphone: microphone(), app_sound: app_sound(), control: control() }
+        Self { microphone: microphone(), app_sound: app_sound(), control: control(), is_quiet: is_quiet() }
     }
 
     /// Calls back with the state now and after every change, from a thread of its own.
@@ -81,6 +83,13 @@ impl Drop for Watch {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Relaxed);
     }
+}
+
+/// It is on until somebody turns it off.
+fn is_quiet() -> bool {
+    let name = NSString::from_str("NSAutomaticInlinePredictionEnabled");
+    let set = NSUserDefaults::standardUserDefaults().objectForKey(&name);
+    set.and_then(|set| set.downcast::<NSNumber>().ok()).is_some_and(|set| !set.boolValue())
 }
 
 pub(crate) fn microphone() -> Microphone {

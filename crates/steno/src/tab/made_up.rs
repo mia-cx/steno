@@ -13,7 +13,7 @@ use crate::{
 };
 use std::{
     collections::VecDeque,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
 };
 use steno_mac::{App, Caret, Refusal, Role, Take, Writing};
@@ -225,9 +225,8 @@ pub struct Desk {
     pub state: State,
     pub now: Duration,
     pub folder: tempfile::TempDir,
+    pub models: PathBuf,
 }
-
-const MODELS: &str = "/models";
 
 impl Desk {
     /// Tab is on and has its model, and the cursor is in an empty field of Notes.
@@ -267,9 +266,11 @@ impl Desk {
             has_rival: false,
             updates: Vec::new(),
         };
-        let settings = Settings::of(&state, Path::new(MODELS));
+        let models = PathBuf::from("/models");
+        let settings = Settings::of(&state, &models);
         let log = Log::to(folder.path().join("steno.log"));
-        let mut desk = Self { tabs: Tabs::new(fake, store, settings, log), state, now: Duration::from_secs(1), folder };
+        let tabs = Tabs::new(fake, store, settings, log);
+        let mut desk = Self { tabs, state, now: Duration::from_secs(1), folder, models };
         desk.tabs.start(desk.now);
         desk.settle();
         desk
@@ -291,7 +292,7 @@ impl Desk {
     /// The owner changes something in the window.
     pub fn set(&mut self, action: Action) {
         self.state.apply(action);
-        let settings = Settings::of(&self.state, Path::new(MODELS));
+        let settings = Settings::of(&self.state, &self.models);
         self.send(Input::Settings(Box::new(settings)));
     }
 

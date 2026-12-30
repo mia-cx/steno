@@ -116,7 +116,10 @@ fn nothing_is_read_where_tab_may_not_look() {
     let mut state = Desk::new().state;
     state.apply(Action::Set(Switch::Mode(Mode::Tab), false));
     let mut desk = Desk::with(state);
-    let looks = |desk: &Desk| (desk.screen().searches, desk.reads());
+    let looks = |desk: &Desk| {
+        let screen = desk.screen();
+        (screen.searches, screen.reads)
+    };
     desk.types("My secret plan");
     desk.wait(5_000);
     assert_eq!(looks(&desk), (0, 0));

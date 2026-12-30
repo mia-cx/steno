@@ -174,10 +174,8 @@ pub enum AppSwitch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Context {
     Place,
-    Screen,
     Clipboard,
     Recent,
-    Similar,
     Voice,
 }
 
@@ -201,7 +199,6 @@ pub enum Permission {
     Apps,
     Microphone,
     AppSound,
-    Screen,
     /// Not a permission, but handled like one: macOS shows no suggestions of its own beside Tab's.
     QuietMac,
 }
