@@ -321,6 +321,10 @@ impl Board {
 
     /// The short name of a thing: the first letters of its id, as many as nothing else begins with.
     pub fn name<'a>(&self, id: &'a str) -> &'a str {
+        // That is short enough already.
+        if id.len() <= 2 * NAME {
+            return id;
+        }
         let others = || {
             self.drawing.things().filter(|thing| thing.holder().is_none()).map(Thing::id).filter(|other| *other != id)
         };
@@ -571,7 +575,9 @@ impl Board {
                 self.drawing.settle(&id);
             }
         }
-        if let Some(color) = color.filter(|color| Color::of(&thing(self)) != Some(*color))
+        if color.is_some() && thing(self).kind() == Kind::Picture {
+            work.outcome.refused.push(format!("{name} is an image, and keeps its colors"));
+        } else if let Some(color) = color.filter(|color| Color::of(&thing(self)) != Some(*color))
             && self.may(work, &name, &id, Trait::Color)
         {
             self.paint(&id, color);

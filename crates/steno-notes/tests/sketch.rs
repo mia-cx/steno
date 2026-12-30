@@ -195,3 +195,14 @@ fn a_whiteboard_from_before_goes_on_as_a_sketch() {
     let read = sketch.board().read();
     assert!(read.contains("Store (in Town)") && read.contains("Our mail server"), "{read}");
 }
+
+#[test]
+fn a_model_reads_only_the_name_of_an_image() {
+    let mut sketch = shop();
+    edit(&mut sketch, |drawing| {
+        drawing.draw_image("photo", "the old shop.png", b"\x89PNG and more", [400., 300.], [900., 0.]).unwrap();
+    });
+    let request = next(&sketch, &turns(&TALK)).unwrap();
+    assert!(request.text.contains("4| the old shop.png\n"), "{}", request.text);
+    assert!(!request.text.contains("base64") && !request.text.contains("iVBO"));
+}
