@@ -651,7 +651,9 @@ impl Call {
                 source.finish(todo);
                 continue;
             }
-            if source.failures > 0 && (source.rests_until > now || !source.waits_for_a_try(phase)) {
+            // A stream that runs already goes on until its end, whatever broke before it.
+            let rests = source.rests_until > now || !source.waits_for_a_try(phase);
+            if source.failures > 0 && source.stream.is_none() && rests {
                 continue;
             }
             while let Some(sound) = source.unheard.front().cloned() {

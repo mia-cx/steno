@@ -417,6 +417,19 @@ fn what_a_broken_stream_missed_is_heard_again() {
     assert!(call.status().trouble.contains(&Trouble::WordsMissing));
 }
 
+/// The owner ends the Call while a stream that began after a broken one has all there is.
+#[test]
+fn a_call_that_ends_during_another_try_ends() {
+    let (mut call, _) = Call::start(Plan { cleans: false, ..plan() }, at(0));
+    call.hear(mic_sound(0..4), at(4));
+    call.hear(Event::Ended { stream: 1, missing_from: Some(0) }, at(4));
+    assert!(call.hear(Event::Tick, at(6)).contains(&hear(2, 0..4)));
+    call.hear(Event::Stop, at(7));
+    assert_eq!(call.hear(Event::Stopped, at(7)), [Action::Finish { stream: 2 }]);
+    call.hear(Event::Ended { stream: 2, missing_from: None }, at(8));
+    assert_eq!(call.status().phase, Phase::Tidying);
+}
+
 /// Nobody can say whether the owner is muted in the app, so what they dictate is theirs alone.
 #[test]
 fn a_dictation_stays_out_while_the_mute_of_the_app_is_unknown() {
