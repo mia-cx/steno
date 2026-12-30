@@ -90,7 +90,7 @@ impl World for Real {
         self.mac.speech(event)
     }
 
-    fn start_calls(&mut self, _: Store, _: calls::Settings, _: Vec<String>) {}
+    fn start_calls(&mut self, _: Store, _: calls::Settings) {}
 
     fn tell_calls(&mut self, _: calls::Input) {}
 

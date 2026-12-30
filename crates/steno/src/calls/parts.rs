@@ -43,6 +43,8 @@ pub trait Parts {
     fn ask(&mut self, ask: u64, model: &TextModel, question: Question);
     /// Stops the answer to any of the two.
     fn stop(&mut self, ask: u64);
+    /// What is asked already still gets its answer from the server of before.
+    fn use_servers(&mut self, servers: Vec<String>);
 
     fn pressure(&self) -> Pressure;
     fn show(&mut self, update: Update);
@@ -104,6 +106,8 @@ pub struct Settings {
     pub cleans: bool,
     pub reminds: bool,
     pub notes: Option<TextModel>,
+    /// The llama servers on this Mac to look at before Steno starts its own.
+    pub servers: Vec<String>,
     pub drafts: Option<TextModel>,
     pub hides: Vec<Kind>,
     /// Where the owner is, as ISO codes. Numbers and addresses look different in each.

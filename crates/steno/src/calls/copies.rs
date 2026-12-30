@@ -195,9 +195,31 @@ mod tests {
     }
 
     #[test]
+    fn quitting_waits_for_a_folder_that_hangs_only_for_a_moment() {
+        let (_folder, _store, _, copies, ..) = hanging();
+        let began = Instant::now();
+        copies.finish(Duration::from_millis(200));
+        assert!(began.elapsed() < Duration::from_secs(2));
+    }
+
+    /// The same when the owner turns the files off or picks another folder, also for those that still wait.
+    #[test]
     fn a_call_that_is_deleted_during_its_copy_gets_no_file() {
-        let (_folder, _store, call, copies, [first, _], file) = hanging();
-        copies.forget(call);
+        gets_no_file(|copies, _, call| copies.forget(call));
+        gets_no_file(|copies, store, _| copies.use_folder(store, None));
+        gets_no_file(|copies, store, call| {
+            let now = std::time::SystemTime::now();
+            store.stop_call(call, now).unwrap();
+            store.complete_call(call).unwrap();
+            let next = store.start_call("Next", now).unwrap();
+            copies.add(next);
+            copies.use_folder(store, None);
+        });
+    }
+
+    fn gets_no_file(stop: impl FnOnce(&Copies, &Store, CallId)) {
+        let (_folder, store, call, copies, [first, _], file) = hanging();
+        stop(&copies, &store, call);
         // Now the folder answers. This is somebody else's file, so the copy would go beside it. It looks at the name from
         // the last time and at the one from now.
         for _ in 0..2 {

@@ -214,7 +214,7 @@ impl World for Fake {
 
     fn stop_download(&mut self) {}
 
-    fn start_calls(&mut self, _: Store, settings: calls::Settings, _: Vec<String>) {
+    fn start_calls(&mut self, _: Store, settings: calls::Settings) {
         self.calls_settings = Some(settings);
     }
 
@@ -1369,6 +1369,8 @@ fn the_engine_of_calls_hears_what_changes_for_it() {
     let all = told(&desk);
     assert_eq!((all.len(), &all[0].drafts), (2, &Some(calls::TextModel::Codex)));
     assert!(all[1].hides.contains(&Hidden::Name) && all[1].hides.contains(&Hidden::Key));
+    desk.act(Action::SetServer(crate::state::Server::Own));
+    assert!(!all[1].servers.is_empty() && told(&desk)[2].servers.is_empty());
     desk.act(Action::Call(calls::Wish::Stop));
     assert!(matches!(desk.world().calls.last(), Some(calls::Input::Wish(calls::Wish::Stop))));
 

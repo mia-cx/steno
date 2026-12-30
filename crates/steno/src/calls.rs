@@ -290,6 +290,9 @@ impl<P: Parts> Calls<P> {
                     self.desk.redactor = new.redactor();
                     self.desk.sessions.clear();
                 }
+                if old.servers != new.servers {
+                    self.desk.parts.use_servers(new.servers.clone());
+                }
                 if old.folder != new.folder {
                     self.desk.copies.use_folder(&self.desk.store, new.folder.clone());
                     self.desk.late.retain(|late| late.what != FILE);

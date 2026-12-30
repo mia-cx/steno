@@ -116,6 +116,10 @@ impl Parts for Real {
         self.mac.stop(ask);
     }
 
+    fn use_servers(&mut self, servers: Vec<String>) {
+        self.mac.use_servers(servers);
+    }
+
     fn pressure(&self) -> Pressure {
         self.mac.pressure()
     }

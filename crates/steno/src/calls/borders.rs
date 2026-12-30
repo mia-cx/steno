@@ -147,6 +147,8 @@ impl Parts for Numbers {
     fn ask(&mut self, _: u64, _: &TextModel, _: Question) {}
     fn stop(&mut self, _: u64) {}
 
+    fn use_servers(&mut self, _: Vec<String>) {}
+
     fn pressure(&self) -> Pressure {
         Pressure::None
     }

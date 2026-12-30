@@ -413,7 +413,7 @@ impl World for Mac {
         self.stops_download.store(true, Ordering::Relaxed);
     }
 
-    fn start_calls(&mut self, store: Store, settings: calls::Settings, servers: Vec<String>) {
+    fn start_calls(&mut self, store: Store, settings: calls::Settings) {
         let Some(texts) = self.texts() else { return };
         let Some(inbox) = self.calls_inbox.take() else { return };
         *self.older.lock().expect("no panic inside") = store.share().ok().map(|store| (store, CallId(0), None));
@@ -428,7 +428,7 @@ impl World for Mac {
             log: Log::to(self.log.clone()),
         };
         let log = Log::to(self.log.clone());
-        let parts = calls::mac::Mac::new(links, servers);
+        let parts = calls::mac::Mac::new(links, settings.servers.clone());
         let gate = self.gate.clone();
         thread::spawn(move || Calls::new(parts, store, settings, log, gate).run(&inbox));
         let inbox = self.inbox.clone();
