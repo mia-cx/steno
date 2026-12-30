@@ -312,10 +312,9 @@ public final class Desk {
                     // It refuses some texts, and doesn't know every language. Those stay as they were heard.
                 }
             }
-            do {
-                session.take(try await away { [answer] in try recording.clean(answer: answer) })
-            } catch {
-                problem = .notSaved
+            while !(await save(answer, in: session)) {
+                // Rust has the answer already, so from now on this only writes what could not be written.
+                answer = nil
                 try? await Task.sleep(for: retry)
             }
         }
@@ -324,6 +323,20 @@ public final class Desk {
         await refresh()
         if session === self.session { await showStatus() }
         await deliverNext()
+    }
+
+    /// Gives `false` when it has to be tried again, because the disk is full for example.
+    private func save(_ answer: String?, in session: Session) async -> Bool {
+        do {
+            session.take(try await away { [recording = session.recording] in try recording.clean(answer: answer) })
+        } catch StenoError.NotFound {
+            // The owner deleted it meanwhile.
+            session.isFinished = true
+        } catch {
+            problem = Self.problem(for: error)
+            return false
+        }
+        return true
     }
 
     private static func language(of text: String) -> String? {

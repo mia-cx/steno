@@ -269,9 +269,7 @@ impl Recording {
 
     fn save_clean(&self, store: &steno_store::Store, work: &mut Work) -> Result<()> {
         if let Audio::Call(call, _) = self.audio {
-            for (turn, text) in work.cleaning.take_clean() {
-                store.save_cleaned(call, turn, &text)?;
-            }
+            work.cleaning.save(|turn, text| Ok(store.save_cleaned(call, turn, text)?))?;
         }
         Ok(())
     }

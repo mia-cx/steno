@@ -6,6 +6,8 @@ use steno_core::{
     word_lists::WordLists,
 };
 
+use crate::Result;
+
 /// The model also sees the end of this many turns, up to and including the one that it cleans,
 const TURNS_OF_CONTEXT: usize = 4;
 /// and at most this many words of each. A Memo is one turn, and Apple's model takes 4,096 tokens for everything together.
@@ -142,21 +144,65 @@ impl Cleaning {
         &self.turns[place].turn
     }
 
-    /// The turns that became clean since the last time, to save them.
-    pub fn take_clean(&mut self) -> Vec<(TurnId, String)> {
-        let new: Vec<usize> = (0..self.turns.len())
-            .filter(|place| self.turns[*place].is_clean() && !self.turns[*place].is_saved)
-            .collect();
-        new.into_iter()
-            .map(|place| {
+    /// Saves the turns that became clean since the last time. When one can't be written, because the disk is full for
+    /// example, that one and the turns after it come again the next time.
+    pub fn save(&mut self, mut write: impl FnMut(TurnId, &str) -> Result<()>) -> Result<()> {
+        for place in 0..self.turns.len() {
+            if self.turns[place].is_clean() && !self.turns[place].is_saved {
+                write(self.turns[place].turn.id, &self.text(place))?;
                 self.turns[place].is_saved = true;
-                (self.turns[place].turn.id, self.text(place))
-            })
-            .collect()
+            }
+        }
+        Ok(())
     }
 }
 
 fn join(before: &str, after: &str) -> String {
     let parts = [before, after].into_iter().filter(|part| !part.is_empty());
     parts.collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use steno_core::transcript::{SourceId, SpeakerId};
+
+    use super::*;
+    use crate::StenoError;
+
+    /// In here because only a full disk makes the store fail, and a Mac has no small one to test with.
+    #[test]
+    fn what_could_not_be_written_comes_again() {
+        let source = SourceId(0);
+        let turn = |number| Turn {
+            id: TurnId { source, number },
+            speaker: SpeakerId { source, number },
+            start: 0,
+            end: 1,
+            text: format!("turn {number}"),
+        };
+        let turns = (0..3).map(|number| Cleaned::new(turn(number), None, true)).collect();
+        let mut cleaning = Cleaning::new(WordLists::default(), false, turns);
+        while cleaning.next_piece().is_some() {
+            cleaning.answer(None);
+        }
+
+        let mut written = Vec::new();
+        let full = cleaning.save(|id, _| {
+            if id.number > 0 {
+                return Err(StenoError::DiskFull);
+            }
+            written.push(id.number);
+            Ok(())
+        });
+        assert!(matches!(full, Err(StenoError::DiskFull)));
+        // The first is safe already, so it doesn't come twice.
+        for _ in 0..2 {
+            let saved = cleaning.save(|id, _| {
+                written.push(id.number);
+                Ok(())
+            });
+            saved.unwrap();
+        }
+        assert_eq!(written, [0, 1, 2]);
+    }
 }

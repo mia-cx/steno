@@ -191,6 +191,22 @@ func otherLinksDoNothing(link: String) throws {
     #expect(await desk.textOfLastMemo() == "Buy bread.")
 }
 
+/// Proves that deleting a Call that is still being cleaned ends the work on it.
+@Test @MainActor func aCallIsDeletedWhileItIsCleaned() async throws {
+    let world = World(MadeUpSpeech(Room(words: bread.words, talking: [(0, 0.5, 2)])))
+    world.cleaner.isHeldBack = true
+    let desk = try await world.start()
+    try await desk.startCall()
+    world.microphone.hear(0, 4)
+    await desk.stop()
+    let session = try #require(desk.session)
+    await eventually("it is heard") { session.isHeard && world.cleaner.asked > 0 }
+    await desk.delete(try #require(desk.entries.first))
+    world.cleaner.isHeldBack = false
+    await eventually("the work ends") { session.isFinished }
+    #expect(desk.entries.isEmpty)
+}
+
 /// Proves that Shortcuts gets an answer when the speech models aren't there, and that the Memo itself is kept.
 @Test @MainActor func shortcutsDoesNotWaitForTheDownload() async throws {
     let world = World(MadeUpSpeech(bread, isDownloaded: false))
