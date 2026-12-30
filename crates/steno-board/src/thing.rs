@@ -1,11 +1,15 @@
 //! One thing on the board, as it is in the file. What this code doesn't know stays in it.
 
-use std::{f64::consts::PI, sync::OnceLock};
+use std::{
+    f64::consts::{FRAC_PI_2, PI},
+    sync::OnceLock,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
+    hatch,
     ink::{self, Nib},
     shape::{Outline, Point, Rect, curved, distance, turn},
     words::{Font, LINE},
@@ -30,6 +34,7 @@ struct Drawn {
     outline: OnceLock<Outline>,
     bounds: OnceLock<Rect>,
     ink: OnceLock<Outline>,
+    hatching: OnceLock<Option<Vec<[Point; 2]>>>,
 }
 
 /// Whoever takes a copy wants to change something, so it starts without what was worked out.
@@ -334,6 +339,46 @@ impl Thing {
         let points: Vec<_> = self.points().iter().map(|point| turn(*point, angle, middle)).collect();
         self.set_angle(0.);
         self.set_points(&points);
+    }
+
+    /// The lines that its inside is painted with, or `None` when it is painted plain or not at all.
+    ///
+    /// They have the color of the background and half the weight of the thing's own line, are never dashed, and lie under that
+    /// line.
+    pub fn hatching(&self) -> Option<&[[Point; 2]]> {
+        let work_out = || {
+            let is_crossed = match self.text_of("fillStyle") {
+                "hachure" => false,
+                "cross-hatch" => true,
+                _ => return None,
+            };
+            if !self.is_painted() {
+                return None;
+            }
+            let (rect, angle, gap) = (self.rect(), self.angle(), self.number_of("strokeWidth") * 4.);
+            let is_rounded = self.kind() == Kind::Box && self.is_round();
+            let rounded = is_rounded.then(|| rect.rounded(self.corner()).turned(angle, rect.middle()));
+            let edge = rounded.as_ref().unwrap_or(self.outline());
+            let mut lines = hatch::lines(edge, angle, gap);
+            if is_crossed {
+                lines.extend(hatch::lines(edge, angle - FRAC_PI_2, gap));
+            }
+            Some(lines)
+        };
+        self.drawn.hatching.get_or_init(work_out).as_deref()
+    }
+
+    /// Whether it has an inside with a color. A line only has an inside when it is closed.
+    pub(crate) fn is_painted(&self) -> bool {
+        let kind = self.kind();
+        let has_inside = kind.is_shape() || matches!(kind, Kind::Line | Kind::Stroke) && self.outline().is_closed;
+        has_inside && self.is_filled()
+    }
+
+    /// How wide the round corners of a box are.
+    pub(crate) fn corner(&self) -> f64 {
+        let [width, height] = self.rect().size();
+        if self.is_round() { (width.min(height) / 4.).min(32.) } else { 0. }
     }
 
     /// Whether its corners are round.
