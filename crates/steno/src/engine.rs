@@ -173,6 +173,8 @@ pub struct Engine<W> {
     downloads: u64,
     /// Entries on Home that aren't in the store yet, and when to try again.
     unsaved: BTreeSet<u64>,
+    /// Recordings whose end the disk can't take now. Nothing listens to them before it is there.
+    late_sounds: Vec<(DictationId, Recorder)>,
     save_at: Duration,
 }
 
@@ -250,6 +252,7 @@ impl<W: World> Engine<W> {
             clear_at: Duration::ZERO,
             downloads: 0,
             unsaved: BTreeSet::new(),
+            late_sounds: Vec::new(),
             save_at: Duration::ZERO,
         }
     }
@@ -274,7 +277,7 @@ impl<W: World> Engine<W> {
     pub fn wake_at(&self) -> Option<Duration> {
         let noticing = self.noticing.as_ref().map(|(_, noticing)| noticing.wake_at());
         let clear = self.store.is_some().then_some(self.clear_at);
-        let save = (self.store.is_some() && !self.unsaved.is_empty()).then_some(self.save_at);
+        let save = (self.store.is_some() && self.is_late()).then_some(self.save_at);
         [self.talk.wake_at(), noticing, clear, save, self.leaves_by].into_iter().flatten().min()
     }
 
@@ -443,7 +446,7 @@ impl<W: World> Engine<W> {
             self.clear_at = now + DAY;
             self.with_store(|store| store.clear(SystemTime::now()));
         }
-        if !self.unsaved.is_empty() && self.save_at <= now {
+        if self.is_late() && self.save_at <= now {
             self.save_at = now + AGAIN;
             self.save_what_is_late();
         }
@@ -549,8 +552,7 @@ impl<W: World> Engine<W> {
                 return self.keep(id, raw, cleaned, now);
             }
             Keep { id } => {
-                self.flush_sound(id);
-                self.sounds.remove(&id);
+                self.end_sound(id, now);
                 let saved = self.rows.remove(&id).and_then(|row| row.saved);
                 self.unfinished.extend(saved);
             }
@@ -676,9 +678,21 @@ impl<W: World> Engine<W> {
         }
     }
 
-    fn keep(&mut self, id: Id, raw: String, cleaned: String, now: Duration) -> Option<Event<'static>> {
+    /// What the disk can't take now stays in memory, and is tried again.
+    fn end_sound(&mut self, id: Id, now: Duration) {
         self.flush_sound(id);
-        self.sounds.remove(&id);
+        let recorder = self.sounds.remove(&id).and_then(|sound| sound.recorder);
+        let saved = self.rows.get(&id).and_then(|row| row.saved);
+        if let Some((saved, mut recorder)) = saved.zip(recorder)
+            && recorder.finish().is_err()
+        {
+            self.late_sounds.push((saved, recorder));
+            self.save_at = now + AGAIN;
+        }
+    }
+
+    fn keep(&mut self, id: Id, raw: String, cleaned: String, now: Duration) -> Option<Event<'static>> {
+        self.end_sound(id, now);
         let row = self.rows.get(&id)?;
         let saved = match (&self.store, row.saved) {
             (Some(store), Some(saved)) => store.save_dictation(saved, &raw, &cleaned),
@@ -897,7 +911,12 @@ impl<W: World> Engine<W> {
         }
     }
 
+    fn is_late(&self) -> bool {
+        !self.unsaved.is_empty() || !self.late_sounds.is_empty()
+    }
+
     fn save_what_is_late(&mut self) {
+        self.late_sounds.retain_mut(|(_, recorder)| recorder.finish().is_err());
         let Some(store) = self.store.take() else { return };
         if let Err(error) = self.save_late(&store) {
             self.folders.log.write(&format!("texts are still only on Home: {error}"));
@@ -950,6 +969,7 @@ impl<W: World> Engine<W> {
     }
 
     fn delete(&mut self, dictations: Vec<DictationId>) {
+        self.late_sounds.retain(|(id, _)| !dictations.contains(id));
         if !dictations.is_empty() {
             self.with_store(move |store| {
                 dictations.into_iter().try_for_each(|id| match store.delete_dictation(id) {

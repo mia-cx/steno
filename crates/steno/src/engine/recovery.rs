@@ -57,7 +57,9 @@ impl<W: World> Engine<W> {
     pub(super) fn recover(&mut self, now: Duration) {
         while !self.talk.is_busy() && self.has_speech && self.is_on() {
             let Some(recovery) = &mut self.recovery else {
-                let Some(dictation) = self.unfinished.pop_front() else { return };
+                let is_whole = |id| self.late_sounds.iter().all(|(late, _)| late != id);
+                let next = self.unfinished.iter().position(is_whole);
+                let Some(dictation) = next.and_then(|next| self.unfinished.remove(next)) else { return };
                 self.start_recovery(dictation);
                 continue;
             };

@@ -777,6 +777,35 @@ fn a_full_disk_costs_no_text() {
 }
 
 #[test]
+fn a_full_disk_costs_no_sound() {
+    let whole = "we meet on friday at ten with the textile team and then we have lunch";
+    for helper in [Part::Fails, Part::Works] {
+        let disk = Disk::new();
+        let mut desk = Desk::empty();
+        desk.store = disk.path().join("store");
+        desk.get_models();
+        desk.start();
+        desk.play().helper = helper;
+        desk.press();
+        desk.talk("we meet");
+        disk.fill();
+        desk.talk("on friday ... at ten ... with the textile team ... and then we have lunch");
+        desk.release();
+        desk.play().helper = Part::Works;
+        // Nobody listens to half of it while the disk is still full.
+        desk.wait(61_000);
+        let texts = |desk: &Desk| desk.home().iter().map(|(text, _)| text.to_string()).collect::<Vec<_>>();
+        assert_eq!(texts(&desk).len(), usize::from(helper == Part::Works));
+        disk.make_room();
+        desk.wait(61_000);
+        assert_eq!(texts(&desk), [whole]);
+        let store = Store::open(&desk.store, &*desk.keys).unwrap();
+        let sound = store.listen(Audio::Dictation(store.dictations(1).unwrap()[0].id)).unwrap().unwrap();
+        assert_eq!(sound.end(), desk.world().recorded, "the end of the sound is lost");
+    }
+}
+
+#[test]
 fn without_a_microphone_the_bar_says_so_and_nothing_stays() {
     for (error, notice) in [
         (steno_mac::Error::NoMicrophonePermission, Notice::NoMicrophonePermission),
