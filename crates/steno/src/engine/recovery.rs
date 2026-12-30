@@ -110,6 +110,9 @@ impl<W: World> Engine<W> {
     }
 
     /// Keeps the text, and the sound as well: that is the only copy, and another start may hear more in it.
+    ///
+    /// Another try only adds. The model can hear fewer words this time, so a text that is there gives way only to one from
+    /// all of the sound with at least as many words. A longer one from a part of the sound goes beside it.
     fn recovered(&mut self, recovery: &Recovery) {
         let (raw, cleaned) = (recovery.draft.raw(), recovery.draft.text());
         let Some(store) = &self.store else { return };
@@ -121,9 +124,16 @@ impl<W: World> Engine<W> {
         };
         let count = |text: &str| text.split_whitespace().count();
         let is_open = old.raw.is_empty() || self.incomplete.contains(&recovery.dictation.0);
-        if !is_open || count(raw) <= count(&old.raw) && !(recovery.is_whole && count(raw) > 0) {
+        if !is_open || raw.trim().is_empty() {
             return;
         }
+        let known = count(&old.raw).max(count(&old.cleaned));
+        let is_better = old.raw.is_empty() || recovery.is_whole && count(raw) >= known;
+        if !is_better && count(raw) <= known {
+            // All of the sound was heard now, and the next try would hear the same.
+            return self.set_incomplete(recovery.dictation, !recovery.is_whole);
+        }
+        let raw = if is_better { raw } else { &old.raw };
         let saved = store.save_dictation(recovery.dictation, raw, &cleaned);
         match saved.and_then(|()| store.dictation(recovery.dictation)) {
             Ok(dictation) => {

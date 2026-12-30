@@ -1243,3 +1243,38 @@ fn an_export_tells_what_it_left_out() {
     desk.act(Action::Export(desk.folder.path().join("all.steno"), "secret".into()));
     assert_eq!(desk.state().export, Some(Export::Done(1)));
 }
+
+#[test]
+fn another_try_never_takes_words_away() {
+    // It is saved with a part missing, and at the next start the model hears less than before.
+    let mut desk = Desk::new();
+    desk.press();
+    desk.talk("we meet ...");
+    desk.play().helper = Part::Fails;
+    desk.talk("on friday");
+    desk.release();
+    let id = desk.stored()[0].id;
+    let save = |desk: &Desk, raw: &str| {
+        let store = Store::open(&desk.store, &*desk.keys).unwrap();
+        store.save_dictation(id, raw, raw).unwrap();
+        store.set_setting(INCOMPLETE, &BTreeSet::from([id.0])).unwrap();
+    };
+    let longer = "we meet at ten on friday with the team";
+    save(&desk, longer);
+    desk.restart();
+    assert_eq!(desk.home(), [(longer, false)]);
+    assert_eq!((&desk.stored()[0].raw[..], &desk.stored()[0].cleaned[..]), (longer, longer));
+
+    // With as many words from all of the sound, the new one counts.
+    save(&desk, "we meet at ten");
+    desk.restart();
+    assert_eq!(desk.home(), [("we meet on friday", false)]);
+
+    // More words from a part of the sound go beside the old ones.
+    save(&desk, "we");
+    damage(&desk);
+    desk.restart();
+    let stored = desk.stored().remove(0);
+    assert_eq!(stored.raw, "we");
+    assert!(stored.cleaned.starts_with("we meet") && desk.home()[0].0 == stored.cleaned, "{}", stored.cleaned);
+}
