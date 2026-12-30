@@ -127,6 +127,8 @@ pub enum Input {
     Stored {
         bytes: u64,
         trouble: Option<Error>,
+        /// It deleted what became too old.
+        is_cleared: bool,
     },
     /// The Call that records now.
     Call(Option<calls::Now>),
@@ -198,8 +200,6 @@ pub struct Engine<W> {
     call_settings: Option<calls::Settings>,
     /// What the Engine of Tab knows. `None` until that runs.
     tab_settings: Option<tab::Settings>,
-    /// Texts that Tab learned from became too old, and it doesn't know that yet.
-    is_clearing: bool,
     /// The dictation that the microphone records now.
     recording: Option<Id>,
     /// Until when Steno may still finish what it does before it quits.
@@ -286,7 +286,6 @@ impl<W: World> Engine<W> {
             has_calls: false,
             call_settings: None,
             tab_settings: None,
-            is_clearing: false,
             recording: None,
             leaves: None,
             clear_at: Duration::ZERO,
@@ -425,9 +424,9 @@ impl<W: World> Engine<W> {
                 self.downloaded(package, progress, now);
             }
             Input::Download { .. } => {}
-            Input::Stored { bytes, trouble } => {
-                if std::mem::take(&mut self.is_clearing) {
-                    self.world.tell_tabs(tab::Input::Remember);
+            Input::Stored { bytes, trouble, is_cleared } => {
+                if is_cleared {
+                    self.world.tell_tabs(tab::Input::Cleared);
                 }
                 self.state.stored_bytes = bytes;
                 self.is_changed = true;
@@ -535,8 +534,7 @@ impl<W: World> Engine<W> {
         }
         if self.store.is_some() && self.clear_at <= now {
             self.clear_at = now + DAY;
-            self.is_clearing = true;
-            self.with_store(|store| store.clear(SystemTime::now()));
+            self.change_store(true, |store| store.clear(SystemTime::now()));
         }
         if self.is_late() && self.save_at <= now {
             self.save_at = now + AGAIN;
@@ -1101,6 +1099,7 @@ impl<W: World> Engine<W> {
             tab::Update::Doing(now) => drop(self.state.modes.insert(Mode::Tab, now)),
             tab::Update::Learned(count) => self.state.learned = count,
             tab::Update::ClipboardClosed(is_closed) => self.state.is_clipboard_closed = is_closed,
+            tab::Update::NotDeleted(error) => self.store_failed(&error),
         }
     }
 
@@ -1254,10 +1253,19 @@ impl<W: World> Engine<W> {
 
     /// Does something slow with a store of its own, and then looks how large it is.
     fn with_store(&mut self, work: impl FnOnce(&mut Store) -> steno_store::Result<()> + Send + 'static) {
+        self.change_store(false, work);
+    }
+
+    /// `clears` says that it deletes what became too old.
+    fn change_store(
+        &mut self,
+        clears: bool,
+        work: impl FnOnce(&mut Store) -> steno_store::Result<()> + Send + 'static,
+    ) {
         let (folder, keys) = (self.folders.store.clone(), self.keys.clone());
         self.world.later(Box::new(move || {
             let result = Store::open(&folder, &*keys).and_then(|mut store| work(&mut store));
-            Some(Input::Stored { bytes: size(&folder), trouble: result.err() })
+            Some(Input::Stored { bytes: size(&folder), trouble: result.err(), is_cleared: clears })
         }));
     }
 

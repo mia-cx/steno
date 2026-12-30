@@ -3,24 +3,29 @@ use crate::state::{AppRule, AppSwitch, Context, Mode, Now, State, Switch};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
 };
-use steno_mac::{Around, Take, Taken};
+use steno_mac::{Around, Destination, Take, Taken};
+use steno_store::Error;
 use steno_tab::{Focus, PromptSettings, Time};
 
 /// What the Engine of Tab asks for. Nothing here may wait: the answers come later, as [`Input`](super::Input). A test
 /// brings its own.
 pub trait Parts {
+    /// The cursor in a field and the text beside it, as one look found them.
+    type Place;
     fn time(&self) -> Time;
     /// Gives [`Input::Seen`](super::Input::Seen) whenever something may have changed at the cursor, in the apps that these
-    /// rules allow. Nothing in any other app is read. `None` stops it, and then nothing is read at all.
-    fn follow(&mut self, rules: Option<Rules>);
-    /// Gives [`Input::Seen`](super::Input::Seen) once more.
-    fn look(&mut self);
-    /// Shows this behind the cursor, or nothing. Then the keys that take it belong to their apps again.
-    fn show(&mut self, text: Option<(String, Box<Around>)>);
-    /// Writes at the cursor in this field, one text after another, and gives [`Input::Written`](super::Input::Written)
-    /// for each.
-    fn write(&mut self, text: String, field: String, key: KeyPress);
+    /// rules allow. Nothing in any other app is read. `None` stops it, and then nothing is read at all. Also gives the
+    /// number of the first look with these rules.
+    fn follow(&mut self, rules: Option<Rules>) -> u64;
+    /// Gives [`Input::Seen`](super::Input::Seen) once more, with this number or a higher one.
+    fn look(&mut self) -> u64;
+    /// Shows this behind the cursor, or nothing. Then the keys that take it belong to their apps again. Their presses come
+    /// with this number.
+    fn show(&mut self, text: Option<(String, Box<Around>)>, number: u64);
+    /// Writes in this place, when nothing changed there, and gives [`Input::Written`](super::Input::Written).
+    fn write(&mut self, text: String, place: Self::Place, key: KeyPress);
     /// The app gets its key after all.
     fn give_back(&mut self, key: KeyPress);
 
@@ -49,24 +54,44 @@ pub struct Closed;
 #[derive(Debug)]
 pub struct KeyPress {
     pub take: Take,
+    /// Which text it is for, see [`Parts::show`].
+    pub number: u64,
     pub real: Option<Taken>,
 }
 
-/// What a look at the cursor found.
-pub struct Seen {
-    /// The app in front, unless that is Steno.
-    pub app: Option<AppRule>,
-    pub what: What,
+/// A key press on its way to the Engine of Tab. The first one to take it has it, so when nobody there does in time, the
+/// app still gets its key.
+#[derive(Clone, Debug)]
+pub struct Pressed(Arc<Mutex<Option<KeyPress>>>);
+
+impl Pressed {
+    pub fn new(key: KeyPress) -> Self {
+        Self(Arc::new(Mutex::new(Some(key))))
+    }
+
+    pub fn take(&self) -> Option<KeyPress> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
 }
 
-pub enum What {
-    /// No field to write in, or one that can't be read, such as for a password.
+/// What a look at the cursor found.
+pub struct Seen<P = Destination> {
+    /// A look that began later has a higher one.
+    pub number: u64,
+    /// The app in front, unless that is Steno.
+    pub app: Option<AppRule>,
+    pub what: What<P>,
+}
+
+pub enum What<P = Destination> {
+    /// No field to write in, or one that can't be read now.
     Nothing,
-    /// The owner keeps Tab out of this app. Nothing in it was read.
+    /// Tab stays out of here: in Steno itself, in an app where the owner doesn't want it, and in a field for a password.
     Elsewhere,
     Field {
         focus: Box<Focus>,
         around: Box<Around>,
+        place: P,
     },
 }
 
@@ -128,7 +153,7 @@ impl Settings {
 }
 
 /// What changed for the rest of the app.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Update {
     /// This app came to the front.
     Front(AppRule),
@@ -137,4 +162,6 @@ pub enum Update {
     Learned(usize),
     /// Whether macOS keeps the clipboard from Tab.
     ClipboardClosed(bool),
+    /// The owner deleted what Tab learned, and it is still there.
+    NotDeleted(Error),
 }

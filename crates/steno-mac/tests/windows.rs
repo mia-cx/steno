@@ -1489,6 +1489,7 @@ fn main() {
         }
         "window" => return window_process(),
         "speed" => return tab::speed(word(1)),
+        "reads" => return tab::reads(),
         "capture" => return tab::capture(word(1)),
         "browser" => return browser(word(1).parse().expect("a process")),
         "asks" => ask_without_permission(word(1).parse().expect("a process")),

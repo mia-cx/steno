@@ -1548,13 +1548,19 @@ fn what_tab_learned_goes_after_its_days_or_at_once() {
         desk.wait(1_000);
         assert_eq!(kept(), left, "after {days} days");
         // Tab has them in memory too.
-        assert!(desk.world().tabs.iter().any(|input| matches!(input, tab::Input::Remember)));
+        assert!(desk.world().tabs.iter().any(|input| matches!(input, tab::Input::Cleared)));
     }
+    // Something else that was slow says nothing about that.
+    desk.play().tabs.clear();
+    desk.send(Input::Stored { bytes: 0, trouble: None, is_cleared: false });
+    assert!(desk.world().tabs.is_empty());
     for action in [Action::ForgetWriting, Action::DeleteEverything] {
         desk.play().tabs.clear();
         desk.act(action);
         assert!(desk.world().tabs.iter().any(|input| matches!(input, tab::Input::Forget)));
     }
     desk.send(Input::Tab(tab::Update::Learned(3)));
-    assert_eq!(desk.state().learned, 3);
+    assert_eq!((desk.state().learned, desk.state().trouble), (3, None));
+    desk.send(Input::Tab(tab::Update::NotDeleted(steno_store::Error::DiskFull)));
+    assert!(desk.state().trouble.is_some());
 }

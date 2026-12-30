@@ -4,7 +4,10 @@
 //! app, and a test can count every question.
 use super::parts::{Rules, Seen, What};
 use crate::state::AppRule;
-use std::sync::{Mutex, PoisonError, RwLock};
+use std::sync::{
+    PoisonError, RwLock, RwLockReadGuard,
+    atomic::{AtomicU64, Ordering},
+};
 use steno_mac::{App, Around, Refusal};
 use steno_tab::{Field, Focus, Place, Role, field_kind};
 
@@ -13,59 +16,89 @@ const NEVER: [&str; 3] = ["com.apple.loginwindow", "com.apple.SecurityAgent", "c
 
 /// The fields of other apps.
 pub trait Fields: Send + Sync + 'static {
+    /// One field, with the cursor where it was.
     type Field;
     /// The app in front, unless that is Steno. This reads nothing in it.
     fn front(&self) -> Option<AppRule>;
     /// The field with the cursor. For a password field this is an error, before any of its text is read.
     fn find(&self) -> Result<Self::Field, Refusal>;
     fn app_of(&self, field: &Self::Field) -> App;
-    /// The text at the cursor.
-    fn read(&self, field: &Self::Field) -> Option<Around>;
+    /// The text at the cursor. Also an error when it is a password field by the time that this is done.
+    fn read(&self, field: &mut Self::Field) -> Result<Around, Refusal>;
 }
 
 pub struct Eyes<F> {
-    /// `None` while Tab is off or pauses.
-    rules: RwLock<Option<Rules>>,
+    gate: RwLock<Gate>,
+    /// Goes up with every look that somebody asks for.
+    count: AtomicU64,
     pub fields: F,
-    /// Whoever looks and says what is there has this meanwhile.
-    pub turn: Mutex<()>,
+}
+
+#[derive(Default)]
+struct Gate {
+    /// `None` while Tab is off or pauses.
+    rules: Option<Rules>,
+    /// The first look with these rules.
+    since: u64,
 }
 
 impl<F: Fields> Eyes<F> {
     pub fn new(fields: F) -> Self {
-        Self { rules: RwLock::default(), fields, turn: Mutex::default() }
+        Self { gate: RwLock::default(), count: AtomicU64::new(0), fields }
     }
 
-    pub fn allow(&self, rules: Option<Rules>) {
-        *self.rules.write().unwrap_or_else(PoisonError::into_inner) = rules;
+    /// Gives the number of the first look with these rules. One that is on its way finds nothing any more.
+    pub fn allow(&self, rules: Option<Rules>) -> u64 {
+        let mut gate = self.gate.write().unwrap_or_else(PoisonError::into_inner);
+        *gate = Gate { rules, since: self.next() };
+        gate.since
+    }
+
+    /// The number of a look that begins after this.
+    pub fn next(&self) -> u64 {
+        self.count.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn gate(&self) -> RwLockReadGuard<'_, Gate> {
+        self.gate.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether Tab may look into this app at all.
     pub fn may_see(&self, app: &str) -> bool {
-        let rules = self.rules.read().unwrap_or_else(PoisonError::into_inner);
-        !NEVER.contains(&app) && rules.as_ref().is_some_and(|rules| rules.allow(app))
+        !NEVER.contains(&app) && self.gate().rules.as_ref().is_some_and(|rules| rules.allow(app))
     }
 
-    /// `None` while Tab is off.
-    pub fn look(&self) -> Option<Seen> {
-        self.rules.read().unwrap_or_else(PoisonError::into_inner).as_ref()?;
-        let Some(app) = self.fields.front() else { return Some(Seen { app: None, what: What::Nothing }) };
-        if !self.may_see(&app.id) {
-            return Some(Seen { app: Some(app), what: What::Elsewhere });
-        }
-        let field = self.fields.find().ok().and_then(|field| {
-            // Another app can have come to the front since.
+    /// `None` while Tab is off, and when the rules changed meanwhile.
+    pub fn look(&self) -> Option<Seen<F::Field>> {
+        let number = self.count.load(Ordering::SeqCst);
+        self.gate().rules.as_ref()?;
+        let app = self.fields.front();
+        let what = match &app {
+            Some(app) if self.may_see(&app.id) => self.read(app),
+            _ => What::Elsewhere,
+        };
+        (self.gate().since <= number).then_some(Seen { number, app, what })
+    }
+
+    fn read(&self, app: &AppRule) -> What<F::Field> {
+        let read = || {
+            let mut field = self.fields.find()?;
             let there = self.fields.app_of(&field);
-            (there.id == app.id).then_some((there, field))
-        });
-        let around = field.and_then(|(there, field)| Some((there, self.fields.read(&field)?)));
-        let what = around.and_then(|(there, around)| {
-            let focus = Box::new(focus(&there, &app.name, &around)?);
-            Some(What::Field { focus, around: Box::new(around) })
-        });
-        // It was turned off, or this app was, while the app answered. Then nobody gets to see it.
-        let what = if self.may_see(&app.id) { what.unwrap_or(What::Nothing) } else { What::Elsewhere };
-        Some(Seen { app: Some(app), what })
+            // Another app can have come to the front since.
+            if there.id != app.id {
+                return Err(Refusal::AppChanged);
+            }
+            let around = self.fields.read(&mut field)?;
+            Ok((there, field, around))
+        };
+        match read() {
+            Err(Refusal::Password) => What::Elsewhere,
+            Err(_) => What::Nothing,
+            Ok((there, place, around)) => match focus(&there, &app.name, &around) {
+                Some(focus) => What::Field { focus: Box::new(focus), around: Box::new(around), place },
+                None => What::Nothing,
+            },
+        }
     }
 }
 

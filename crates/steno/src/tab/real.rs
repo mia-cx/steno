@@ -56,7 +56,11 @@ impl Real {
                 return self.desk.fake().shown.is_some();
             }
             let wake_at = self.desk.tabs.wake_at().map_or(left, |at| at.saturating_sub(self.desk.now));
-            let input = self.inbox.recv_timeout(wake_at.min(left)).unwrap_or(Input::Tick);
+            // Only the model is real, so nothing else comes from there.
+            let input = match self.inbox.recv_timeout(wake_at.min(left)) {
+                Ok(Input::Answer { ask, piece }) => Input::Answer { ask, piece },
+                _ => Input::Tick,
+            };
             self.desk.fake().answers.push_back(input);
         }
     }

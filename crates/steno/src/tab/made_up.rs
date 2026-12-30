@@ -19,14 +19,18 @@ use std::{
 use steno_mac::{App, Caret, Refusal, Role, Take, Writing};
 use steno_tab::Time;
 
-/// One text field, with the cursor behind `before`.
-#[derive(Clone, Default)]
+/// One text field, with the cursor behind `before`, or with a selection there.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Paper {
     pub id: String,
     pub before: String,
+    pub selected: String,
     pub after: String,
     pub is_password: bool,
 }
+
+/// Something that happens while an app answers.
+pub type Act = Box<dyn FnMut(&mut Screen) + Send>;
 
 /// What is on the screen, and what was asked about it.
 #[derive(Default)]
@@ -37,6 +41,8 @@ pub struct Screen {
     /// How often somebody looked for a field, and how often text was read.
     pub searches: usize,
     pub reads: usize,
+    /// Happens after the field was found and its text was read, and before anybody has it.
+    pub meanwhile: Option<Act>,
 }
 
 #[derive(Clone, Default)]
@@ -70,14 +76,21 @@ impl Fields for Played {
         field.0.clone()
     }
 
-    fn read(&self, (_, paper): &(App, Paper)) -> Option<Around> {
+    fn read(&self, (_, paper): &mut (App, Paper)) -> Result<Around, Refusal> {
         let mut screen = self.screen();
         screen.reads += 1;
+        if let Some(mut act) = screen.meanwhile.take() {
+            act(&mut screen);
+        }
+        // What the real one does too: it asks once more at the end.
+        if screen.paper.as_ref().is_some_and(|now| now.id == paper.id && now.is_password) {
+            return Err(Refusal::Password);
+        }
         let writing = Writing { font: None, size: 13., spacing: 0., is_right_to_left: false, room: 500. };
-        Some(Around {
+        Ok(Around {
             field: paper.id.clone(),
             before: paper.before.clone(),
-            selected: String::new(),
+            selected: paper.selected.clone(),
             after: paper.after.clone(),
             is_composing: Some(false),
             role: Role::TextArea,
@@ -94,12 +107,14 @@ impl Fields for Played {
 pub enum Model {
     /// It always goes on like this, as soon as it is asked.
     Says(&'static str),
+    /// Every answer has words of its own.
+    Counts,
     Hangs,
     Real(mac::Thinker),
 }
 
 pub struct Fake {
-    pub answers: VecDeque<Input>,
+    pub answers: VecDeque<Input<(App, Paper)>>,
     pub time: Time,
     pub eyes: Eyes<Played>,
     pub is_followed: bool,
@@ -109,11 +124,15 @@ pub struct Fake {
     pub stopped: Vec<u64>,
     pub unloads: usize,
     pub shown: Option<String>,
+    /// Which text it is for.
+    pub number: u64,
     /// When the grey text appeared or changed.
     pub shown_at: Option<Instant>,
     pub result: Insertion,
-    /// The text lands, but nobody says so until the test does.
+    /// Looks and writes wait until the test lets them go on.
     pub is_slow: bool,
+    pub wants_look: bool,
+    pub on_its_way: Option<(String, (App, Paper), KeyPress)>,
     pub written: Vec<String>,
     pub given_back: usize,
     pub clipboard: Option<String>,
@@ -125,41 +144,71 @@ pub struct Fake {
     pub updates: Vec<Update>,
 }
 
+impl Fake {
+    /// The one reader does its work.
+    pub fn see(&mut self) {
+        if std::mem::take(&mut self.wants_look) {
+            self.answers.extend(self.eyes.look().map(Input::Seen));
+        }
+    }
+
+    /// The write that is out arrives, and is refused when its place isn't the same any more, as on a real Mac.
+    pub fn land(&mut self) {
+        let Some((text, (app, place), key)) = self.on_its_way.take() else { return };
+        let mut screen = self.eyes.fields.screen();
+        let is_there = screen.app.as_ref().is_some_and(|front| front.id == app.id) && self.eyes.may_see(&app.id);
+        let paper = screen.paper.as_mut().filter(|paper| is_there && **paper == place);
+        let result = match paper {
+            None => Insertion::Refused(Refusal::TextChanged),
+            Some(paper) => {
+                if !matches!(self.result, Insertion::Refused(_)) {
+                    paper.before += &text;
+                }
+                self.result
+            }
+        };
+        self.written.push(text);
+        self.answers.push_back(Input::Written { result, key });
+    }
+}
+
 impl Parts for Fake {
+    type Place = (App, Paper);
+
     fn time(&self) -> Time {
         self.time
     }
 
-    fn follow(&mut self, rules: Option<Rules>) {
+    fn follow(&mut self, rules: Option<Rules>) -> u64 {
         self.is_followed = rules.is_some();
-        self.eyes.allow(rules);
+        let number = self.eyes.allow(rules);
         self.look();
+        number
     }
 
-    fn look(&mut self) {
-        self.answers.extend(self.eyes.look().map(Input::Seen));
+    fn look(&mut self) -> u64 {
+        let number = self.eyes.next();
+        self.wants_look = true;
+        if !self.is_slow {
+            self.see();
+        }
+        number
     }
 
-    fn show(&mut self, text: Option<(String, Box<Around>)>) {
+    fn show(&mut self, text: Option<(String, Box<Around>)>, number: u64) {
         let text = text.map(|(text, _)| text);
+        self.number = number;
         if text != self.shown {
             (self.shown, self.shown_at) = (text, Some(Instant::now()));
         }
     }
 
-    fn write(&mut self, text: String, field: String, key: KeyPress) {
-        if self.result != Insertion::Refused(Refusal::FieldChanged) {
-            let mut screen = self.eyes.fields.screen();
-            let paper = screen.paper.as_mut().expect("a field");
-            assert_eq!(paper.id, field);
-            paper.before += &text;
+    fn write(&mut self, text: String, place: (App, Paper), key: KeyPress) {
+        assert!(self.on_its_way.is_none(), "one write at a time");
+        self.on_its_way = Some((text, place, key));
+        if !self.is_slow {
+            self.land();
         }
-        self.written.push(text);
-        if self.is_slow {
-            // The field shows it already.
-            self.look();
-        }
-        self.answers.push_back(Input::Written { result: self.result, key });
     }
 
     fn give_back(&mut self, _: KeyPress) {
@@ -172,6 +221,11 @@ impl Parts for Fake {
             Model::Says(text) => {
                 let pieces = [(ask != READY).then(|| (*text).to_owned()), None];
                 self.answers.extend(pieces.into_iter().map(|piece| Input::Answer { ask, piece }));
+            }
+            Model::Counts => {
+                let word: String = ask.to_string().bytes().map(|digit| char::from(digit - b'0' + b'k')).collect();
+                let text = (ask != READY).then(|| format!(" leaf{word} tree{word} root{word}"));
+                self.answers.extend([text, None].map(|piece| Input::Answer { ask, piece }));
             }
             Model::Hangs => {}
             Model::Real(thinker) => thinker.ask(ask, model, prompt, most),
@@ -258,9 +312,12 @@ impl Desk {
             stopped: Vec::new(),
             unloads: 0,
             shown: None,
+            number: 0,
             shown_at: None,
             result: Insertion::Confirmed,
             is_slow: false,
+            wants_look: false,
+            on_its_way: None,
             written: Vec::new(),
             given_back: 0,
             clipboard: None,
@@ -301,9 +358,14 @@ impl Desk {
         self.send(Input::Settings(Box::new(settings)));
     }
 
-    pub fn send(&mut self, input: Input) {
+    pub fn send(&mut self, input: Input<(App, Paper)>) {
         self.tabs.parts.answers.push_back(input);
         self.settle();
+    }
+
+    /// This comes at once, and what else is on its way stays there.
+    pub fn hears(&mut self, input: Input<(App, Paper)>) {
+        self.tabs.hear(input, self.now);
     }
 
     pub fn settle(&mut self) {
@@ -321,7 +383,7 @@ impl Desk {
         self.pass(until - self.now);
     }
 
-    fn pass(&mut self, time: Duration) {
+    pub fn pass(&mut self, time: Duration) {
         self.now += time;
         self.tabs.parts.time += time.as_secs_f64();
     }
@@ -353,8 +415,10 @@ impl Desk {
         self.goes_to(Paper { id: field.into(), ..Paper::default() });
     }
 
+    /// Presses a key for what shows now.
     pub fn press(&mut self, take: Take) {
-        self.send(Input::Pressed(KeyPress { take, real: None }));
+        let number = self.fake().number;
+        self.send(Input::Pressed(Pressed::new(KeyPress { take, number, real: None })));
     }
 
     pub fn text(&self) -> String {

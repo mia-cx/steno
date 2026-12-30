@@ -13,17 +13,18 @@ mod real;
 #[cfg(test)]
 mod tests;
 
-pub use parts::{KeyPress, Parts, Seen, Settings, Update, What};
+pub use parts::{KeyPress, Parts, Pressed, Seen, Settings, Update, What};
 
 use crate::{engine::Log, state::Now};
 use std::{
+    collections::VecDeque,
     sync::mpsc::{Receiver, RecvTimeoutError},
     time::{Duration, Instant, SystemTime},
 };
-use steno_mac::{Around, Insertion};
-use steno_store::Store;
+use steno_mac::{Around, Destination, Insertion};
+use steno_store::{Error, Store};
 use steno_tab::{
-    Context, How, Learned, MAX_TOKENS, PAUSE, Passage, Place, Question, Step, Style, Tab, clean, describe_voice,
+    Context, Field, How, Learned, MAX_TOKENS, PAUSE, Passage, Place, Question, Step, Style, Tab, clean, describe_voice,
     prompt, recent,
 };
 
@@ -33,18 +34,22 @@ const READY: u64 = u64::MAX;
 const STAYS: Duration = Duration::from_millis(150);
 /// The owner's style shows in this many of the latest texts.
 const LATEST: usize = 200;
+/// How many of the latest texts are in memory. More of them hardly change what is suggested.
+const MOST: usize = 5_000;
+/// An accepted text that is deleted within this many seconds was a mistake.
+const UNDONE: f64 = 5.;
 /// How often it looks whether there is memory, and whether StenoTab runs.
 const LOOK: Duration = Duration::from_secs(2);
 /// Tab only comes back when nobody needed its memory for this long. Its own model leaving can be what made room.
 const CALM: Duration = Duration::from_secs(30);
 
-/// Everything that the Engine of Tab hears about.
-pub enum Input {
+/// Everything that the Engine of Tab hears about. `P` is a place with the cursor, which only the Mac knows how to use.
+pub enum Input<P = Destination> {
     Settings(Box<Settings>),
     /// A Call needs the memory, or doesn't any more.
     CallNeedsMemory(bool),
-    Seen(Seen),
-    Pressed(KeyPress),
+    Seen(Seen<P>),
+    Pressed(Pressed),
     Written {
         result: Insertion,
         key: KeyPress,
@@ -58,23 +63,43 @@ pub enum Input {
         half: String,
         words: Vec<String>,
     },
-    /// Something that it learned was deleted from the store, because it was too old.
-    Remember,
+    /// What was too old is deleted from the store.
+    Cleared,
     /// Deletes everything that it learned.
     Forget,
     Tick,
     Quit,
 }
 
-pub struct Tabs<P> {
+/// Everything that takes time carries a number, and nobody listens to an old one: a look has its own, and a suggestion
+/// and the key that takes it have the one of the text that they are for.
+pub struct Tabs<P: Parts> {
     parts: P,
     store: Store,
     settings: Settings,
     log: Log,
     tab: Tab,
-    /// What was learned, the oldest first.
+    /// What was learned lately, the oldest first, and only in apps where Tab may work.
     passages: Vec<Passage>,
+    /// How much there is in the store.
+    count: usize,
+    /// Accepted texts that the owner can still undo.
+    taken: Vec<Passage>,
+    /// The whole text of the field, from the last time that there was any.
+    text: String,
+
+    /// Looks from before this one don't count. They began before a change of the settings, or before a write was over.
+    since: u64,
+    /// Goes up when the field holds something else than Tab expects.
+    turn: u64,
     around: Option<Box<Around>>,
+    /// Where the cursor is, for one write.
+    spot: Option<P::Place>,
+    /// The only write that is out. No other one begins, and no look counts, before it is certain how that went.
+    writing: Option<Writing>,
+    /// Keys that wait for it.
+    pressed: VecDeque<KeyPress>,
+
     /// The place of the field with the cursor, and its name.
     place: Option<(String, Place)>,
     /// What the model gets to know before the text in this field. It stays the same for as long as the cursor is there,
@@ -83,10 +108,6 @@ pub struct Tabs<P> {
     asking: Vec<Asking>,
     /// When the model gets ready for the field that has the cursor.
     ready_at: Option<Duration>,
-    is_getting_ready: bool,
-    /// How many texts are on their way into the field. What a look shows of them only counts once that is certain.
-    writing: u32,
-    held: Vec<Learned>,
     /// Whether the grey text shows now.
     is_shown: bool,
 
@@ -107,6 +128,15 @@ struct Preface {
     voice: String,
 }
 
+/// A text on its way into a field.
+struct Writing {
+    field: String,
+    /// What is in the field without it and with it.
+    texts: [Field; 2],
+    /// The owner does something else meanwhile.
+    is_disturbed: bool,
+}
+
 /// A question on its way to the model and back.
 struct Asking {
     question: Question,
@@ -121,8 +151,8 @@ struct Asking {
 enum Asked {
     /// Waits for another letter until this moment.
     Waits(Duration),
-    /// The field is read once more, so that no letter for a password gets to the model.
-    Looks,
+    /// The field is read once more with this look, so that no letter for a password gets to the model.
+    Looks(u64),
     Runs,
 }
 
@@ -137,14 +167,19 @@ impl<P: Parts> Tabs<P> {
             log,
             tab,
             passages: Vec::new(),
+            count: 0,
+            taken: Vec::new(),
+            text: String::new(),
+            since: 0,
+            turn: 0,
             around: None,
+            spot: None,
+            writing: None,
+            pressed: VecDeque::new(),
             place: None,
             preface: None,
             asking: Vec::new(),
             ready_at: None,
-            is_getting_ready: false,
-            writing: 0,
-            held: Vec::new(),
             is_shown: false,
             call_needs_memory: false,
             has_rival: false,
@@ -158,14 +193,13 @@ impl<P: Parts> Tabs<P> {
     }
 
     pub fn start(&mut self, now: Duration) {
-        self.remember();
         self.look_around(now);
         self.follow();
         self.tell();
     }
 
     /// Runs until [`Input::Quit`].
-    pub fn run(mut self, inbox: &Receiver<Input>) {
+    pub fn run(mut self, inbox: &Receiver<Input<P::Place>>) {
         let began = Instant::now();
         self.start(began.elapsed());
         loop {
@@ -203,11 +237,12 @@ impl<P: Parts> Tabs<P> {
         let rules = self.is_working().then(|| self.settings.rules.clone());
         let is_off = rules.is_none();
         // First of all, so that nothing is read any more.
-        self.parts.follow(rules);
+        self.since = self.parts.follow(rules);
         if is_off {
             self.leave();
             self.parts.unload();
         }
+        self.remember();
     }
 
     /// Whether there is memory for Tab, and nobody else has its keys. Says whether that changed.
@@ -227,67 +262,79 @@ impl<P: Parts> Tabs<P> {
         was_working != self.is_working()
     }
 
+    /// The cursor went away, so what was written there is done.
     fn leave(&mut self) {
         let step = self.tab.leave();
         self.learn(step.learned);
-        (self.around, self.place, self.preface, self.ready_at) = (None, None, None, None);
+        self.keep_taken(f64::INFINITY);
+        self.let_go();
+    }
+
+    /// Forgets the field with the cursor, and everything that is on its way because of it.
+    fn let_go(&mut self) {
+        drop(self.tab.leave());
+        self.taken.clear();
+        self.text.clear();
+        (self.around, self.spot, self.place, self.preface, self.ready_at) = (None, None, None, None, None);
+        self.turn += 1;
         for asking in self.asking.drain(..).filter(|asking| asking.step == Asked::Runs) {
             self.parts.stop(asking.question.id);
         }
-        self.stop_getting_ready();
-        self.show();
+        self.parts.stop(READY);
     }
 
-    fn stop_getting_ready(&mut self) {
-        if std::mem::take(&mut self.is_getting_ready) {
-            self.parts.stop(READY);
-        }
-    }
-
-    pub fn hear(&mut self, input: Input, now: Duration) {
+    pub fn hear(&mut self, input: Input<P::Place>, now: Duration) {
         match input {
-            Input::Settings(settings) => {
-                let old = std::mem::replace(&mut self.settings, *settings);
-                let new = &self.settings;
-                self.preface = None;
-                let asks_for_it = new.prompt.clipboard && !old.prompt.clipboard;
-                if old.servers != new.servers {
-                    self.parts.use_servers(new.servers.clone());
-                }
-                if (old.is_on, &old.model, &old.rules) != (new.is_on, &new.model, &new.rules) {
-                    self.looks_at = now;
-                    self.look_around(now);
-                    self.follow();
-                }
-                if asks_for_it && self.is_working() {
-                    // The owner wants to know now whether that works.
-                    self.clipboard();
-                }
-            }
+            Input::Settings(settings) => self.set(*settings, now),
             Input::CallNeedsMemory(needs) => {
                 (self.call_needs_memory, self.looks_at) = (needs, now);
             }
-            // A look that was on its way when Tab was turned off.
-            Input::Seen(_) if !self.is_working() => {}
+            Input::Seen(seen) if seen.number < self.since || !self.is_working() => {}
             Input::Seen(seen) => self.see(seen, now),
-            Input::Pressed(key) => self.press(key, now),
+            Input::Pressed(pressed) => self.pressed.extend(pressed.take()),
             Input::Written { result, key } => self.written(result, key),
-            Input::Answer { ask: READY, piece } => self.is_getting_ready &= piece.is_some(),
             Input::Answer { ask, piece } => self.answer(ask, piece, now),
             Input::Words { half, words } => {
                 let theirs = |asking: &&mut Asking| asking.question.half_word.as_ref() == Some(&half);
                 self.asking.iter_mut().filter(theirs).for_each(|asking| asking.words.clone_from(&words));
             }
-            Input::Remember => self.remember(),
+            // It looks at every start, and mostly nothing was too old.
+            Input::Cleared if self.store.count_learned().is_ok_and(|count| count == self.count) => {}
+            Input::Cleared => self.start_over(),
             Input::Forget => self.forget(),
             Input::Tick | Input::Quit => {}
         }
         if self.look_around(now) {
             self.follow();
         }
+        self.write(now);
         self.go_on(now);
         self.show();
         self.tell();
+    }
+
+    fn set(&mut self, new: Settings, now: Duration) {
+        let old = std::mem::replace(&mut self.settings, new);
+        let new = &self.settings;
+        let asks_for_it = new.prompt.clipboard && !old.prompt.clipboard;
+        if old.servers != new.servers {
+            self.parts.use_servers(new.servers.clone());
+        }
+        let is_other_place = (old.is_on, &old.model, &old.rules) != (new.is_on, &new.model, &new.rules);
+        // What was open began under the old settings, and nobody knows whether it is allowed by the new ones.
+        self.let_go();
+        if is_other_place {
+            self.parts.unload();
+            self.looks_at = now;
+            self.look_around(now);
+            self.follow();
+        } else if self.is_working() {
+            self.since = self.parts.look();
+        }
+        if asks_for_it && self.is_working() {
+            // The owner wants to know now whether that works.
+            self.clipboard();
+        }
     }
 
     /// Says what Tab does now, for the menu.
@@ -303,38 +350,57 @@ impl<P: Parts> Tabs<P> {
         }
     }
 
-    fn see(&mut self, seen: Seen, now: Duration) {
+    fn see(&mut self, seen: Seen<P::Place>, now: Duration) {
         let time = self.parts.time();
         if let Some(app) = seen.app.filter(|app| self.front.as_ref() != Some(&app.id)) {
             self.front = Some(app.id.clone());
             self.parts.tell(Update::Front(app));
         }
-        let step = match seen.what {
-            What::Nothing => {
-                self.around = None;
-                self.tab.read_failed(time)
-            }
+        let (focus, around, place) = match seen.what {
             What::Elsewhere => return self.leave(),
-            What::Field { focus, around } => {
-                self.around = Some(around);
-                let is_new = self.place.as_ref().is_none_or(|(id, _)| *id != focus.id);
-                if is_new {
-                    self.preface = None;
-                    self.stop_getting_ready();
-                }
-                self.place = Some((focus.id.clone(), focus.place.clone()));
-                let step = self.tab.read(*focus, time);
-                if is_new {
-                    // A question gets the model ready as well as nothing at all.
-                    self.ready_at = step.ask.is_none().then_some(now + STAYS);
-                }
-                step
+            What::Nothing => {
+                self.turn += 1;
+                (self.around, self.spot) = (None, None);
+                let step = self.tab.read_failed(time);
+                return self.take(step, now);
             }
+            What::Field { focus, around, place } => (focus, around, place),
         };
+        if let Some(writing) = &mut self.writing {
+            if writing.field != focus.id || !writing.texts.contains(&focus.field) {
+                writing.is_disturbed = true;
+                self.turn += 1;
+            }
+            return;
+        }
+        let is_new = self.place.as_ref().is_none_or(|(id, _)| *id != focus.id);
+        if is_new {
+            self.leave();
+        }
+        if self.tab.focus().is_none_or(|old| old.field != focus.field) {
+            self.turn += 1;
+        }
+        (self.around, self.spot) = (Some(around), Some(place));
+        self.place = Some((focus.id.clone(), focus.place.clone()));
+        let text = focus.field.text();
+        let step = self.tab.read(*focus, time);
+        if is_new {
+            // A question gets the model ready as well as nothing at all.
+            self.ready_at = step.ask.is_none().then_some(now + STAYS);
+        }
         self.take(step, now);
+        // A field that is emptied all at once was sent.
+        let is_sent = text.trim().is_empty();
+        if !is_sent {
+            self.text = text;
+        }
+        self.keep_taken(if is_sent { f64::INFINITY } else { time - UNDONE });
         // This was the last look before these go out, unless the field said something else.
         for index in 0..self.asking.len() {
-            if self.asking[index].step == Asked::Looks && self.tab.wants(self.asking[index].question.id) {
+            let asking = &self.asking[index];
+            if matches!(asking.step, Asked::Looks(number) if number <= seen.number)
+                && self.tab.wants(asking.question.id)
+            {
                 self.ask(index);
             }
         }
@@ -363,13 +429,11 @@ impl<P: Parts> Tabs<P> {
             is_wanted
         });
         let is_due = |step: &Asked| matches!(step, Asked::Waits(until) if *until <= now);
-        let mut looks = false;
-        for asking in self.asking.iter_mut().filter(|asking| is_due(&asking.step)) {
-            asking.step = Asked::Looks;
-            looks = true;
-        }
-        if looks {
-            self.parts.look();
+        if self.asking.iter().any(|asking| is_due(&asking.step)) {
+            let number = self.parts.look();
+            self.asking.iter_mut().filter(|asking| is_due(&asking.step)).for_each(|asking| {
+                asking.step = Asked::Looks(number);
+            });
         }
         if self.ready_at.take_if(|at| *at <= now).is_some()
             && let (Some((_, place)), Some(model), Some(around)) =
@@ -377,7 +441,6 @@ impl<P: Parts> Tabs<P> {
         {
             let (before, after) = (around.before.clone(), around.after.clone());
             let prompt = self.prompt(&place, &before, &after);
-            self.is_getting_ready = true;
             self.parts.ask(READY, model, prompt, 1);
         }
     }
@@ -390,7 +453,7 @@ impl<P: Parts> Tabs<P> {
         self.asking[index].step = Asked::Runs;
         self.ready_at = None;
         // What it read until now stays, and the question goes on from there.
-        self.stop_getting_ready();
+        self.parts.stop(READY);
         let prompt = self.prompt(&place, &before, &after);
         self.parts.ask(id, model, prompt, MAX_TOKENS);
     }
@@ -432,74 +495,118 @@ impl<P: Parts> Tabs<P> {
         self.take(step, now);
     }
 
-    fn press(&mut self, key: KeyPress, now: Duration) {
+    /// Writes for the next key, once it is certain how the last one went and where the cursor is now. A key that was for
+    /// another text goes back to the app.
+    fn write(&mut self, now: Duration) {
         let time = self.parts.time();
-        let taken = match key.take {
-            steno_mac::Take::Word => self.tab.take_word(time),
-            steno_mac::Take::All => self.tab.take_all(time),
-        };
-        let field = self.place.as_ref().map(|(id, _)| id.clone());
-        let Some((taken, field)) = taken.zip(field) else { return self.parts.give_back(key) };
-        self.writing += 1;
-        self.parts.write(taken.text, field, key);
-        self.take(Step { ask: taken.ask, learned: Vec::new() }, now);
+        while let Some(key) = self.pressed.pop_front() {
+            let is_for_this = key.number == self.turn && self.around.is_some();
+            let left = self.tab.focus().filter(|_| is_for_this && self.tab.suggestion().is_some());
+            let Some(old) = left.map(|focus| focus.field.clone()) else {
+                self.parts.give_back(key);
+                continue;
+            };
+            // A write uses the place up, and the look after it brings the next one.
+            if self.spot.is_none() {
+                return self.pressed.push_front(key);
+            }
+            let taken = match key.take {
+                steno_mac::Take::Word => self.tab.take_word(time),
+                steno_mac::Take::All => self.tab.take_all(time),
+            };
+            let (taken, place) = taken.zip(self.spot.take()).expect("there is a suggestion and a place");
+            let focus = self.tab.focus().expect("a field");
+            let texts = [old, focus.field.clone()];
+            self.writing = Some(Writing { field: focus.id.clone(), texts, is_disturbed: false });
+            self.parts.write(taken.text, place, key);
+            self.take(Step { ask: taken.ask, learned: Vec::new() }, now);
+        }
     }
 
     fn written(&mut self, result: Insertion, key: KeyPress) {
-        self.writing = self.writing.saturating_sub(1);
+        let writing = self.writing.take().expect("one write at a time");
         if result != Insertion::Confirmed {
-            self.tab.write_failed();
-            // A look can have shown the text, but nobody is sure that it came from this.
-            let is_taken = |learned: &Learned| matches!(learned, Learned::Suggestion(it) if it.how == How::Taken);
-            self.held.retain(|learned| !is_taken(learned));
+            self.turn += 1;
         }
-        // Nobody knows whether an uncertain text is there, and then a key on top of it could be one too many.
-        if matches!(result, Insertion::Refused(_)) {
-            self.parts.give_back(key);
+        match result {
+            Insertion::Confirmed => {}
+            Insertion::Refused(_) => {
+                self.tab.write_failed();
+                self.parts.give_back(key);
+            }
+            // A key on top of a text that is there could be one too many.
+            Insertion::Uncertain => {
+                let step = self.tab.write_unsure(&writing.field);
+                self.learn(step.learned);
+            }
         }
-        if self.writing == 0 {
-            let held = std::mem::take(&mut self.held);
-            self.learn(held);
-        }
-        self.parts.look();
+        self.since = self.parts.look();
     }
 
     fn show(&mut self) {
-        let text = self.around.is_some().then(|| self.tab.suggestion()).flatten();
+        let is_disturbed = self.writing.as_ref().is_some_and(|writing| writing.is_disturbed);
+        let around = self.around.as_ref().filter(|_| !is_disturbed);
         // The place can move while the text stays, so it is shown again after every look.
-        let shown = text.zip(self.around.as_ref()).map(|(text, around)| (text.to_owned(), around.clone()));
+        let shown = self.tab.suggestion().zip(around).map(|(text, around)| (text.to_owned(), around.clone()));
         if shown.is_some() || self.is_shown {
             self.is_shown = shown.is_some();
-            self.parts.show(shown);
+            self.parts.show(shown, self.turn);
         }
     }
 
     /// Keeps what the owner lets Tab learn from.
     fn learn(&mut self, learned: Vec<Learned>) {
-        if self.writing > 0 {
-            return self.held.extend(learned);
-        }
-        let mut is_new = false;
         for learned in learned {
-            let is_allowed = match &learned {
-                Learned::Wrote(_) => self.settings.learns_typing,
-                Learned::Suggestion(_) => self.settings.learns_suggestions,
+            let learned = match learned {
+                Learned::Suggestion(passage) if passage.how == How::Taken => {
+                    self.taken.push(passage);
+                    continue;
+                }
+                Learned::Suggestion(passage) => {
+                    if passage.how == How::Undone {
+                        self.taken.pop_if(|last| last.text == passage.text);
+                    }
+                    Learned::Suggestion(passage)
+                }
+                Learned::Wrote(episode) => Learned::Wrote(episode.only_typed()),
             };
-            let passages = learned.passages();
-            // An app that was turned off a moment ago counts too.
-            let in_app = |last: &&Passage| last.place.app.as_ref().is_none_or(|app| self.settings.rules.allow(app));
-            let Some(last) = passages.last().filter(|_| is_allowed).filter(in_app) else { continue };
-            // What can't be deleted later may not be remembered either.
-            if let Err(error) = self.store.add_learned(moment(last.at), &learned) {
-                self.log.write(&format!("something to learn from isn't kept: {error}"));
-                continue;
+            if self.settings.learns_typing {
+                self.keep(&learned);
             }
-            self.know(passages);
-            is_new = true;
         }
-        if is_new {
-            self.parts.tell(Update::Learned(self.passages.len()));
+    }
+
+    /// Keeps the texts that were accepted before this moment and are still there.
+    fn keep_taken(&mut self, before: f64) {
+        let count = self.taken.partition_point(|passage| passage.at <= before);
+        for passage in self.taken.drain(..count).collect::<Vec<_>>() {
+            let is_there = self.text.contains(&[passage.before.as_str(), &passage.text].concat());
+            if is_there && self.settings.learns_suggestions {
+                self.keep(&Learned::Suggestion(passage));
+            }
         }
+    }
+
+    fn keep(&mut self, learned: &Learned) {
+        let passages = self.allowed(learned);
+        let Some(last) = passages.last() else { return };
+        // What can't be deleted later may not be remembered either.
+        if let Err(error) = self.store.add_learned(moment(last.at), learned) {
+            return self.log.write(&format!("something to learn from isn't kept: {error}"));
+        }
+        self.know(passages);
+        self.count += 1;
+        self.parts.tell(Update::Learned(self.count));
+        if self.passages.len() > 2 * MOST {
+            self.remember();
+        }
+    }
+
+    /// What there is to learn, unless the owner keeps Tab out of the app that it is from.
+    fn allowed(&self, learned: &Learned) -> Vec<Passage> {
+        let mut passages = learned.passages();
+        passages.retain(|passage| passage.place.app.as_ref().is_some_and(|app| self.settings.rules.allow(app)));
+        passages
     }
 
     fn know(&mut self, passages: Vec<Passage>) {
@@ -507,30 +614,40 @@ impl<P: Parts> Tabs<P> {
         self.passages.extend(passages);
     }
 
-    /// Learns again from everything in the store, and from nothing else.
+    /// Learns again from the last things in the store, and from nothing else. While Tab doesn't work, it knows nothing.
     fn remember(&mut self) {
-        self.passages.clear();
+        self.passages = Vec::new();
         self.preface = None;
         self.tab.words = Default::default();
-        match self.store.learned::<Learned>() {
-            Ok(all) => all.into_iter().for_each(|(_, learned)| self.know(learned.passages())),
-            Err(error) => self.log.write(&format!("what Tab learned can't be read: {error}")),
-        }
-        self.parts.tell(Update::Learned(self.passages.len()));
+        let read = || Ok((self.store.count_learned()?, self.store.last_learned::<Learned>(MOST)?));
+        let (count, all) =
+            match if self.is_working() { read() } else { self.store.count_learned().map(|it| (it, vec![])) } {
+                Ok(all) => all,
+                Err(error) => return self.log.write(&format!("what Tab learned can't be read: {error}")),
+            };
+        let mut passages: Vec<_> = all.iter().flat_map(|(_, learned)| self.allowed(learned)).collect();
+        passages.drain(..passages.len().saturating_sub(MOST));
+        self.know(passages);
+        self.count = count;
+        self.parts.tell(Update::Learned(count));
     }
 
-    /// Nothing of it stays: not on the disk, not here, and not in the model, which remembers what it read last.
-    fn forget(&mut self) {
-        self.held.clear();
-        let step = self.tab.leave();
-        drop(step);
-        self.leave();
+    /// Something that it learned is gone from the disk, so nothing of it may stay: not here, not on its way, and not in
+    /// the model, which remembers what it read last.
+    fn start_over(&mut self) {
+        self.let_go();
         self.parts.unload();
-        if let Err(error) = self.store.delete_all_learned() {
-            self.log.write(&format!("what Tab learned isn't deleted: {error}"));
-        }
         self.remember();
-        self.parts.look();
+        self.since = self.parts.look();
+    }
+
+    fn forget(&mut self) {
+        match self.store.delete_all_learned() {
+            // The app empties that log in a minute.
+            Ok(()) | Err(Error::StillInLog) => {}
+            Err(error) => self.parts.tell(Update::NotDeleted(error)),
+        }
+        self.start_over();
     }
 }
 

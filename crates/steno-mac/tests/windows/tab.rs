@@ -480,6 +480,34 @@ pub fn speed(model: &str) {
     report("the next one there", one(" voor om"));
 }
 
+/// How long it takes to find a field of another app, to read it, and to look right before a write whether all is the same.
+pub fn reads() {
+    start_app();
+    let (other, app) = Other::start();
+    set_scene(|_| false);
+    change_scene(|scene| scene.front = Some(app));
+    other.tell(&format!("takes {}", "Beste Anna, bedankt voor je bericht van gisteren. ".repeat(60)));
+    pump(Duration::from_secs(1));
+    let mut times = elsewhere(|| {
+        let one = |_| {
+            let began = Instant::now();
+            let mut place = fixed();
+            let found = began.elapsed();
+            let around = place.around().expect("a readable field");
+            let read = began.elapsed();
+            place.only_beside(&around);
+            place.check().expect("the same place");
+            [found, read - found, began.elapsed() - read].map(|time| time.as_micros())
+        };
+        (0..300).map(one).collect::<Vec<_>>()
+    });
+    for (index, name) in ["found", "read", "checked"].into_iter().enumerate() {
+        times.sort_by_key(|times| times[index]);
+        let at = |part: usize| times[times.len() * part / 10][index];
+        println!("{name}: half within {} µs, 9 of 10 within {} µs", at(5), at(9));
+    }
+}
+
 fn read_now() -> Around {
     elsewhere(|| fixed().around().expect("a readable field"))
 }
