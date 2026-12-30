@@ -82,8 +82,14 @@ impl Destination {
     /// up to about eight seconds, and ends as soon as the text is seen in the field. The main thread has to run its
     /// event loop meanwhile.
     pub fn insert(self, text: &str) -> Insertion {
+        self.insert_if(text, || true)
+    }
+
+    /// The same, but asks right before the text goes out, once at most. With `false`, nothing is written and this ends
+    /// with [`Refusal::Stopped`]. Until then it can wait for a key to come up.
+    pub fn insert_if(self, text: &str, may_go: impl Fn() -> bool + Send + Sync) -> Insertion {
         let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|broken| broken.into_inner());
-        match self.write(text) {
+        match self.write(text, &may_go) {
             Ok(true) => Insertion::Confirmed,
             Ok(false) => Insertion::Uncertain,
             Err(refusal) => Insertion::Refused(refusal),
@@ -91,21 +97,25 @@ impl Destination {
     }
 
     /// Says whether the text was seen in the field afterwards.
-    fn write(&self, text: &str) -> Result<bool, Refusal> {
+    fn write(&self, text: &str, may_go: &(impl Fn() -> bool + Sync)) -> Result<bool, Refusal> {
         let field = &self.spot.field;
         // Web editors accept a direct write and then change nothing, so they get a paste.
         if !field.takes_a_write() || self.is_in_web_page() {
-            return self.paste(text);
+            return self.paste(text, may_go);
         }
         let before = Before::look(field, self.spot.selection);
         self.check()?;
+        if !may_go() {
+            return Err(Refusal::Stopped);
+        }
         match field.write(text) {
-            Write::Refused => self.paste(text),
+            // It said yes already, and nothing went out.
+            Write::Refused => self.paste(text, &|| true),
             Write::Sent => Ok(self.is_seen(before, text, SETTLE)),
         }
     }
 
-    fn paste(&self, text: &str) -> Result<bool, Refusal> {
+    fn paste(&self, text: &str, may_go: &(impl Fn() -> bool + Sync)) -> Result<bool, Refusal> {
         let asked = Instant::now();
         if !self.wait_until(&self.hands.keys_are_free, || asked.elapsed() > LET_GO) {
             return Err(Refusal::KeysHeld);
@@ -127,6 +137,9 @@ impl Destination {
                 self.check_app()?;
                 if !loan.get(mtm).is_there() {
                     return Err(Refusal::NoClipboard);
+                }
+                if !may_go() {
+                    return Err(Refusal::Stopped);
                 }
                 if (self.hands.paste)(mtm) { Ok(()) } else { Err(Refusal::NoKeys) }
             })

@@ -61,6 +61,9 @@ pub enum Refusal {
     /// It holds something that Steno couldn't put back, or somebody copied something at that very moment.
     #[error("Steno can't use the clipboard now")]
     NoClipboard,
+    /// See [`Destination::insert_if`].
+    #[error("the owner stopped it")]
+    Stopped,
 }
 
 /// What Steno uses of the Mac to write a text. A test brings its own, so that it needs no keys, no focus and not the
@@ -178,6 +181,11 @@ impl Destination {
 
     pub fn app(&self) -> &App {
         &self.app
+    }
+
+    /// Tells this field from every other one that is open now, as [`Around::field`] does.
+    pub fn field(&self) -> String {
+        self.spot.field.id()
     }
 
     /// Whether the app, the field and the selection are the same still, and it is no password field.

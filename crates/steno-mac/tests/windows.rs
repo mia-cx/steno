@@ -575,6 +575,17 @@ fn refusing(field: &Retained<Field>) {
         }
     }
     FRONT_CHANGED.set(false);
+    for (when, manner) in [("writing", Manner::Takes), ("pasting", Manner::InWebPage)] {
+        let board = set_scene(pastes_into(field));
+        fill(&board, &[vec![("public.utf8-plain-text", b"oud")]]);
+        let before = from_outside(&board);
+        field.start(manner, "één twee", 3, 0);
+        let result = fixed().insert_if(SAMPLE, || false);
+        let is_same = field.content() == "één twee" && counts() == (0, 0) && from_outside(&board) == before;
+        let is_right = result == Insertion::Refused(Refusal::Stopped) && is_same;
+        check(&format!("the owner can stop it until right before {when}"), is_right, (result, counts()));
+        board.clearContents();
+    }
 
     // The same places as a start.
     set_scene(pastes_into(field));
