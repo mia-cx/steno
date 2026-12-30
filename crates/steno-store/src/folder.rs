@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 use tempfile::{NamedTempFile, TempDir};
 
 use crate::{CallId, Error, Result, Store, key::Id};
@@ -37,6 +37,14 @@ const MARK_TEXT: &str = "Steno made this folder, and removes everything else in 
 /// Every program that starts holds a copy of the locks of the one that starts it, for some milliseconds. And a Steno that
 /// is just going still has them. So nobody gives up at the first try.
 const ALMOST_FREE: Duration = Duration::from_millis(500);
+
+/// Whether a file that is complete got its name.
+pub(crate) enum Naming {
+    Done,
+    /// Something else has it.
+    Taken,
+    Unwanted,
+}
 
 /// Held by the one process that records and continues Calls.
 pub(crate) struct RecordingLock {
@@ -199,14 +207,15 @@ impl Store {
         Sure(self.folder.join(SURE))
     }
 
-    /// Writes a file somewhere else than in the folder of the store. It only gets its name once it is complete. Gives
-    /// `false` when that name is taken, unless it `replaces` what is there.
+    /// Writes a file somewhere else than in the folder of the store. It only gets its name once it is complete and still
+    /// `is_wanted`. What has that name already stays, unless this `replaces` it.
     pub(crate) fn write_file(
         &self,
         path: &Path,
         replaces: bool,
+        is_wanted: impl FnOnce() -> bool,
         write: impl FnOnce(&mut File) -> Result<()>,
-    ) -> Result<bool> {
+    ) -> Result<Naming> {
         let path = std::path::absolute(path)?;
         let folder = path.parent().ok_or(io::Error::from(io::ErrorKind::InvalidFilename))?;
         let (name, mut file) = loop {
@@ -221,17 +230,20 @@ impl Store {
         };
         let written = write(file.as_file_mut()).and_then(|()| Ok(file.as_file().sync_all()?));
         let result = written.and_then(|()| {
+            if !is_wanted() {
+                return Ok(Naming::Unwanted);
+            }
             let result = if replaces { file.persist(&path) } else { file.persist_noclobber(&path) };
             match result {
-                Ok(_) => Ok(true),
-                Err(error) if !replaces && error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+                Ok(_) => Ok(Naming::Done),
+                Err(error) if !replaces && error.error.kind() == io::ErrorKind::AlreadyExists => Ok(Naming::Taken),
                 Err(error) => Err(error.error.into()),
             }
         });
         let forgotten = self.forget_file(&name);
-        let is_written = result?;
+        let naming = result?;
         forgotten?;
-        Ok(is_written)
+        Ok(naming)
     }
 
     /// Its name is known before it is there, so that a kill at any moment leaves nothing that the next start doesn't find.
@@ -270,13 +282,21 @@ impl Store {
         for name in unfinished_files(&self.db)? {
             let path = Path::new(&name);
             match File::open(path) {
-                Ok(file) if is_locked(&file)? => crate::remove_if_there(path)?,
-                // Somebody can be about to make it, so nothing is removed here. On a disk that isn't there now, it can
-                // still come back.
-                Err(error) if error.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::exists) => {}
-                _ => continue,
+                Ok(file) if is_locked(&file)? => {
+                    crate::remove_if_there(path)?;
+                    self.forget_file(&name)?;
+                }
+                // On a disk that isn't there now, it can still come back.
+                Err(error) if error.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::exists) => {
+                    // Somebody can just be making it. They note it once more when it is there, and that waits for this.
+                    let step = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+                    if !path.exists() {
+                        self.forget_file(&name)?;
+                    }
+                    step.commit()?;
+                }
+                _ => {}
             }
-            self.forget_file(&name)?;
         }
         Ok(())
     }
@@ -285,4 +305,65 @@ impl Store {
 fn unfinished_files(db: &Connection) -> Result<Vec<String>> {
     let mut query = db.prepare("SELECT path FROM unfinished_files")?;
     Ok(query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::KeyStore;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Default)]
+    struct Keys(Mutex<Option<Vec<u8>>>);
+
+    impl KeyStore for Keys {
+        fn read(&self, _: &str) -> Result<Vec<u8>> {
+            self.0.lock().unwrap().clone().ok_or(Error::KeyMissing)
+        }
+
+        fn write(&self, _: &str, key: &[u8]) -> Result<()> {
+            *self.0.lock().unwrap() = Some(key.into());
+            Ok(())
+        }
+    }
+
+    /// Without that, a crash would leave a part of a Call in the owner's folder.
+    #[test]
+    fn a_file_that_is_being_written_is_never_forgotten() {
+        let folder = tempfile::tempdir().unwrap();
+        let keys = Keys::default();
+        let open = || Store::open(&folder.path().join("store"), &keys).unwrap();
+        let (store, others, is_over) = (open(), [open(), open(), open()], AtomicBool::new(false));
+        let mut forgotten = 0;
+        thread::scope(|threads| {
+            for other in others {
+                threads.spawn(|| {
+                    let other = other;
+                    while !is_over.load(Ordering::Relaxed) {
+                        other.remove_abandoned().unwrap();
+                    }
+                });
+            }
+            for _ in 0..1_000 {
+                let count = || unfinished_files(&store.db).unwrap().len();
+                let written = store.write_file(
+                    &folder.path().join("call.md"),
+                    true,
+                    || true,
+                    |_| {
+                        forgotten += usize::from(count() == 0);
+                        thread::sleep(Duration::from_micros(200));
+                        forgotten += usize::from(count() == 0);
+                        Ok(())
+                    },
+                );
+                if written.is_err() {
+                    is_over.store(true, Ordering::Relaxed);
+                }
+                written.unwrap();
+            }
+            is_over.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(forgotten, 0);
+    }
 }

@@ -43,10 +43,15 @@ impl Store {
         self.db.execute("VACUUM INTO ?1", [name])?;
         let recordings = all_saved(&connect(&copy, &self.key)?)?;
         let mut left_out = Vec::new();
-        self.write_file(to, true, |file| {
-            left_out = self.write_export(file, &copy, &recordings, password)?;
-            Ok(())
-        })?;
+        self.write_file(
+            to,
+            true,
+            || true,
+            |file| {
+                left_out = self.write_export(file, &copy, &recordings, password)?;
+                Ok(())
+            },
+        )?;
         Ok(left_out)
     }
 
