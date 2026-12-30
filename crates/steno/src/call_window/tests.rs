@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     OpenCall, Running,
-    calls::Work,
+    calls::{Work, step},
     demo, look,
     made_up::{Hands, has_focus, is_control},
     state::Shown as BarShown,
@@ -79,7 +79,9 @@ fn turn(source: u32, number: u32) -> TurnId {
 #[gpui_kit::test]
 fn every_control_has_a_name_and_takes_the_keyboard(cx: &mut TestAppContext) {
     let shown = screen("call-draft", cx);
-    for scene in ["call", "call-start", "call-remind", "call-forbidden", "call-done", "call-draft", "call-failed"] {
+    for scene in
+        ["call", "call-start", "call-remind", "call-forbidden", "call-done", "call-draft", "call-failed", "call-board"]
+    {
         cx.update(|cx| {
             let state = cx.global::<Running>().steno.state.clone();
             demo::calls::open(scene, &state, cx);
@@ -299,6 +301,147 @@ fn a_draft_is_asked_for_in_one_line_and_can_be_edited(cx: &mut TestAppContext) {
     shown.press("cmd-a", cx);
     shown.step(cx, |window, cx| window.input("Bring gloves.", cx));
     assert_eq!(shown.page(cx).papers[0].sheet.text().trim(), "Bring gloves.");
+}
+
+/// The boxes, groups and arrows as the Engine has them: the words, and where they are.
+fn on_board(shown: &Screen, cx: &TestAppContext) -> Vec<(String, Option<[i64; 2]>)> {
+    let page = shown.page(cx);
+    let file = step::file(page.papers[0].sheet.board().expect("a whiteboard"));
+    let words = |thing: &serde_json::Map<String, serde_json::Value>| {
+        ["text", "label"].map(|field| step::text(thing, field)).concat()
+    };
+    let place = |thing: &serde_json::Map<_, serde_json::Value>| Some([thing["x"].as_i64()?, thing["y"].as_i64()?]);
+    let nodes = step::things(&file, "nodes").map(|node| (words(node), place(node)));
+    nodes.chain(step::things(&file, "edges").map(|edge| (words(edge), None))).collect()
+}
+
+fn place(shown: &Screen, words: &str, cx: &TestAppContext) -> Option<[i64; 2]> {
+    on_board(shown, cx).into_iter().find(|(there, _)| there == words).and_then(|(_, place)| place)
+}
+
+fn bounds(shown: &Screen, label: &str, cx: &mut TestAppContext) -> Bounds<Pixels> {
+    let all = shown.elements(cx);
+    all.iter().find(|it| it.label() == Some(label)).unwrap_or_else(|| panic!("no {label}")).bounds()
+}
+
+const RAIN: &str = "Rain on the shed roof";
+const TAP: &str = "Tap in the kitchen";
+
+#[gpui_kit::test]
+fn a_whiteboard_is_asked_for_in_the_same_line(cx: &mut TestAppContext) {
+    let shown = screen("call-done", cx);
+    shown.tab_to("New", cx);
+    shown.press("enter", cx);
+    shown.step(cx, |window, cx| window.input("how the water runs", cx));
+    shown.tab_to("Whiteboard", cx);
+    shown.press("enter", cx);
+    assert!(shown.has("how the water runs", cx), "its pane is in front");
+    assert!(shown.has(RAIN, cx) && shown.has("Shed", cx));
+    assert!(shown.has("Arrow from Rain on the shed roof to Two barrels, 200 litres each: gutter", cx));
+}
+
+#[gpui_kit::test]
+fn the_keyboard_changes_a_whiteboard_and_takes_it_back(cx: &mut TestAppContext) {
+    let shown = screen("call-board", cx);
+    let before = on_board(&shown, cx);
+    let [x, y] = place(&shown, RAIN, cx).unwrap();
+    shown.tab_to(RAIN, cx);
+    ["right", "right", "shift-down"].map(|key| shown.press(key, cx));
+    assert_eq!(place(&shown, RAIN, cx), Some([x + 20, y + 100]));
+    ["cmd-z", "cmd-z", "cmd-z"].map(|key| shown.press(key, cx));
+    assert_eq!(on_board(&shown, cx), before);
+    shown.press("shift-cmd-z", cx);
+    assert_eq!(place(&shown, RAIN, cx), Some([x + 10, y]));
+    shown.press("cmd-z", cx);
+
+    // All letters together are one thing.
+    shown.press("enter", cx);
+    shown.press("cmd-a", cx);
+    shown.step(cx, |window, cx| window.input("Snow on the roof", cx));
+    shown.press("escape", cx);
+    assert!(place(&shown, "Snow on the roof", cx).is_some() && place(&shown, RAIN, cx).is_none());
+    shown.press("cmd-z", cx);
+    assert_eq!(on_board(&shown, cx), before);
+
+    // A box takes its arrows along, and brings them back.
+    shown.tab_to(RAIN, cx);
+    shown.press("backspace", cx);
+    assert_eq!(on_board(&shown, cx).len(), before.len() - 2);
+    shown.press("cmd-z", cx);
+    assert_eq!(on_board(&shown, cx).len(), before.len());
+
+    // A group moves with everything in it.
+    let [barrels, tap] = ["Two barrels, 200 litres each", TAP].map(|name| place(&shown, name, cx).unwrap());
+    shown.tab_to("Shed", cx);
+    shown.press("shift-left", cx);
+    assert_eq!(place(&shown, "Two barrels, 200 litres each", cx), Some([barrels[0] - 100, barrels[1]]));
+    assert_eq!(place(&shown, TAP, cx), Some(tap));
+
+    let count = on_board(&shown, cx).len();
+    shown.tab_to("Add Box", cx);
+    shown.press("enter", cx);
+    shown.step(cx, |window, cx| window.input("Rake", cx));
+    shown.press("escape", cx);
+    assert!(place(&shown, "Rake", cx).is_some());
+    // One that stays empty was a mistake.
+    shown.tab_to("Add Box", cx);
+    shown.press("enter", cx);
+    shown.press("escape", cx);
+    assert_eq!(on_board(&shown, cx).len(), count + 1);
+}
+
+#[gpui_kit::test]
+fn the_mouse_moves_boxes_and_draws_arrows(cx: &mut TestAppContext) {
+    let shown = screen("call-board", cx);
+    let start = place(&shown, TAP, cx).unwrap();
+    let there = bounds(&shown, TAP, cx);
+    let to = there.center() + point(px(30.), px(24.));
+    shown.step(cx, |window, cx| window.drag(there.center(), to, cx));
+    let now = place(&shown, TAP, cx).unwrap();
+    assert!(now[0] > start[0] && now[1] > start[1], "{start:?} {now:?}");
+    let seen = bounds(&shown, TAP, cx);
+    assert!((f32::from(seen.origin.x - there.origin.x) - 30.).abs() < 2., "it goes along with the mouse");
+    // A click moves nothing.
+    shown.step(cx, |window, cx| window.drag(seen.center(), seen.center() + point(px(1.), px(1.)), cx));
+    assert_eq!(place(&shown, TAP, cx), Some(now));
+
+    let count = on_board(&shown, cx).len();
+    let pond = bounds(&shown, "Pond waits until next year", cx);
+    let handle = point(seen.center().x, seen.bottom() + px(4.));
+    shown.step(cx, |window, cx| window.drag(handle, pond.center(), cx));
+    assert_eq!(on_board(&shown, cx).len(), count + 1);
+    assert!(shown.has("Arrow from Tap in the kitchen to Pond waits until next year", cx));
+    // Beside every box, nothing comes of it.
+    let far = bounds(&shown, "how the water gets to the beds", cx).origin + point(px(3.), px(3.));
+    shown.step(cx, |window, cx| window.drag(handle, far, cx));
+    assert_eq!(on_board(&shown, cx).len(), count + 1);
+}
+
+#[gpui_kit::test]
+fn all_of_a_whiteboard_can_be_seen_again(cx: &mut TestAppContext) {
+    let shown = screen("call-board", cx);
+    let there = bounds(&shown, RAIN, cx);
+    shown.step(cx, |window, cx| {
+        window.scroll(there.center(), ScrollDelta::Pixels(point(px(-40.), px(-60.))), cx);
+    });
+    let moved = bounds(&shown, RAIN, cx);
+    assert_eq!(moved.origin, there.origin + point(px(-40.), px(-60.)));
+    shown.tab_to("Show All", cx);
+    shown.press("enter", cx);
+    assert_eq!(bounds(&shown, RAIN, cx), there);
+}
+
+/// The Engine answers a moment later, and a model changes the board meanwhile.
+#[gpui_kit::test]
+fn an_older_board_from_the_engine_takes_nothing_back(cx: &mut TestAppContext) {
+    let shown = screen("call-board", cx);
+    let old = shown.page(cx).papers[0].clone();
+    let there = bounds(&shown, TAP, cx);
+    shown.step(cx, |window, cx| window.drag(there.center(), there.center() + point(px(30.), px(0.)), cx));
+    let moved = bounds(&shown, TAP, cx);
+    assert_ne!(moved, there);
+    shown.change(Change::Paper(old), cx);
+    assert_eq!(bounds(&shown, TAP, cx).origin, moved.origin);
 }
 
 #[gpui_kit::test]

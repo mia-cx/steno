@@ -293,7 +293,7 @@ impl BoardPane {
         [at.x.into(), at.y.into()]
     }
 
-    fn scroll(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let by = event.delta.pixel_delta(px(20.));
         let by: Spot = [by.x.into(), by.y.into()];
         let now = self.now();
@@ -395,7 +395,6 @@ impl BoardPane {
         let text = field.unwrap_or_else(|| div().w_full().child(thing.text.clone()).into_any_element());
         let inside = div()
             .id(SharedString::from(format!("box {id}")))
-            .test_support()
             .aria_label(label)
             .flex()
             .items_center()
@@ -448,7 +447,7 @@ impl BoardPane {
             .h(px(thing.rect.size[1] * scale + 2. * RIM))
             .p(px(RIM))
             .children(starts)
-            .child(inside.context_menu(self.menu(&id, true, cx)))
+            .child(inside.test_support().context_menu(self.menu(&id, true, cx)))
     }
 
     /// The name on a group, above everything that comes close to it.
@@ -461,7 +460,6 @@ impl BoardPane {
         let label = if group.text.is_empty() { "Group without a name".into() } else { group.text.clone() };
         let all = div()
             .id(SharedString::from(format!("group {}", group.id)))
-            .test_support()
             .aria_label(label)
             .size_full()
             .px(px(4. * scale))
@@ -478,7 +476,7 @@ impl BoardPane {
         if is_field {
             rect.size[0] = rect.size[0].max(160.);
         }
-        placed(rect, view).child(all.context_menu(self.menu(&group.id, false, cx)))
+        placed(rect, view).child(all.test_support().context_menu(self.menu(&group.id, false, cx)))
     }
 
     fn words(&mut self, arrow: &Arrow, view: View, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -499,7 +497,6 @@ impl BoardPane {
         });
         let all = div()
             .id(SharedString::from(format!("arrow {}", arrow.id)))
-            .test_support()
             .aria_label(label)
             .size_full()
             .flex()
@@ -519,7 +516,7 @@ impl BoardPane {
         if is_field && rect.size[0] < 160. {
             rect = Rect { at: [rect.middle()[0] - 80., rect.at[1]], size: [160., rect.size[1]] };
         }
-        placed(rect, view).group(group).child(all.context_menu(self.menu(&arrow.id, false, cx)))
+        placed(rect, view).group(group).child(all.test_support().context_menu(self.menu(&arrow.id, false, cx)))
     }
 
     fn menu(
@@ -690,7 +687,7 @@ impl Render for BoardPane {
                     window.focus(this.handles.get(&id).unwrap_or(&this.focus), cx);
                 }
             }))
-            .on_scroll_wheel(cx.listener(|this, event, _, cx| this.scroll(event, cx)))
+            .on_scroll(cx.listener(|this, event, _, cx| this.scroll(event, cx)))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
                 this.view = Some(this.now().zoomed(1. + event.delta, this.spot(event.position)));
                 cx.notify();
