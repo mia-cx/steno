@@ -5,7 +5,7 @@ use gpui_kit::*;
 use std::{cell::RefCell, collections::HashMap, fs, path::PathBuf, rc::Rc, sync::Arc};
 use steno_board::{Drawing, Kind, Step, Thing};
 
-actions!(board, [Paste]);
+actions!(board, [Copy, Cut, Paste]);
 
 /// Between images that come at once.
 const APART: f64 = 24.;
@@ -159,9 +159,39 @@ impl BoardPane {
         .detach();
     }
 
-    pub(super) fn paste(&mut self, cx: &mut Context<Self>) {
+    /// Puts what is selected on the clipboard, with its images. Those can be somewhere else, so that takes a moment.
+    pub(super) fn copy(&mut self, is_cut: bool, cx: &mut Context<Self>) {
+        let ids = self.selected.clone();
+        if ids.is_empty() {
+            return;
+        }
+        let (drawing, images, call) = (self.drawing.clone(), self.steno.images.clone(), self.page.read(cx).id);
+        let copy = cx.background_spawn(async move {
+            let mut whole = images.put_into(call, &drawing, None);
+            let copied = if is_cut { whole.cut(&ids) } else { whole.copy(&ids) };
+            copied.map(|copied| copied.map(|text| (text, Step::between(&drawing, &whole))))
+        });
+        cx.spawn(async move |this, cx| {
+            let copied = copy.await;
+            let _ = this.update(cx, |this, cx| {
+                this.has_no_copy = copied.is_err();
+                if let Ok(Some((text, step))) = copied {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    if is_cut {
+                        this.act(step, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Puts what is on the clipboard where the pointer is, or in the middle.
+    pub(super) fn paste(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
-        let at = self.pointer.unwrap_or_else(|| self.middle());
+        let pointer = window.mouse_position();
+        let at = if self.bounds.contains(&pointer) { self.spot(pointer) } else { self.middle() };
         let (mut sources, mut text) = (Vec::new(), None);
         for entry in item.into_entries() {
             match entry {
@@ -170,11 +200,16 @@ impl BoardPane {
                 ClipboardEntry::String(there) => text = Some(there.text),
             }
         }
-        match text.filter(|text| sources.is_empty() && !text.trim().is_empty()) {
+        match text.filter(|_| sources.is_empty()) {
             Some(text) => {
-                let id = new_id();
-                self.change(|drawing| drawing.draw_text(&id, text.trim_end(), at), cx);
-                self.selected = vec![id];
+                let mut after = self.drawing.clone();
+                let new = after.paste(&text, at, &new_id());
+                self.has_no_paste = new.is_err();
+                if let Some(new) = new.ok().filter(|new| !new.is_empty()) {
+                    self.act(Step::between(&self.drawing, &after), cx);
+                    (self.selected, self.tool) = (new, super::Tool::Select);
+                }
+                cx.notify();
             }
             None => self.add_images(sources, at, cx),
         }

@@ -30,7 +30,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use images::{Images, Paste};
+use images::{Copy, Cut, Images, Paste};
 use paint::{Paint, Stroke};
 use std::{
     collections::VecDeque,
@@ -98,12 +98,13 @@ pub struct BoardPane {
     /// The owner holds the space bar, and then the hand moves the board.
     has_space: bool,
     cursor: CursorStyle,
-    /// Where the pointer is on the board, for what is pasted.
-    pointer: Option<Spot>,
     images: Images,
     /// The last image couldn't be read, or the last export didn't get to its place.
     has_no_image: bool,
     has_no_file: bool,
+    /// What was selected is too much for the clipboard, or what is on it for a board.
+    has_no_copy: bool,
+    has_no_paste: bool,
     editor: Option<Editor>,
     focus: FocusHandle,
     _changes: [Subscription; 2],
@@ -198,10 +199,11 @@ impl BoardPane {
             pull: None,
             has_space: false,
             cursor: CursorStyle::Arrow,
-            pointer: None,
             images: Images::default(),
             has_no_image: false,
             has_no_file: false,
+            has_no_copy: false,
+            has_no_paste: false,
             editor: None,
             // The dock has the same one around the title, so as a stop it would skip what is beside that.
             focus: cx.focus_handle(),
@@ -984,7 +986,6 @@ impl BoardPane {
     /// The pointer says what a press would do.
     fn hover(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let scale = self.now().scale;
-        self.pointer = self.bounds.contains(&at).then(|| self.spot(at));
         let grip = (self.tool == Tool::Select && !self.selected.is_empty())
             .then(|| self.drawing.grip_at(self.spot(at), GRIP / scale, &self.selected, TURN / scale))
             .flatten();
@@ -1118,7 +1119,9 @@ impl Render for BoardPane {
             _ => Larger => |this, _window, cx| this.zoom(1.25, cx);
             _ => Smaller => |this, _window, cx| this.zoom(0.8, cx);
             _ => RealSize => |this, _window, cx| this.zoom(1. / this.now().scale, cx);
-            _ => Paste => |this, _window, cx| this.paste(cx);
+            _ => Copy => |this, _window, cx| this.copy(false, cx);
+            _ => Cut => |this, _window, cx| this.copy(true, cx);
+            _ => Paste => |this, window, cx| this.paste(window, cx);
             _ => Next => |this, window, cx| this.step(false, window, cx);
             _ => Before => |this, window, cx| this.step(true, window, cx);
         );
@@ -1164,11 +1167,16 @@ impl Render for BoardPane {
             let row = look.row("It couldn't be drawn", "", [again.into_any_element()]);
             div().absolute().top_0().left_0().w_full().px(px(20.)).py(px(10.)).bg(look.window).child(row)
         });
-        let trouble =
-            [(self.has_no_image, "The image couldn't be read"), (self.has_no_file, "The board couldn't be exported")];
+        let trouble = [
+            (self.has_no_image, "The image couldn't be read"),
+            (self.has_no_file, "The board couldn't be exported"),
+            (self.has_no_copy, "That is too much to copy"),
+            (self.has_no_paste, "That can't be on a board"),
+        ];
         let trouble = trouble.into_iter().filter(|(is_there, _)| *is_there).map(|(_, text)| {
             let close = push("close", "OK").on_click(cx.listener(|this, _, _, cx| {
                 (this.has_no_image, this.has_no_file) = (false, false);
+                (this.has_no_copy, this.has_no_paste) = (false, false);
                 cx.notify();
             }));
             let row = look.row(text, "", [close.into_any_element()]);
@@ -1207,6 +1215,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Escape, here),
         KeyBinding::new("escape", Escape, Some("BoardText")),
         KeyBinding::new("cmd-enter", Escape, Some("BoardText")),
+        KeyBinding::new("cmd-c", Copy, here),
+        KeyBinding::new("cmd-x", Cut, here),
         KeyBinding::new("cmd-v", Paste, here),
         KeyBinding::new("cmd-a", All, here),
         KeyBinding::new("cmd-d", Copies, here),
