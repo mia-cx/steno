@@ -26,7 +26,8 @@ impl Drawing {
     /// selected then.
     pub fn duplicate(&mut self, ids: &[String], by: Point, name: &str) -> Vec<String> {
         let all = self.together(ids);
-        let is_in = |id: &str| all.iter().any(|other| other == id);
+        let known: HashSet<_> = all.iter().map(String::as_str).collect();
+        let is_in = |id: &str| known.contains(id);
         let olds: Vec<Thing> = {
             let goes_along = |thing: &&Thing| is_in(thing.holder().unwrap_or(thing.id()));
             self.things().filter(goes_along).cloned().collect()
@@ -41,6 +42,7 @@ impl Drawing {
             new.insert(old.id().to_owned(), self.free_id(&id));
         }
         let mut bundles: HashMap<String, String> = HashMap::new();
+        let mut order = Vec::new();
         let mut above = top;
         for old in &olds {
             let mut copy = old.clone();
@@ -55,7 +57,7 @@ impl Drawing {
             }
             for (field, end) in ["startBinding", "endBinding"].into_iter().zip(old.ends()) {
                 match end.map(|end| new.get(end)) {
-                    Some(Some(end)) => copy.fields_mut()[field]["elementId"] = end.as_str().into(),
+                    Some(Some(end)) => copy.alter(field, |there| there["elementId"] = end.as_str().into()),
                     Some(None) => copy.set(field, Value::Null),
                     None => {}
                 }
@@ -67,18 +69,17 @@ impl Drawing {
             let names: Vec<_> = names.collect();
             copy.set("groupIds", names);
             copy.shift(by);
-            self.add(copy, Some(&above));
-            above = id;
+            self.add(copy, None);
+            order.push((id.clone(), std::mem::replace(&mut above, id)));
         }
+        self.stack(&order);
         for old in &olds {
             self.bind(&new[old.id()]);
         }
         let copied: Vec<_> = all.iter().map(|id| new[id].clone()).collect();
-        for id in &copied {
-            if self.thing(id).and_then(Thing::group).is_none_or(|group| !copied.iter().any(|copy| copy == group)) {
-                self.join(id);
-            }
-        }
+        let known: HashSet<_> = copied.iter().map(String::as_str).collect();
+        let is_apart = |id: &&String| self.thing(id).and_then(Thing::group).is_none_or(|group| !known.contains(group));
+        self.join_each(&copied.iter().filter(is_apart).cloned().collect::<Vec<_>>());
         ids.iter().filter_map(|id| new.get(id).cloned()).collect()
     }
 
@@ -86,7 +87,8 @@ impl Drawing {
     /// of the group.
     pub fn layer(&mut self, ids: &[String], layer: Layer) {
         let all = self.together(ids);
-        let is_moving = |thing: &Thing| all.iter().any(|id| id == thing.holder().unwrap_or(thing.id()));
+        let known: HashSet<_> = all.iter().map(String::as_str).collect();
+        let is_moving = |thing: &Thing| known.contains(thing.holder().unwrap_or(thing.id()));
         let frames: HashSet<_> = all.iter().map(|id| self.thing(id).and_then(Thing::group)).collect();
         // They are all in one frame that stays where it is, or they are anywhere.
         let frame = frames.into_iter().next().flatten().filter(|frame| {
@@ -101,7 +103,8 @@ impl Drawing {
             let there = thing.bounds();
             thing.holder().is_none() && bounds.iter().any(|bounds| bounds.overlaps(there))
         };
-        let place = |thing: &Thing| order.iter().position(|other| other.id() == thing.id());
+        let places: HashMap<_, _> = order.iter().enumerate().map(|(at, thing)| (thing.id(), at)).collect();
+        let place = |thing: &Thing| places.get(thing.id()).copied();
         let moving = || order.iter().enumerate().filter(|(_, thing)| is_moving(thing)).map(|(at, _)| at);
         let (Some(lowest), Some(highest)) = (moving().min(), moving().max()) else { return };
         // With its text, which lies right above it.
@@ -117,12 +120,15 @@ impl Drawing {
             Layer::Forward => beside().find(|thing| place(thing) > Some(highest) && covers(thing)).map(above),
             Layer::Backward => beside().rev().find(|thing| place(thing) < Some(lowest) && covers(thing)).map(below),
         };
-        let Some(mut target) = target else { return };
+        let Some(target) = target else { return };
         let moving: Vec<_> = moving().map(|at| order[at].id().to_owned()).collect();
-        for id in moving {
-            self.put_above(&id, &target);
-            target = id;
-        }
+        self.pile_up(moving, target);
+    }
+
+    /// Puts things right above another one, in this order.
+    fn pile_up(&mut self, ids: Vec<String>, mut below: String) {
+        let order = ids.into_iter().map(|id| (id.clone(), std::mem::replace(&mut below, id)));
+        self.put_above(&order.collect::<Vec<_>>());
     }
 
     /// Lets things go together from now on: a press on one of them selects all. This is what ⌘G does in Excalidraw. The frame of
@@ -134,17 +140,19 @@ impl Drawing {
         if all.len() < 2 {
             return;
         }
+        let known: HashSet<_> = all.iter().map(String::as_str).collect();
         let parts: Vec<_> = {
-            let is_in = |thing: &&Thing| all.iter().any(|id| id == thing.holder().unwrap_or(thing.id()));
+            let is_in = |thing: &&Thing| known.contains(thing.holder().unwrap_or(thing.id()));
             self.things().filter(is_in).map(|thing| thing.id().to_owned()).collect()
         };
-        // Nothing else lies between them, as Excalidraw wants it.
-        for pair in parts.windows(2).rev() {
-            let below = self.below(&pair[1]).map(str::to_owned);
-            if below.as_ref() != Some(&pair[0]) {
-                self.put_above(&pair[0], &below.unwrap_or_default());
-            }
+        // Nothing else lies between them, as Excalidraw wants it. The topmost one stays.
+        let known: HashSet<_> = parts.iter().map(String::as_str).collect();
+        let mut below = parts.last().map_or("", String::as_str);
+        while known.contains(below) {
+            below = self.below(below).unwrap_or_default();
         }
+        let below = below.to_owned();
+        self.pile_up(parts.clone(), below);
         for id in parts {
             self.change(&id, |thing| {
                 let names = thing.bundles().chain([name]).map(Value::from).collect::<Vec<_>>();
@@ -170,19 +178,15 @@ impl Drawing {
     /// Everything that goes together with one of these, but not what is only in the same frame.
     pub(crate) fn mates(&self, ids: &[String]) -> Vec<String> {
         let bundles: HashSet<_> = ids.iter().filter_map(|id| self.thing(id)?.bundles().last()).collect();
-        let is_mate = |thing: &&Thing| {
-            let is_with = thing.bundles().last().is_some_and(|bundle| bundles.contains(bundle));
-            thing.holder().is_none() && (is_with || ids.iter().any(|id| id == thing.id()))
-        };
         // In the order in which they were chosen, and then the others.
-        let mates = self.things().filter(is_mate).map(|thing| thing.id().to_owned());
         let mut all: Vec<_> = ids.iter().filter(|id| self.thing(id).is_some()).cloned().collect();
         if !bundles.is_empty() {
-            for mate in mates {
-                if !all.contains(&mate) {
-                    all.push(mate);
-                }
-            }
+            let known: HashSet<_> = ids.iter().map(String::as_str).collect();
+            let is_mate = |thing: &&Thing| {
+                let is_with = thing.bundles().last().is_some_and(|bundle| bundles.contains(bundle));
+                is_with && thing.holder().is_none() && !known.contains(thing.id())
+            };
+            all.extend(self.things().filter(is_mate).map(|thing| thing.id().to_owned()));
         }
         all
     }

@@ -100,7 +100,11 @@ impl Drawing {
 
     fn to_value(&self) -> Value {
         let mut file = self.rest();
-        file.insert("elements".into(), self.things.iter().map(|thing| Value::Object(thing.fields().clone())).collect());
+        file.insert("elements".into(), {
+            let copy =
+                |thing: &Arc<Thing>| thing.all().map(|(field, value)| (field.to_owned(), value.clone())).collect();
+            self.things.iter().map(|thing| Value::Object(copy(thing))).collect()
+        });
         // Those of images that somebody deleted stay behind, as in Excalidraw.
         let used: HashSet<_> = self.things.iter().filter_map(|thing| thing.text_field("fileId")).collect();
         let files = self.files.iter().filter(|(id, _)| used.contains(id.as_str()));
@@ -167,6 +171,11 @@ impl Drawing {
         self.things().next().is_none()
     }
 
+    /// How many things lie below this one.
+    pub(crate) fn height_of(&self, id: &str) -> Option<usize> {
+        self.places.get(id).copied()
+    }
+
     /// The thing right below another one. It has no name for the one at the bottom.
     pub(crate) fn below(&self, id: &str) -> Option<&str> {
         let at = *self.places.get(id)?;
@@ -190,15 +199,38 @@ impl Drawing {
         }
     }
 
-    /// Puts a thing right above another one, or at the bottom when that has no name. Excalidraw gives it a new index then.
-    pub(crate) fn put_above(&mut self, id: &str, below: &str) {
-        let Some(from) = self.places.get(id).copied().filter(|_| id != below) else { return };
-        let to = if below.is_empty() { Some(0) } else { self.places.get(below).map(|at| at + 1) };
-        let Some(to) = to.filter(|to| *to != from) else { return };
-        let mut thing = self.things.remove(from);
-        Arc::make_mut(&mut thing).set("index", Value::Null);
-        self.things.insert(if to > from { to - 1 } else { to }, thing);
-        self.find_places();
+    /// Puts things right above others, one after the other, or at the bottom where the other one has no name. This gives those
+    /// that moved.
+    pub(crate) fn stack(&mut self, moves: &[(String, String)]) -> Vec<String> {
+        // Each with the one below and above it. The bottom is behind the last one, so they go round in a circle.
+        let bottom = self.things.len();
+        let mut below: Vec<_> = (0..=bottom).map(|at| at.checked_sub(1).unwrap_or(bottom)).collect();
+        let mut above: Vec<_> = (0..=bottom).map(|at| if at == bottom { 0 } else { at + 1 }).collect();
+        let mut moved = Vec::new();
+        for (id, under) in moves {
+            let under = if under.is_empty() { Some(bottom) } else { self.places.get(under).copied() };
+            let Some((at, under)) = self.places.get(id).copied().zip(under) else { continue };
+            if at == under || below[at] == under {
+                continue;
+            }
+            (above[below[at]], below[above[at]]) = (above[at], below[at]);
+            (below[at], above[at]) = (under, above[under]);
+            (above[below[at]], below[above[at]]) = (at, at);
+            moved.push(id.clone());
+        }
+        if !moved.is_empty() {
+            let order = std::iter::successors(Some(above[bottom]), |at| Some(above[*at])).take(bottom);
+            self.things = order.map(|at| self.things[at].clone()).collect();
+            self.find_places();
+        }
+        moved
+    }
+
+    /// The same for what was on the board already. Excalidraw gives it a new index then.
+    pub(crate) fn put_above(&mut self, moves: &[(String, String)]) {
+        for id in self.stack(moves) {
+            self.change(&id, |thing| thing.set("index", Value::Null));
+        }
     }
 
     /// Takes a thing off the board. Whatever belongs to it stays, and waits for it to come back.
@@ -219,25 +251,25 @@ impl Drawing {
         if gone.is_empty() {
             return;
         }
+        let mut known: HashSet<String> = gone.iter().cloned().collect();
         let mut next = 0;
         while let Some(thing) = gone.get(next).and_then(|id| self.thing(id)) {
-            let bound: Vec<_> = thing.bound().map(str::to_owned).collect();
-            let more: Vec<_> = bound.into_iter().filter(|id| self.has_id(id) && !gone.contains(id)).collect();
+            let more = thing.bound().filter(|id| self.has_id(id) && known.insert((*id).to_owned()));
+            let more: Vec<_> = more.map(str::to_owned).collect();
             gone.extend(more);
             next += 1;
         }
-        self.things.retain(|thing| !gone.iter().any(|id| id == thing.id()));
+        self.things.retain(|thing| !known.contains(thing.id()));
         self.find_places();
-        self.forget(&gone);
+        self.forget(&known);
     }
 
     /// Nothing knows these any more.
-    pub(crate) fn forget(&mut self, gone: &[String]) {
-        let is_gone = |id: &str| gone.iter().any(|gone| gone == id);
+    fn forget(&mut self, gone: &HashSet<String>) {
+        let is_gone = |id: &str| gone.contains(id);
         for thing in &mut self.things {
             if thing.bound().any(is_gone) {
-                let bound = Arc::make_mut(thing).fields_mut().get_mut("boundElements").and_then(Value::as_array_mut);
-                bound.expect("it has some").retain(|bound| !bound["id"].as_str().is_some_and(is_gone));
+                Arc::make_mut(thing).unbind(is_gone);
             }
             if thing.group().is_some_and(is_gone) {
                 Arc::make_mut(thing).set("frameId", Value::Null);
@@ -252,9 +284,11 @@ impl Drawing {
         for holder in thing.needs().map(str::to_owned).collect::<Vec<_>>() {
             if self.thing(&holder).is_some_and(|holder| holder.bound().all(|bound| bound != id)) {
                 let entry = json!({ "id": id, "type": kind });
-                self.change(&holder, |holder| match holder.fields_mut().get_mut("boundElements") {
-                    Some(Value::Array(bound)) => bound.push(entry),
-                    _ => holder.set("boundElements", vec![entry]),
+                self.change(&holder, |holder| {
+                    holder.alter("boundElements", |bound| match bound {
+                        Value::Array(bound) => bound.push(entry),
+                        _ => *bound = vec![entry].into(),
+                    });
                 });
             }
         }
@@ -317,7 +351,7 @@ impl Drawing {
                     Some(label) if text.is_empty() => {
                         self.things.retain(|thing| thing.id() != label);
                         self.find_places();
-                        self.forget(&[label]);
+                        self.forget(&HashSet::from([label]));
                     }
                     Some(label) => self.change(&label, |label| label.set("originalText", text)),
                     None if text.is_empty() => {}
@@ -384,10 +418,18 @@ impl Drawing {
 
     /// Puts the text and the arrows of something where they belong, after it changed or moved.
     pub(crate) fn settle(&mut self, id: &str) {
-        self.lay_label(id);
-        for arrow in self.arrows(id).map(|arrow| arrow.id().to_owned()).collect::<Vec<_>>() {
-            self.lead(&arrow);
+        self.settle_each(&[id.to_owned()]);
+    }
+
+    pub(crate) fn settle_each(&mut self, ids: &[String]) {
+        let mut arrows = Vec::new();
+        let mut seen = HashSet::new();
+        for id in ids {
+            self.lay_label(id);
+            let new = self.arrows(id).map(Thing::id).filter(|id| seen.insert((*id).to_owned()));
+            arrows.extend(new.map(str::to_owned));
         }
+        self.lead_each(&arrows);
     }
 
     /// Works out where a text or an arrow is, from what it belongs to.
@@ -472,23 +514,38 @@ impl Drawing {
 
     /// Leads an arrow to the things at its ends, and puts its text on it.
     pub(crate) fn lead(&mut self, id: &str) {
-        let Some(arrow) = self.thing(id) else { return };
-        if arrow.has_corners() {
-            self.lead_with_corners(id);
-            return self.lay_label(id);
+        self.lead_each(&[id]);
+    }
+
+    /// The same for many. What can be in their way is the same for all of them.
+    pub(crate) fn lead_each(&mut self, ids: &[impl AsRef<str>]) {
+        let is_in_the_way = |thing: &&Arc<Thing>| {
+            let kind = thing.kind();
+            !kind.has_points() && kind != Kind::Group && thing.holder().is_none()
+        };
+        let mut others: Option<Vec<(Rect, Arc<Thing>)>> = None;
+        for id in ids.iter().map(AsRef::as_ref) {
+            let Some(arrow) = self.shared_thing(id).cloned() else { continue };
+            let find = || self.shared().filter(is_in_the_way).map(|thing| (thing.bounds(), thing.clone())).collect();
+            if arrow.has_corners() {
+                let others = others.get_or_insert_with(find);
+                self.lead_with_corners(id, others);
+                self.lay_label(id);
+                continue;
+            }
+            let ends = arrow.ends().map(|end| end.and_then(|end| self.thing(end)));
+            if let ([Some(from), Some(to)], true) = (ends, Self::aims(&arrow)) {
+                let (sides, points) = self.way(&arrow, [from, to], others.get_or_insert_with(find));
+                self.change(id, |arrow| {
+                    for (field, side) in ["startBinding", "endBinding"].into_iter().zip(sides) {
+                        arrow.alter(field, |end| end["fixedPoint"] = json!(side));
+                    }
+                    arrow.set_points(&points);
+                });
+            }
+            self.meet(id);
+            self.lay_label(id);
         }
-        let ends = arrow.ends().map(|end| end.and_then(|end| self.thing(end)));
-        if let ([Some(from), Some(to)], true) = (ends, Self::aims(arrow)) {
-            let (sides, points) = self.way(arrow, [from, to]);
-            self.change(id, |arrow| {
-                for (field, side) in ["startBinding", "endBinding"].into_iter().zip(sides) {
-                    arrow.fields_mut()[field]["fixedPoint"] = json!(side);
-                }
-                arrow.set_points(&points);
-            });
-        }
-        self.meet(id);
-        self.lay_label(id);
     }
 
     /// The sides that face each other.
@@ -507,15 +564,15 @@ impl Drawing {
     }
 
     /// Those sides, and a point beside whatever is between them.
-    fn way(&self, arrow: &Thing, [from, to]: [&Thing; 2]) -> ([Point; 2], Vec<Point>) {
+    fn way(&self, arrow: &Thing, [from, to]: [&Thing; 2], others: &[(Rect, Arc<Thing>)]) -> ([Point; 2], Vec<Point>) {
         let sides = self.sides(from, to);
         let line = [from.spot(sides[0]), to.spot(sides[1])];
-        let others = self.things().filter(|thing| {
-            let is_end = [from.id(), to.id()].contains(&thing.id());
-            !is_end && !thing.kind().has_points() && thing.kind() != Kind::Group && thing.holder().is_none()
-        });
-        let is_hit = |thing: &&Thing| thing.outline().crossings(line).next().is_some();
-        let in_the_way: Vec<_> = others.filter(is_hit).map(Thing::bounds).collect();
+        let is_hit = |(bounds, thing): &&(Rect, Arc<Thing>)| {
+            bounds.can_be_on(line)
+                && ![from.id(), to.id()].contains(&thing.id())
+                && thing.outline().crossings(line).next().is_some()
+        };
+        let in_the_way: Vec<_> = others.iter().filter(is_hit).map(|(bounds, _)| *bounds).collect();
         // The one back goes another way.
         let is_there_and_back = self.arrow([to.id(), from.id()]).is_some_and(|back| back.id() < arrow.id());
         if in_the_way.is_empty() && !is_there_and_back {
@@ -531,7 +588,7 @@ impl Drawing {
     }
 
     /// The same for an arrow with corners. A piece that somebody put somewhere stays there.
-    fn lead_with_corners(&mut self, id: &str) {
+    fn lead_with_corners(&mut self, id: &str, others: &[(Rect, Arc<Thing>)]) {
         let Some(arrow) = self.thing(id) else { return };
         let old = arrow.points().to_vec();
         let (Some(first), Some(last)) = (old.first().copied(), old.last().copied()) else { return };
@@ -590,18 +647,18 @@ impl Drawing {
             // Nobody gets around a box from the inside.
             let is_around = |rect: Rect| rect.wider(1.).has(out) || rect.wider(1.).has(back);
             let ends = arrow.ends();
-            let others = self.things().filter(|thing| {
+            let others = others.iter().filter(|(bounds, thing)| {
                 let kind = thing.kind();
-                (kind.is_shape() || kind == Kind::Picture) && !ends.contains(&Some(thing.id()))
+                (kind.is_shape() || kind == Kind::Picture) && !is_around(*bounds) && !ends.contains(&Some(thing.id()))
             });
-            let others = others.map(Thing::bounds).filter(|rect| !is_around(*rect)).collect();
+            let others = others.map(|(bounds, _)| *bounds).collect();
             let way = corners::way([out, back], [leaves, arrives], own.collect(), others);
             corners::straightened([start].into_iter().chain(way).chain([stop]).collect())
         };
         self.change(id, |arrow| {
             for (field, part) in ["startBinding", "endBinding"].into_iter().zip([start_part, stop_part]) {
                 if let Some(part) = part {
-                    arrow.fields_mut()[field]["fixedPoint"] = json!(part);
+                    arrow.alter(field, |end| end["fixedPoint"] = json!(part));
                 }
             }
             if is_put {
@@ -687,7 +744,7 @@ pub(crate) fn new_text(id: &str, text: &str) -> Thing {
     }) else {
         unreachable!()
     };
-    thing.fields_mut().extend(fields);
+    fields.into_iter().for_each(|(field, value)| thing.put(field.into(), value));
     thing
 }
 

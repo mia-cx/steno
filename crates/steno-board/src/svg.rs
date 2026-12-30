@@ -43,20 +43,22 @@ impl Drawing {
     fn draw_one(&self, svg: &mut String, thing: &Thing) {
         let (rect, kind) = (thing.rect(), thing.kind());
         let ([width, height], middle) = (rect.size(), rect.middle());
-        let mut look = format!("stroke=\"{}\" fill=\"{}\"", escape(color(thing, "strokeColor")), escape(inside(thing)));
+        let mut plain =
+            format!("stroke=\"{}\" fill=\"{}\"", escape(color(thing, "strokeColor")), escape(inside(thing)));
         let weight = thing.number_of("strokeWidth");
-        _ = write!(look, " stroke-width=\"{weight}\"");
-        match thing.text_of("strokeStyle") {
-            "dashed" => _ = write!(look, " stroke-dasharray=\"8 {}\"", 8. + weight),
-            "dotted" => _ = write!(look, " stroke-dasharray=\"1.5 {}\"", 6. + weight),
-            _ => {}
-        }
+        _ = write!(plain, " stroke-width=\"{weight}\"");
         if clear(thing) < 1. {
-            _ = write!(look, " opacity=\"{}\"", clear(thing));
+            _ = write!(plain, " opacity=\"{}\"", clear(thing));
         }
         if thing.angle() != 0. {
-            _ = write!(look, " transform=\"rotate({} {} {})\"", thing.angle().to_degrees(), middle[0], middle[1]);
+            _ = write!(plain, " transform=\"rotate({} {} {})\"", thing.angle().to_degrees(), middle[0], middle[1]);
         }
+        // The head of an arrow never has dashes.
+        let look = match thing.text_of("strokeStyle") {
+            "dashed" => format!("{plain} stroke-dasharray=\"8 {}\"", 8. + weight),
+            "dotted" => format!("{plain} stroke-dasharray=\"1.5 {}\"", 6. + weight),
+            _ => plain.clone(),
+        };
         if let Some(lines) = thing.hatching() {
             let lines: String = lines.iter().map(|line| path(line)).collect();
             let color = escape(thing.text_of("backgroundColor"));
@@ -108,9 +110,9 @@ impl Drawing {
                 };
                 let round = "stroke-linecap=\"round\" stroke-linejoin=\"round\"";
                 _ = writeln!(svg, "<path d=\"{line}\" {look} {round}/>");
-                self.draw_heads(svg, thing, points, &look)
+                self.draw_heads(svg, thing, points, &plain)
             }
-            Kind::Text => self.draw_text_of(svg, thing, &look),
+            Kind::Text => self.draw_text_of(svg, thing, &plain),
             Kind::Group => {
                 _ = writeln!(svg, "<rect {place} rx=\"8\" fill=\"none\" stroke=\"#bbb\" stroke-width=\"2\"/>");
                 let name = escape(thing.words());

@@ -793,3 +793,94 @@ fn only_what_is_hatched_has_lines_and_a_picture_shows_them() {
     });
     assert!(huge.thing("x").unwrap().hatching().unwrap().len() < 10_000);
 }
+
+#[test]
+fn the_head_of_a_dashed_arrow_has_no_dashes() {
+    use steno_board::Line;
+    for (line, dashes) in [(Line::Dashed, 1), (Line::Dotted, 1), (Line::Solid, 0)] {
+        let mut drawing = Drawing::default();
+        drawing.draw_line("x", Kind::Arrow, [[0., 0.], [200., 0.]]);
+        drawing.turn(&ids(["x"]), 0.5);
+        drawing.look(&ids(["x"]), Look { line: Some(line), ..Look::default() });
+        let picture = drawing.picture(&[]);
+        assert_eq!((picture.matches("<path").count(), picture.matches("dasharray").count()), (2, dashes), "{picture}");
+        assert_eq!(picture.matches("rotate(").count(), 2);
+    }
+}
+
+/// A copy shares its fields with the original until it has too many of its own. Nobody may notice that.
+#[test]
+fn a_copy_changes_as_the_original_would() {
+    use steno_board::Grip;
+    let file = include_str!("files/excalidraw.excalidraw");
+    let change = |drawing: &mut Drawing, round: usize| {
+        let all: Vec<_> =
+            drawing.things().filter(|thing| thing.holder().is_none()).map(|thing| thing.id().to_owned()).collect();
+        let look =
+            Look { color: Some(Color::Red), fill: Some(Fill::Lines), weight: Some(Weight::Bold), ..Look::default() };
+        match round % 7 {
+            0 => drawing.shift(&all, [10., 20.]),
+            1 => drawing.look(&all, look),
+            2 => drawing.turn(&all, 0.4),
+            3 => drawing.pull(&all, Grip::Size([1, 1]), [[0., 0.], [50., 70.]], Default::default()),
+            4 => drawing.bundle(&all, &format!("bundle-{round}")),
+            5 => drawing.write(&all[0], &format!("round {round}")),
+            _ => drawing.layer(&all[..1], steno_board::Layer::Front),
+        }
+    };
+    let mut alone = Drawing::open(file).unwrap();
+    let start = Drawing::open(file).unwrap();
+    let mut copy = start.clone();
+    let mut older = Vec::new();
+    for round in 0..21 {
+        change(&mut alone, round);
+        older.push((copy.clone(), copy.file()));
+        change(&mut copy, round);
+        assert_eq!(copy.file(), alone.file(), "{round}");
+        assert_eq!(copy, alone);
+    }
+    assert!(older.iter().all(|(drawing, file)| drawing.file() == *file));
+    let changes = older.windows(2).filter(|pair| pair[0].0 != pair[1].0).count();
+    assert!(changes > 12, "{changes}");
+    assert_eq!(start, Drawing::open(file).unwrap());
+}
+
+/// New things come in the order in which they need each other, and still lie as they lay for whoever made them.
+#[test]
+fn copies_of_boxes_and_the_arrows_below_them_keep_their_order() {
+    use steno_board::Layer::*;
+    let mut start = Drawing::default();
+    for (at, id) in ["a", "b", "c"].into_iter().enumerate() {
+        add_box(&mut start, id, id, [at as f64 * 40., 0.]);
+    }
+    start.connect("r", ["a", "c"]);
+    start.connect("s", ["a", "b"]);
+    start.write("r", "order");
+    let all = ids(["a", "b", "c", "r", "s"]);
+    let order = |drawing: &Drawing| drawing.things().map(|thing| thing.id().to_owned()).collect::<Vec<_>>();
+    for (below, layer) in [(&["r", "s"][..], Back), (&["r"][..], Back), (&["b", "s"][..], Back), (&["a"][..], Front)] {
+        let mut start = start.clone();
+        start.layer(&ids(below.iter().copied()), layer);
+        let copied = step(&start, |drawing| drop(drawing.duplicate(&all, [10., 10.], "copy")));
+        let step = Step::between(&start, &copied);
+        let mut now = start.clone();
+        step.apply(&mut now);
+        assert_eq!(order(&now), order(&copied), "{below:?}");
+        // Somebody else added something on top meanwhile. The copies still lie as they did among each other.
+        let mut now = start.clone();
+        add_box(&mut now, "new", "new", [900., 0.]);
+        step.apply(&mut now);
+        let copies =
+            |drawing: &Drawing| order(drawing).into_iter().filter(|id| id.contains("copy")).collect::<Vec<_>>();
+        assert_eq!(copies(&now), copies(&copied), "{below:?}");
+        // A whole new board, and one that comes back after everything was deleted.
+        let mut now = Drawing::default();
+        Step::between(&now, &copied).apply(&mut now);
+        assert_eq!(order(&now), order(&copied), "{below:?}");
+        let mut gone = copied.clone();
+        gone.delete(&all);
+        let mut now = gone.clone();
+        Step::between(&copied, &gone).undone().apply(&mut now);
+        assert_eq!(order(&now), order(&copied), "{below:?}");
+    }
+}

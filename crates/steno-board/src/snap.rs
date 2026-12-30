@@ -2,6 +2,8 @@
 //!
 //! The rules for snapping are those of Markup in Wadjet. Whoever holds the key that turns it off just doesn't ask.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::{
     drawing::Drawing,
     hand::{Grip, Keys, scale},
@@ -125,7 +127,8 @@ impl Drawing {
     fn nearest(&self, places: [Vec<f64>; 2], without: &[String], in_view: Rect, near: f64) -> Found {
         let counts =
             |thing: &&Thing| thing.holder().is_none() && !thing.kind().has_points() && thing.bounds().overlaps(in_view);
-        let is_moving = |thing: &Thing| without.iter().any(|id| id == thing.id());
+        let without: HashSet<_> = without.iter().map(String::as_str).collect();
+        let is_moving = |thing: &Thing| without.contains(thing.id());
         let others: Vec<Rect> =
             self.things().filter(counts).filter(|thing| !is_moving(thing)).map(Thing::bounds).collect();
         [0, 1].map(|axis| {
@@ -187,16 +190,27 @@ impl Drawing {
 
     /// What is selected, in parts that move as one. Attached arrows aren't a part, because they follow.
     fn units(&self, ids: &[String]) -> Vec<(Vec<String>, Rect)> {
+        let chosen: HashSet<_> = ids.iter().map(String::as_str).collect();
+        let mut bundles: HashMap<&str, Vec<&str>> = HashMap::new();
+        for thing in self.things().filter(|thing| thing.holder().is_none()) {
+            if let Some(bundle) = thing.bundles().last() {
+                bundles.entry(bundle).or_default().push(thing.id());
+            }
+        }
         let mut units: Vec<(Vec<String>, Rect)> = Vec::new();
+        let mut known = HashSet::new();
         for id in ids {
-            let is_led =
-                self.thing(id).is_none_or(|thing| thing.kind() == Kind::Arrow && thing.needs().next().is_some());
+            let Some(thing) = self.thing(id) else { continue };
+            let is_led = thing.kind() == Kind::Arrow && thing.needs().next().is_some();
             // One in a frame that is selected goes with that.
-            let is_inside = self.thing(id).and_then(Thing::group).is_some_and(|group| ids.iter().any(|id| id == group));
-            if is_led || is_inside || units.iter().any(|(unit, _)| unit.contains(id)) {
+            let is_inside = thing.group().is_some_and(|group| chosen.contains(group));
+            if is_led || is_inside || known.contains(id.as_str()) {
                 continue;
             }
-            let unit = self.mates(std::slice::from_ref(id));
+            let mates = thing.bundles().last().and_then(|bundle| bundles.get(bundle)).into_iter().flatten().copied();
+            let unit: Vec<_> = [thing.id()].into_iter().chain(mates.filter(|mate| mate != id)).collect();
+            known.extend(unit.iter().copied());
+            let unit: Vec<_> = unit.into_iter().map(str::to_owned).collect();
             let Some(rect) = self.moving_bounds(&unit) else { continue };
             units.push((unit, rect));
         }

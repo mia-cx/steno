@@ -76,6 +76,18 @@ impl Rect {
         self.x < other.right && other.x < self.right && self.y < other.bottom && other.y < self.bottom
     }
 
+    /// Whether a line can go through anything in this box. Most are far from it, and this is quick to see.
+    pub(crate) fn can_be_on(self, [a, b]: [Point; 2]) -> bool {
+        let is_beside = a[0].max(b[0]) < self.x
+            || a[0].min(b[0]) > self.right
+            || a[1].max(b[1]) < self.y
+            || a[1].min(b[1]) > self.bottom;
+        // On which side of the line each corner is.
+        let side = |[x, y]: Point| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+        let sides = self.wider(1e-6).corners().map(side);
+        !is_beside && sides.iter().any(|side| *side >= 0.) && sides.iter().any(|side| *side <= 0.)
+    }
+
     /// The same for a line, which has no width or no height.
     pub(crate) fn overlaps_strictly(self, other: Self) -> bool {
         self.x < other.right
