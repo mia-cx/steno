@@ -4,7 +4,7 @@ use crate::{
     state::{AppRule, AppSwitch, Context, Detail, Kept, Mode, Pairs, Server, Service, State, Switch},
 };
 use gpui_kit::base::dock::PanelState;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -16,6 +16,7 @@ use steno_store::{Keep, Result, Store};
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
+    #[serde(deserialize_with = "known")]
     on: BTreeSet<Switch>,
     apps: Vec<AppRule>,
     chosen: BTreeMap<Job, String>,
@@ -28,6 +29,15 @@ struct Saved {
     /// Whether this was saved by a version that has Calls. An older one has them neither on nor off.
     #[serde(default)]
     knows_calls: bool,
+    /// How many days to keep what Tab learned from. Before Tab came, this was the place for it.
+    #[serde(skip_serializing)]
+    keep_writing: Option<u16>,
+}
+
+/// Leaves out the switches that this version doesn't have, or else nothing of the store opens.
+fn known<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<BTreeSet<Switch>, D::Error> {
+    let all = Vec::<serde_json::Value>::deserialize(from)?;
+    Ok(all.into_iter().filter_map(|switch| serde_json::from_value(switch).ok()).collect())
 }
 
 impl Default for Saved {
@@ -54,6 +64,7 @@ impl Default for Saved {
             sentence: None,
             drafts: None,
             knows_calls: false,
+            keep_writing: None,
         }
     }
 }
@@ -80,7 +91,7 @@ pub fn load(state: &mut State, store: Option<&Store>) -> Result<()> {
         (Kept::DictatedText, days(keep.dictations)),
         (Kept::DictatedSound, days(keep.dictation_audio)),
         (Kept::CallSound, days(keep.call_audio)),
-        (Kept::Writing, days(keep.learned)),
+        (Kept::Writing, saved.keep_writing.unwrap_or(days(keep.learned))),
     ]
     .into();
     let lists = store.map(Store::word_lists).transpose()?.unwrap_or_default();
@@ -103,6 +114,7 @@ pub fn save(state: &State, store: &Store) -> Result<()> {
         sentence: state.sentence.clone(),
         drafts: state.drafts,
         knows_calls: true,
+        keep_writing: None,
     };
     store.set_setting(NAME, &saved)?;
     store.set_word_lists(&word_lists(state))?;
@@ -132,4 +144,38 @@ pub fn word_lists(state: &State) -> WordLists {
 pub fn terms(state: &State) -> Vec<String> {
     let corrected = state.pairs.get(&Pairs::Corrections).into_iter().flat_map(|pairs| pairs.values());
     state.dictionary.iter().chain(corrected).cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{engine::new_installation, made_up::Keys};
+    use core::prelude::v1::test;
+
+    /// With every switch on, as the version of commit 69ad234 wrote it. That one had two more switches for Tab, and kept
+    /// the days for its writing in here.
+    const OLDER: &str = r#"{"on":[{"Mode":"Talk"},{"Mode":"Call"},{"Mode":"Tab"},"CleanUp","RemindInCall","LearnSuggestions","LearnTyping",{"OtherApps":"Suggest"},{"OtherApps":"CleanUp"},{"Read":"Place"},{"Read":"Screen"},{"Read":"Clipboard"},{"Read":"Recent"},{"Read":"Similar"},{"Read":"Voice"},{"Hide":"Passwords"},{"Hide":"Bank"},{"Hide":"Cards"},{"Hide":"Identity"}],"apps":[{"id":"com.apple.mail","name":"Mail","path":"/System/Applications/Mail.app","set":{"Suggest":false}}],"chosen":{"talk_speech":"Nemotron Labs Unified 0.6B","talk_cleanup":"Apple On-Device","call_live":"Nemotron Labs Unified 0.6B","call_second_pass":"Cohere Transcribe 2.0","call_voices":"Nemotron 3 Diarization","call_notes":"Ministral 3 3B 2512","tab":"Qwen3 1.7B Base"},"server":"Automatic","about_me":"I grow dahlias.","call_folder":null,"call_panes":null,"sentence":null,"drafts":null,"knows_calls":true,"keep_writing":7}"#;
+
+    #[test]
+    fn settings_of_an_older_or_a_newer_version_still_open() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("store"), &Keys::new(folder.path().join("keys"))).unwrap();
+        let newer = OLDER.replace(r#""CleanUp","#, r#""CleanUp",{"Mode":"Dance"},"Sing","#);
+        for saved in [OLDER, &newer] {
+            store.set_setting(NAME, &serde_json::from_str::<serde_json::Value>(saved).unwrap()).unwrap();
+            let mut state = new_installation(16);
+            load(&mut state, Some(&store)).unwrap();
+            let is_on = |switch| state.on.contains(&switch);
+            assert!(
+                is_on(Switch::Mode(Mode::Tab)) && is_on(Switch::LearnTyping) && is_on(Switch::Read(Context::Voice))
+            );
+            assert!(!state.app("com.apple.mail").unwrap().set[&AppSwitch::Suggest]);
+            assert_eq!((state.about_me.as_str(), state.keep[&Kept::Writing]), ("I grow dahlias.", 7));
+            // From now on the store has the days, also when they change.
+            state.keep.insert(Kept::Writing, 30);
+            save(&state, &store).unwrap();
+            load(&mut state, Some(&store)).unwrap();
+            assert_eq!(state.keep[&Kept::Writing], 30);
+        }
+    }
 }

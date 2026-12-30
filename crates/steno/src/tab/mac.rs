@@ -4,7 +4,7 @@
 use super::{
     Input, Update,
     eyes::{Eyes, Fields},
-    parts::{Closed, KeyPress, Parts, Rules},
+    parts::{Closed, KeyPress, Parts, Pressed, Rules},
 };
 use crate::{
     calls,
@@ -12,7 +12,7 @@ use crate::{
     state::AppRule,
     texts::{Local, Texts},
 };
-use dispatch2::{DispatchQueue, run_on_main};
+use dispatch2::{DispatchQueue, DispatchTime, run_on_main};
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardAccessBehavior, NSPasteboardTypeString, NSRunningApplication, NSSpellChecker,
@@ -25,13 +25,13 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex, PoisonError,
-        mpsc::{Sender, channel},
+        mpsc::{Sender, SyncSender, sync_channel},
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use steno_mac::{
-    App, Around, Destination, FieldWatch, Insertion, Press, Refusal, Shortcut, Shortcuts, Suggestion, WebCursor,
+    App, Around, Destination, FieldWatch, Permit, Press, Refusal, Shortcut, Shortcuts, Suggestion, WebCursor,
 };
 use steno_text::{Event, Prompt, Request};
 use tokio::task::AbortHandle;
@@ -45,6 +45,10 @@ const CONTEXT: u32 = 4_096;
 const IDLE: Duration = Duration::from_secs(20 * 60);
 /// More words of the dictionary say nothing more about a half word.
 const MOST_WORDS: isize = 24;
+/// An Engine that doesn't take a key within this time is stuck, and then the app gets it.
+const TAKEN: Duration = Duration::from_millis(500);
+/// How long the owner gets to let go of Option before a browser gets the text.
+const LET_GO: Duration = Duration::from_secs(2);
 const RIVAL: &str = "cx.mia.stenotab";
 
 thread_local! {
@@ -55,12 +59,19 @@ struct Screen {
     suggestion: Suggestion,
     /// Makes a browser say where its cursor is.
     web: Option<(App, WebCursor)>,
+    /// Which text the suggestion is for. A key that takes it says so.
+    number: u64,
     inbox: Sender<Input>,
 }
 
 /// Runs this on the main thread, soon. Without a screen, such as in a test, nothing happens.
 fn on_screen(work: impl FnOnce(&mut Screen) + Send + 'static) {
-    DispatchQueue::main().exec_async(move || {
+    on_screen_after(Duration::ZERO, work);
+}
+
+fn on_screen_after(time: Duration, work: impl FnOnce(&mut Screen) + Send + 'static) {
+    let at = DispatchTime::try_from(time).expect("a short time");
+    let _ = DispatchQueue::main().after(at, move || {
         SCREEN.with_borrow_mut(|screen| {
             if let Some(screen) = screen {
                 work(screen);
@@ -73,7 +84,7 @@ fn on_screen(work: impl FnOnce(&mut Screen) + Send + 'static) {
 pub fn open_screen(shortcuts: Rc<Shortcuts>, inbox: Sender<Input>, mtm: MainThreadMarker) {
     let [all, word] = [ALL, WORD].map(|keys| keys.parse().expect("a shortcut"));
     let suggestion = Suggestion::new(shortcuts, all, word, mtm);
-    SCREEN.set(Some(Screen { suggestion, web: None, inbox }));
+    SCREEN.set(Some(Screen { suggestion, web: None, number: 0, inbox }));
 }
 
 /// Hears a press of a shortcut on the main thread. Says whether it was one of Tab's.
@@ -83,11 +94,25 @@ pub fn hear_key(shortcut: Shortcut, press: Press) -> bool {
         // Soon, and not now: turning a key off reports its release from inside the call that turned it off.
         on_screen(move |screen| {
             if let Some(taken) = screen.suggestion.pressed(shortcut, press) {
-                let _ = screen.inbox.send(Input::Pressed(KeyPress { take: taken.take, real: Some(taken) }));
+                let key = KeyPress { take: taken.take, number: screen.number, real: Some(taken) };
+                let (pressed, time) = deliver(&screen.inbox, key);
+                on_screen_after(time, move |screen| {
+                    if let Some(taken) = pressed.take().and_then(|key| key.real) {
+                        screen.suggestion.hide();
+                        screen.suggestion.give_back(taken);
+                    }
+                });
             }
         });
     }
     is_ours
+}
+
+/// Gives a key to the Engine of Tab, and says how long that has to take it.
+fn deliver(inbox: &Sender<Input>, key: KeyPress) -> (Pressed, Duration) {
+    let pressed = Pressed::new(key);
+    let is_there = inbox.send(Input::Pressed(pressed.clone())).is_ok();
+    (pressed, if is_there { TAKEN } else { Duration::ZERO })
 }
 
 /// The fields of the apps on this Mac.
@@ -108,8 +133,10 @@ impl Fields for Apps {
         field.app().clone()
     }
 
-    fn read(&self, field: &Destination) -> Option<Around> {
-        field.around()
+    fn read(&self, field: &mut Destination) -> Result<Around, Refusal> {
+        let around = field.around()?;
+        field.only_beside(&around);
+        Ok(around)
     }
 }
 
@@ -125,85 +152,98 @@ pub struct Links {
 pub struct Mac {
     links: Links,
     eyes: Arc<Eyes<Apps>>,
+    /// Wakes the one thread that reads fields. It holds one wish, because a look sees everything that came before it.
+    reader: SyncSender<()>,
     /// Shared with the main thread, which knows whether the suggestion really shows.
     watch: Arc<Mutex<Option<FieldWatch>>>,
-    writer: Sender<(String, String, KeyPress)>,
     pub thinker: Thinker,
 }
 
 impl Mac {
     pub fn new(links: Links, servers: Vec<String>, log: Log) -> Self {
         let eyes = Arc::new(Eyes::new(Apps));
-        let (writer, texts) = channel();
-        let (inbox, for_writer) = (links.inbox.clone(), eyes.clone());
-        // One after another, so that two words never change places.
+        let (reader, wishes) = sync_channel(1);
+        let (for_reader, inbox) = (eyes.clone(), links.inbox.clone());
+        // An app can take its time to answer.
         thread::spawn(move || {
-            for (text, field, key) in texts {
-                let (text, field): (String, String) = (text, field);
-                let result = write(&for_writer, &text, &field);
-                let _ = inbox.send(Input::Written { result, key });
+            for () in wishes {
+                if let Some(seen) = for_reader.look() {
+                    let _ = inbox.send(Input::Seen(seen));
+                }
             }
         });
         let thinker = Thinker::new(links.texts.clone(), servers, log, links.inbox.clone());
-        Self { links, eyes, watch: Arc::default(), writer, thinker }
+        Self { links, eyes, reader, watch: Arc::default(), thinker }
     }
 }
 
-fn write(eyes: &Eyes<Apps>, text: &str, field: &str) -> Insertion {
-    let place = match Destination::at_cursor() {
-        Ok(place) => place,
-        Err(refusal) => return Insertion::Refused(refusal),
-    };
-    if place.field() != field || !eyes.may_see(&place.app().id) {
-        return Insertion::Refused(Refusal::FieldChanged);
+/// Lets a suggestion out for as long as Tab may work in its app.
+struct MayWrite {
+    eyes: Arc<Eyes<Apps>>,
+    app: String,
+    until: Instant,
+}
+
+impl Permit for MayWrite {
+    fn is_wanted(&self) -> bool {
+        self.eyes.may_see(&self.app)
     }
-    place.insert(text)
+
+    fn waits(&self) -> bool {
+        Instant::now() < self.until
+    }
+
+    fn goes(&self) -> bool {
+        self.is_wanted()
+    }
 }
 
 fn seconds() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64()
 }
 
-fn look(eyes: &Eyes<Apps>, inbox: &Sender<Input>) {
-    // One at a time, or an older text could come after a newer one.
-    let _turn = eyes.turn.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(seen) = eyes.look() {
-        let _ = inbox.send(Input::Seen(seen));
-    }
-}
-
 impl Parts for Mac {
+    type Place = Destination;
+
     fn time(&self) -> f64 {
         seconds()
     }
 
-    fn follow(&mut self, rules: Option<Rules>) {
+    fn follow(&mut self, rules: Option<Rules>) -> u64 {
         let is_on = rules.is_some() && !self.links.is_driven;
-        self.eyes.allow(rules.filter(|_| is_on));
+        let number = self.eyes.allow(rules.filter(|_| is_on));
         let mut watch = self.watch.lock().unwrap_or_else(PoisonError::into_inner);
         if !is_on {
             *watch = None;
             on_screen(|screen| screen.web = None);
         } else if watch.is_none() {
-            let (eyes, for_front, inbox) = (self.eyes.clone(), self.eyes.clone(), self.links.inbox.clone());
-            // An app that the owner keeps out isn't even asked to say when something changes in it.
-            let front = move || App::in_front().filter(|app| for_front.may_see(&app.id));
-            *watch = Some(FieldWatch::with_front_app(front, move || look(&eyes, &inbox)));
+            let (eyes, reader) = (self.eyes.clone(), self.reader.clone());
+            let may_hear = move |app: &App| eyes.may_see(&app.id);
+            let on_change = move || {
+                let _ = reader.try_send(());
+            };
+            *watch = Some(FieldWatch::new(may_hear, on_change));
         }
         drop(watch);
         self.look();
+        number
     }
 
-    fn look(&mut self) {
-        let (eyes, inbox) = (self.eyes.clone(), self.links.inbox.clone());
-        // An app can take its time to answer.
-        thread::spawn(move || look(&eyes, &inbox));
+    fn look(&mut self) -> u64 {
+        let number = self.eyes.next();
+        // When one waits already, that one begins after this too.
+        let _ = self.reader.try_send(());
+        number
     }
 
-    fn show(&mut self, text: Option<(String, Box<Around>)>) {
+    fn show(&mut self, text: Option<(String, Box<Around>)>, number: u64) {
         let watch = self.watch.clone();
         let app = text.is_some().then(App::in_front).flatten();
+        if text.is_some() {
+            on_screen_after(Suggestion::LASTS, |screen| screen.suggestion.expire());
+        }
         on_screen(move |screen| {
+            screen.number = number;
             let is_shown = match &text {
                 Some((text, around)) => screen.show(text, around, app),
                 None => {
@@ -217,8 +257,13 @@ impl Parts for Mac {
         });
     }
 
-    fn write(&mut self, text: String, field: String, key: KeyPress) {
-        let _ = self.writer.send((text, field, key));
+    fn write(&mut self, text: String, place: Destination, key: KeyPress) {
+        let inbox = self.links.inbox.clone();
+        let (eyes, app) = (self.eyes.clone(), place.app().id.clone());
+        thread::spawn(move || {
+            let result = place.insert_if(&text, &MayWrite { eyes, app, until: Instant::now() + LET_GO });
+            let _ = inbox.send(Input::Written { result, key });
+        });
     }
 
     fn give_back(&mut self, key: KeyPress) {
@@ -251,11 +296,17 @@ impl Parts for Mac {
             if behaviour.is_some_and(|behaviour| behaviour != NSPasteboardAccessBehavior::AlwaysAllow) {
                 return Err(Closed);
             }
-            let types = board.types().map(|types| types.iter().map(|name| name.to_string()).collect::<Vec<_>>());
-            // SAFETY: a constant of AppKit.
-            let text = unsafe { NSPasteboardTypeString };
-            let is_private = types.is_none_or(|types| is_private(&types));
-            Ok((!is_private).then(|| board.stringForType(text)).flatten().map(|text| text.to_string()))
+            Ok(unless_it_changes(
+                || board.changeCount(),
+                || {
+                    let types =
+                        board.types().map(|types| types.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+                    // SAFETY: a constant of AppKit.
+                    let text = unsafe { NSPasteboardTypeString };
+                    let is_private = types.is_none_or(|types| is_private(&types));
+                    (!is_private).then(|| board.stringForType(text)).flatten().map(|text| text.to_string())
+                },
+            ))
         })
     }
 
@@ -291,6 +342,13 @@ impl Screen {
         }
         self.suggestion.show(text, around)
     }
+}
+
+/// What was read, when the count is the same before and after. Otherwise the marks can belong to one copy and the text to
+/// the next, which can be a password.
+fn unless_it_changes<T>(count: impl Fn() -> isize, read: impl FnOnce() -> Option<T>) -> Option<T> {
+    let before = count();
+    read().filter(|_| count() == before)
 }
 
 /// Whether a password manager marked what is on the clipboard.
@@ -374,6 +432,37 @@ impl Thinker {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    use std::{cell::Cell, sync::mpsc::channel};
+    use steno_mac::Take;
+
+    /// The main thread takes a key back that the Engine of Tab didn't take, because it hangs or is gone.
+    #[test]
+    fn a_key_goes_to_exactly_one_place() {
+        let (inbox, engine) = channel();
+        let key = || KeyPress { take: Take::Word, number: 1, real: None };
+        let (pressed, time) = deliver(&inbox, key());
+        assert!(!time.is_zero() && pressed.take().is_some());
+        // It wakes up too late.
+        let Ok(Input::Pressed(late)) = engine.recv() else { panic!("no key") };
+        assert!(late.take().is_none());
+        let (pressed, _) = deliver(&inbox, key());
+        let Ok(Input::Pressed(in_time)) = engine.recv() else { panic!("no key") };
+        assert!(in_time.take().is_some() && pressed.take().is_none());
+        drop(engine);
+        let (pressed, time) = deliver(&inbox, key());
+        assert!(time.is_zero() && pressed.take().is_some());
+    }
+
+    #[test]
+    fn a_copy_that_comes_while_the_clipboard_is_read_isnt_used() {
+        let count = Cell::new(1);
+        assert_eq!(unless_it_changes(|| count.get(), || Some("mine")), Some("mine"));
+        let read = || {
+            count.set(2);
+            Some("hunter2")
+        };
+        assert_eq!(unless_it_changes(|| count.get(), read), None);
+    }
 
     #[test]
     fn a_password_on_the_clipboard_stays_there() {

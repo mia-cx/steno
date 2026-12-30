@@ -1,6 +1,7 @@
 mod common;
 
 use std::{
+    cell::Cell,
     fs,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
@@ -125,4 +126,20 @@ fn a_file_is_written_while_other_connections_open() {
         }
     });
     assert_eq!(files(&vault).len(), 1);
+}
+
+/// The Call can be deleted, or the folder be another one, while its file is written.
+#[test]
+fn a_file_that_nobody_wants_any_more_gets_no_name() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, call) = example(folder.path());
+    let vault = folder.path().join("vault");
+    let asks = Cell::new(0);
+    let is_wanted = || {
+        asks.set(asks.get() + 1);
+        // The last question comes when only the name is missing.
+        files(&vault).values().all(|text| text.is_empty())
+    };
+    assert_eq!(store.write_markdown(call, &vault, is_wanted).unwrap(), None);
+    assert!(asks.get() > 1 && files(&vault).is_empty());
 }

@@ -358,12 +358,15 @@ impl World for Mac {
 
     fn watch_field(&mut self, id: Id) {
         let (inbox, field) = (self.inbox.clone(), self.field.clone());
-        self.watch = Some(FieldWatch::new(move || {
-            let around = Destination::at_cursor().ok().and_then(|destination| destination.around());
-            let around = around.filter(|around| around.field == field);
-            let text = around.map(|around| around.before + &around.selected + &around.after);
-            let _ = inbox.send(Input::Field { id, text });
-        }));
+        self.watch = Some(FieldWatch::new(
+            |_| true,
+            move || {
+                let around = Destination::at_cursor().and_then(|destination| destination.around()).ok();
+                let around = around.filter(|around| around.field == field);
+                let text = around.map(|around| around.before + &around.selected + &around.after);
+                let _ = inbox.send(Input::Field { id, text });
+            },
+        ));
     }
 
     fn stop_watching(&mut self) {
@@ -537,7 +540,7 @@ fn why(refusal: Refusal) -> Why {
         Refusal::NoApp | Refusal::NoField => Why::NoField,
         Refusal::NoPermission => Why::NoPermission,
         Refusal::Password => Why::Password,
-        Refusal::AppChanged | Refusal::FieldChanged | Refusal::SelectionChanged => Why::Moved,
+        Refusal::AppChanged | Refusal::FieldChanged | Refusal::SelectionChanged | Refusal::TextChanged => Why::Moved,
         Refusal::KeysHeld => Why::KeysHeld,
         // Nobody hears about a text that was stopped.
         Refusal::NoKeys | Refusal::NoClipboard | Refusal::Stopped => Why::Refused,

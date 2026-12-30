@@ -20,8 +20,8 @@ use objc2::{
 use objc2_app_kit::*;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSData, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
-    ns_string,
+    NSArray, NSAttributedString, NSData, NSNotFound, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
+    NSString, ns_string,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -746,6 +746,7 @@ fn rest() {
     window.makeFirstResponder(Some(&field));
     let watch = FieldWatch::with_front_app(
         || Some(own_app()),
+        |_| true,
         move || {
             counted.fetch_add(1, Ordering::Relaxed);
         },
@@ -868,6 +869,38 @@ fn careful_pastes(field: &Retained<Field>) {
             (result, counts()),
         );
     }
+
+    // Whoever holds the text of a field gets nothing more of it once that is a password.
+    set_scene(pastes_into(field));
+    field.start(Manner::Takes, "één twee", 3, 0);
+    let destination = fixed();
+    HIDES_KEYS.set(true);
+    let result = destination.around().map(drop);
+    HIDES_KEYS.set(false);
+    check("a field that turns into a password gives no text", result == Err(Refusal::Password), result);
+
+    for (way, manner) in [("written", Manner::Takes), ("pasted", Manner::InWebPage)] {
+        set_scene(pastes_into(field));
+        field.start(manner, "één twee", 3, 0);
+        let mut destination = fixed();
+        destination.only_beside(&destination.around().expect("a readable field"));
+        field.start(manner, "eén twee", 3, 0);
+        let result = destination.insert(SAMPLE);
+        let is_right = result == Insertion::Refused(Refusal::TextChanged) && counts() == (0, 0);
+        check(&format!("beside another text nothing is {way}"), is_right && field.content() == "eén twee", result);
+    }
+
+    let types_on = field.clone();
+    set_scene(move |board| {
+        let is_pasted = types_on.readSelectionFromPasteboard(board);
+        // SAFETY: a text is what it asks for.
+        unsafe { types_on.insertText_replacementRange(ns_string!("!?"), NSRange::new(NSNotFound as usize, 0)) };
+        is_pasted
+    });
+    field.start(Manner::InWebPage, "één twee", 3, 0);
+    let result = fixed().insert(SAMPLE);
+    let is_right = result == Insertion::Confirmed && field.content() == format!("één{SAMPLE}!? twee");
+    check("a text is seen when the owner types on at once", is_right, result);
 
     let board = set_scene(pastes_into(field));
     fill(&board, &old());
@@ -1237,10 +1270,11 @@ fn crossing() {
     let front = App { pid: other.0.lock().unwrap().0.id() as i32, id: String::new() };
     let watch = FieldWatch::with_front_app(
         move || Some(front.clone()),
+        |_| true,
         move || {
             let text = Destination::with_hands(hands())
-                .ok()
                 .and_then(|place| place.around())
+                .ok()
                 .map(|around| (around.before, around.is_composing));
             let _ = send.send((text, Instant::now()));
         },
@@ -1291,8 +1325,9 @@ fn cost(other: &Arc<Other>) {
             *noted.lock().unwrap() = thread_time();
             front_process().map(|_| front.clone())
         },
+        |_| true,
         move || {
-            let _ = Destination::with_hands(hands()).ok().and_then(|place| place.around());
+            let _ = Destination::with_hands(hands()).and_then(|place| place.around()).ok();
             counted.fetch_add(1, Ordering::Relaxed);
         },
     );
@@ -1356,7 +1391,7 @@ fn browser(pid: i32) {
                             let sides = (around.before.len(), around.selected.len(), around.after.len());
                             format!("{:?} {} {} {} {}", around.role, around.is_web_page, sides.0, sides.1, sides.2)
                         });
-                        (Some(place), seen.unwrap_or_else(|| "unreadable".into()))
+                        (Some(place), seen.unwrap_or_else(|_| "unreadable".into()))
                     }
                     Err(refusal) => (None, format!("{refusal:?}")),
                 };
@@ -1371,7 +1406,7 @@ fn browser(pid: i32) {
                 format!("{}", cursor.is_some())
             }
             ("where", _) => elsewhere(|| {
-                let around = Destination::with_hands(hands()).ok().and_then(|place| place.around());
+                let around = Destination::with_hands(hands()).and_then(|place| place.around()).ok();
                 let place = around.and_then(|around| Some((around.caret?, around.writing?)));
                 place.map_or("null".into(), |(caret, writing)| {
                     let (size, room, is_left) = (writing.size, writing.room, writing.is_right_to_left);
@@ -1383,9 +1418,10 @@ fn browser(pid: i32) {
                 let (front, reads) = (app.clone(), reads.clone());
                 watch = Some(FieldWatch::with_front_app(
                     move || Some(front.clone()),
+                    |_| true,
                     move || {
                         let started = Instant::now();
-                        let around = Destination::with_hands(hands()).ok().and_then(|place| place.around());
+                        let around = Destination::with_hands(hands()).and_then(|place| place.around()).ok();
                         let now = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970").as_secs_f64() * 1e3;
                         let length = around.map_or(0, |around| around.before.len());
                         let took = started.elapsed().as_secs_f64() * 1e3;
@@ -1453,6 +1489,7 @@ fn main() {
         }
         "window" => return window_process(),
         "speed" => return tab::speed(word(1)),
+        "reads" => return tab::reads(),
         "capture" => return tab::capture(word(1)),
         "browser" => return browser(word(1).parse().expect("a process")),
         "asks" => ask_without_permission(word(1).parse().expect("a process")),

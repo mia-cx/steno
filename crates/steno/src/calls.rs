@@ -163,8 +163,8 @@ impl<P: Parts> Calls<P> {
     pub fn new(parts: P, store: Store, settings: Settings, log: Log, gate: Arc<Gate>) -> Self {
         let (redactor, sure) = (settings.redactor(), store.sure());
         gate.doubts(sure.clone());
-        let copies = Arc::new(Copies::new(&store, log.clone()));
-        copies.use_folder(settings.folder.clone());
+        let copies = Arc::new(Copies::new(log.clone()));
+        copies.use_folder(&store, settings.folder.clone());
         let desk = Desk {
             parts,
             store,
@@ -291,7 +291,7 @@ impl<P: Parts> Calls<P> {
                     self.desk.sessions.clear();
                 }
                 if old.folder != new.folder {
-                    self.desk.copies.use_folder(new.folder.clone());
+                    self.desk.copies.use_folder(&self.desk.store, new.folder.clone());
                     self.desk.late.retain(|late| late.what != FILE);
                 }
                 if old.notes != new.notes {

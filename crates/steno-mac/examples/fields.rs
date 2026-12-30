@@ -17,8 +17,8 @@ fn look() -> (bool, String) {
     let started = Instant::now();
     let found = Destination::at_cursor();
     let time = started.elapsed().as_millis();
-    match found.map(|place| place.around()) {
-        Ok(Some(around)) => {
+    match found.and_then(|place| place.around()) {
+        Ok(around) => {
             let page = if around.is_web_page { " in a web page" } else { "" };
             let cursor = if around.caret.is_some() { "with" } else { "without" };
             let (before, selected) = (around.before.chars().count(), around.selected.chars().count());
@@ -30,7 +30,6 @@ fn look() -> (bool, String) {
                 ),
             )
         }
-        Ok(None) => (false, format!("a field that can't be read, {time} ms")),
         Err(refusal) => (refusal != Refusal::NoField, format!("refused: {refusal}, {time} ms")),
     }
 }

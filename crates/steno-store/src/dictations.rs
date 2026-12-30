@@ -95,13 +95,24 @@ impl Store {
 
     /// Everything Tab learned from, the oldest first.
     pub fn learned<T: DeserializeOwned>(&self) -> Result<Vec<(LearnedId, T)>> {
-        let mut query = self.db.prepare("SELECT id, value FROM learned ORDER BY id")?;
-        let mut rows = query.query([])?;
+        self.last_learned(usize::MAX)
+    }
+
+    /// The last of it, no more than this many, the oldest first.
+    pub fn last_learned<T: DeserializeOwned>(&self, most: usize) -> Result<Vec<(LearnedId, T)>> {
+        let last = "SELECT id, value FROM learned ORDER BY id DESC LIMIT ?1";
+        let mut query = self.db.prepare(&format!("SELECT * FROM ({last}) ORDER BY id"))?;
+        // A number below zero is no limit.
+        let mut rows = query.query([i64::try_from(most).unwrap_or(-1)])?;
         let mut learned = Vec::new();
         while let Some(row) = rows.next()? {
             learned.push((LearnedId(row.get(0)?), serde_json::from_str(&row.get::<_, String>(1)?)?));
         }
         Ok(learned)
+    }
+
+    pub fn count_learned(&self) -> Result<usize> {
+        Ok(self.db.query_row("SELECT count(*) FROM learned", [], |row| row.get(0))?)
     }
 
     pub fn delete_learned(&self, id: LearnedId) -> Result<()> {

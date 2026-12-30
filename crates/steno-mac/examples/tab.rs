@@ -54,7 +54,7 @@ fn now() -> f64 {
 
 fn read() -> Result<(App, Around), Refusal> {
     let place = Destination::at_cursor()?;
-    Ok((place.app().clone(), place.around().ok_or(Refusal::NoField)?))
+    Ok((place.app().clone(), place.around()?))
 }
 
 fn focus(app: &App, around: &Around) -> Option<Focus> {
@@ -194,10 +194,13 @@ fn main() {
     let on_press = |shortcut, press| later(move |state| state.press(shortcut, press));
     let shortcuts = Rc::new(Shortcuts::new(on_press, mtm).expect("shortcuts"));
     let [all, word] = ["Tab", "alt+Tab"].map(|keys| keys.parse().expect("a shortcut"));
-    let watch = FieldWatch::new(|| {
-        let seen = read();
-        later(move |state| state.take_in(seen));
-    });
+    let watch = FieldWatch::new(
+        |_| true,
+        || {
+            let seen = read();
+            later(move |state| state.take_in(seen));
+        },
+    );
     let mut tab = Tab::default();
     tab.reads_only = true;
     let suggestion = Suggestion::new(shortcuts, all, word, mtm);
