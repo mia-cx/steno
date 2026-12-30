@@ -21,15 +21,19 @@ pub fn local() -> Result<Client, Error> {
     Ok(Client::builder().connect_timeout(CONNECT).no_proxy().redirect(Policy::none()).build()?)
 }
 
-/// This address when it can only be on this computer, and `None` for every other one. Text that goes there needs no
-/// redaction. A name could lead anywhere, so only `localhost` counts, as the number that it stands for.
-pub fn on_this_computer(address: &str) -> Option<String> {
-    let mut url = Url::parse(address).ok()?;
-    if url.host_str() == Some("localhost") {
-        url.set_host(Some("127.0.0.1")).ok()?;
-    }
-    let host = url.host_str()?.trim_matches(['[', ']']).parse::<IpAddr>().ok()?;
-    host.is_loopback().then(|| url.as_str().trim_end_matches('/').to_owned())
+/// This address when it can only be on this computer, and nothing for every other one. Text that goes there needs no
+/// redaction. A name could lead anywhere, so only `localhost` counts, as the two numbers that it stands for.
+pub fn on_this_computer(address: &str) -> Vec<String> {
+    let Ok(url) = Url::parse(address) else { return Vec::new() };
+    let host = url.host_str().unwrap_or_default();
+    let hosts = if host == "localhost" { vec!["127.0.0.1", "[::1]"] } else { vec![host] };
+    let is_here = |host: &&str| host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok_and(|host| host.is_loopback());
+    let address = |host: &str| {
+        let mut url = url.clone();
+        url.set_host(Some(host)).ok()?;
+        Some(url.as_str().trim_end_matches('/').to_owned())
+    };
+    hosts.into_iter().filter(is_here).filter_map(address).collect()
 }
 
 /// Passes on a good answer, and says what is wrong with any other.
@@ -96,19 +100,19 @@ mod tests {
     #[test]
     fn only_a_loopback_number_is_on_this_computer() {
         for (address, here) in [
-            ("http://127.0.0.1:9931", Some("http://127.0.0.1:9931")),
-            ("http://localhost:8080/", Some("http://127.0.0.1:8080")),
-            ("http://[::1]:8080", Some("http://[::1]:8080")),
-            ("http://127.1:80/x", Some("http://127.0.0.1/x")),
-            ("http://192.168.1.20:8080", None),
-            ("http://localhost.example.com", None),
-            ("http://127.0.0.1.example.com", None),
-            ("http://127.0.0.1@example.com", None),
-            ("http://my-mac.local:8080", None),
-            ("http://0.0.0.0:8080", None),
-            ("localhost:8080", None),
+            ("http://127.0.0.1:9931", &["http://127.0.0.1:9931"][..]),
+            ("http://localhost:8080/", &["http://127.0.0.1:8080", "http://[::1]:8080"]),
+            ("http://[::1]:8080", &["http://[::1]:8080"]),
+            ("http://127.1:80/x", &["http://127.0.0.1/x"]),
+            ("http://192.168.1.20:8080", &[]),
+            ("http://localhost.example.com", &[]),
+            ("http://127.0.0.1.example.com", &[]),
+            ("http://127.0.0.1@example.com", &[]),
+            ("http://my-mac.local:8080", &[]),
+            ("http://0.0.0.0:8080", &[]),
+            ("localhost:8080", &[]),
         ] {
-            assert_eq!(on_this_computer(address).as_deref(), here, "{address}");
+            assert_eq!(on_this_computer(address), here, "{address}");
         }
     }
 }
