@@ -150,7 +150,7 @@ impl Hands {
 
     /// Goes to a control the way the keyboard does.
     pub fn tab_to(&self, name: &str, cx: &mut TestAppContext) {
-        for _ in 0..60 {
+        for _ in 0..120 {
             if self.elements(cx).iter().any(|element| element.label() == Some(name) && has_focus(element)) {
                 return;
             }

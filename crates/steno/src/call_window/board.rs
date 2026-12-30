@@ -116,7 +116,8 @@ impl BoardPane {
             editor: None,
             handles: HashMap::new(),
             last_focused: None,
-            focus: cx.focus_handle().tab_stop(true),
+            // The dock has the same one around the title, so as a stop it would skip what is beside that.
+            focus: cx.focus_handle(),
             _changes: changes,
         };
         this.sent = this.paper(cx).map_or(0, |paper| paper.steps);
@@ -364,11 +365,21 @@ impl BoardPane {
         Some(field.text_size(px(size)).line_height(px(line)).aria_label(name).into_any_element())
     }
 
-    /// Takes the keyboard, and does what every box, group and arrow does with the mouse.
-    fn live(&mut self, all: Stateful<Div>, id: &str, moves: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let handle = self.handles.entry(id.into()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
+    fn handle(&mut self, id: &str, cx: &mut Context<Self>) -> FocusHandle {
+        self.handles.entry(id.into()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone()
+    }
+
+    /// Does what every box, group and arrow does with the mouse.
+    fn live<E: StatefulInteractiveElement + Styled>(
+        &mut self,
+        all: E,
+        id: &str,
+        moves: bool,
+        cx: &mut Context<Self>,
+    ) -> E {
+        let handle = self.handle(id, cx);
         let (accent, id) = (Look::of(cx).accent, id.to_owned());
-        all.role(Role::Button).track_focus(&handle).focus(|style| style.border_color(accent)).on_mouse_down(
+        all.role(Role::Button).focus(|style| style.border_color(accent)).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -395,6 +406,8 @@ impl BoardPane {
         let text = field.unwrap_or_else(|| div().w_full().child(thing.text.clone()).into_any_element());
         let inside = div()
             .id(SharedString::from(format!("box {id}")))
+            .test_support()
+            .track_focus(&self.handle(&id, cx))
             .aria_label(label)
             .flex()
             .items_center()
@@ -447,7 +460,7 @@ impl BoardPane {
             .h(px(thing.rect.size[1] * scale + 2. * RIM))
             .p(px(RIM))
             .children(starts)
-            .child(inside.test_support().context_menu(self.menu(&id, true, cx)))
+            .child(inside.context_menu(self.menu(&id, true, cx)))
     }
 
     /// The name on a group, above everything that comes close to it.
@@ -460,6 +473,8 @@ impl BoardPane {
         let label = if group.text.is_empty() { "Group without a name".into() } else { group.text.clone() };
         let all = div()
             .id(SharedString::from(format!("group {}", group.id)))
+            .test_support()
+            .track_focus(&self.handle(&group.id, cx))
             .aria_label(label)
             .size_full()
             .px(px(4. * scale))
@@ -476,7 +491,7 @@ impl BoardPane {
         if is_field {
             rect.size[0] = rect.size[0].max(160.);
         }
-        placed(rect, view).child(all.test_support().context_menu(self.menu(&group.id, false, cx)))
+        placed(rect, view).child(all.context_menu(self.menu(&group.id, false, cx)))
     }
 
     fn words(&mut self, arrow: &Arrow, view: View, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -497,6 +512,8 @@ impl BoardPane {
         });
         let all = div()
             .id(SharedString::from(format!("arrow {}", arrow.id)))
+            .test_support()
+            .track_focus(&self.handle(&arrow.id, cx))
             .aria_label(label)
             .size_full()
             .flex()
@@ -516,7 +533,7 @@ impl BoardPane {
         if is_field && rect.size[0] < 160. {
             rect = Rect { at: [rect.middle()[0] - 80., rect.at[1]], size: [160., rect.size[1]] };
         }
-        placed(rect, view).group(group).child(all.test_support().context_menu(self.menu(&arrow.id, false, cx)))
+        placed(rect, view).group(group).child(all.context_menu(self.menu(&arrow.id, false, cx)))
     }
 
     fn menu(
@@ -662,6 +679,7 @@ impl Render for BoardPane {
         }
         let all = div()
             .id("board")
+            .test_support()
             .key_context("Board")
             .role(Role::Region)
             .aria_label(self.heading())

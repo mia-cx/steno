@@ -5,14 +5,17 @@ use super::{
 };
 use crate::{
     OpenCall, Running,
-    calls::{Work, step},
+    calls::{Sheet, Work, step},
     demo, look,
     made_up::{Hands, has_focus, is_control},
     state::Shown as BarShown,
 };
 use core::prelude::v1::test;
 use gpui_kit::test::{TestEventExt, TestWindowExt};
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+};
 use steno_core::transcript::{SourceId, Turn, TurnChange, Update};
 use steno_notes::Kind;
 use steno_store::CallId;
@@ -32,6 +35,21 @@ impl std::ops::Deref for Screen {
     }
 }
 
+thread_local! {
+    /// What the owner did while the Engine is busy with something else.
+    static HELD: RefCell<Option<Vec<Action>>> = const { RefCell::new(None) };
+}
+
+fn hold(action: Action) -> Option<Action> {
+    HELD.with_borrow_mut(|held| match held {
+        Some(held) => {
+            held.push(action);
+            None
+        }
+        None => Some(action),
+    })
+}
+
 fn screen(scene: &str, cx: &mut TestAppContext) -> Screen {
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -41,7 +59,11 @@ fn screen(scene: &str, cx: &mut TestAppContext) -> Screen {
     let state = cx.new(|_| demo::state());
     let shown = cx.new(|_| BarShown::default());
     let (answers, bar) = (state.clone(), shown.clone());
-    let steno = Steno::new(state.clone(), shown, move |action, cx: &mut App| demo::answer(&answers, &bar, action, cx));
+    let steno = Steno::new(state.clone(), shown, move |action, cx: &mut App| {
+        if let Some(action) = hold(action) {
+            demo::answer(&answers, &bar, action, cx);
+        }
+    });
     cx.update(|cx| {
         cx.set_global(Running { steno, window: None, calls: HashMap::new() });
         assert!(demo::calls::open(scene, &state, cx));
@@ -327,6 +349,15 @@ fn bounds(shown: &Screen, label: &str, cx: &mut TestAppContext) -> Bounds<Pixels
 const RAIN: &str = "Rain on the shed roof";
 const TAP: &str = "Tap in the kitchen";
 
+/// A Call with a whiteboard, which is behind the Notes at first.
+fn board(cx: &mut TestAppContext) -> Screen {
+    let shown = screen("call-board", cx);
+    shown.press("ctrl-tab", cx);
+    shown.press("ctrl-tab", cx);
+    shown.step(cx, |_, _| {});
+    shown
+}
+
 #[gpui_kit::test]
 fn a_whiteboard_is_asked_for_in_the_same_line(cx: &mut TestAppContext) {
     let shown = screen("call-done", cx);
@@ -342,13 +373,13 @@ fn a_whiteboard_is_asked_for_in_the_same_line(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_keyboard_changes_a_whiteboard_and_takes_it_back(cx: &mut TestAppContext) {
-    let shown = screen("call-board", cx);
+    let shown = board(cx);
     let before = on_board(&shown, cx);
     let [x, y] = place(&shown, RAIN, cx).unwrap();
     shown.tab_to(RAIN, cx);
-    ["right", "right", "shift-down"].map(|key| shown.press(key, cx));
+    ["right", "right", "shift-down"].into_iter().for_each(|key| shown.press(key, cx));
     assert_eq!(place(&shown, RAIN, cx), Some([x + 20, y + 100]));
-    ["cmd-z", "cmd-z", "cmd-z"].map(|key| shown.press(key, cx));
+    ["cmd-z", "cmd-z", "cmd-z"].into_iter().for_each(|key| shown.press(key, cx));
     assert_eq!(on_board(&shown, cx), before);
     shown.press("shift-cmd-z", cx);
     assert_eq!(place(&shown, RAIN, cx), Some([x + 10, y]));
@@ -392,7 +423,7 @@ fn the_keyboard_changes_a_whiteboard_and_takes_it_back(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn the_mouse_moves_boxes_and_draws_arrows(cx: &mut TestAppContext) {
-    let shown = screen("call-board", cx);
+    let shown = board(cx);
     let start = place(&shown, TAP, cx).unwrap();
     let there = bounds(&shown, TAP, cx);
     let to = there.center() + point(px(30.), px(24.));
@@ -419,13 +450,12 @@ fn the_mouse_moves_boxes_and_draws_arrows(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn all_of_a_whiteboard_can_be_seen_again(cx: &mut TestAppContext) {
-    let shown = screen("call-board", cx);
+    let shown = board(cx);
     let there = bounds(&shown, RAIN, cx);
-    shown.step(cx, |window, cx| {
-        window.scroll(there.center(), ScrollDelta::Pixels(point(px(-40.), px(-60.))), cx);
-    });
+    let by = point(px(-40.), px(-60.));
+    shown.step(cx, |window, cx| window.scroll("board", ScrollDelta::Pixels(by), cx));
     let moved = bounds(&shown, RAIN, cx);
-    assert_eq!(moved.origin, there.origin + point(px(-40.), px(-60.)));
+    assert_eq!(moved.origin, there.origin + by);
     shown.tab_to("Show All", cx);
     shown.press("enter", cx);
     assert_eq!(bounds(&shown, RAIN, cx), there);
@@ -434,14 +464,31 @@ fn all_of_a_whiteboard_can_be_seen_again(cx: &mut TestAppContext) {
 /// The Engine answers a moment later, and a model changes the board meanwhile.
 #[gpui_kit::test]
 fn an_older_board_from_the_engine_takes_nothing_back(cx: &mut TestAppContext) {
-    let shown = screen("call-board", cx);
-    let old = shown.page(cx).papers[0].clone();
+    let shown = board(cx);
+    shown.tab_to(TAP, cx);
+    HELD.set(Some(Vec::new()));
     let there = bounds(&shown, TAP, cx);
-    shown.step(cx, |window, cx| window.drag(there.center(), there.center() + point(px(30.), px(0.)), cx));
+    shown.press("shift-right", cx);
+    shown.press("shift-right", cx);
     let moved = bounds(&shown, TAP, cx);
-    assert_ne!(moved, there);
-    shown.change(Change::Paper(old), cx);
-    assert_eq!(bounds(&shown, TAP, cx).origin, moved.origin);
+    assert!(moved.origin.x > there.origin.x);
+    // The model gave another box a new text, on the board from before.
+    let mut paper = shown.page(cx).papers[0].clone();
+    let Sheet::Board(whiteboard) = &mut paper.sheet else { panic!("a whiteboard") };
+    let file = step::file(whiteboard);
+    let rain = step::things(&file, "nodes").find(|node| step::text(node, "text") == RAIN).unwrap();
+    let snow = step::owner::writes(&file, step::text(rain, "id"), "Snow");
+    step::Step::between(&file, &snow).apply_to(whiteboard).unwrap();
+    shown.change(Change::Paper(paper), cx);
+    assert!(shown.has("Snow", cx));
+    assert_eq!(bounds(&shown, TAP, cx), moved);
+    // Now it gets to what the owner did, one after the other.
+    let start = place(&shown, TAP, cx).unwrap();
+    for action in HELD.take().unwrap() {
+        shown.step(cx, |_, cx| cx.global::<Running>().steno.clone().send(action, cx));
+        assert_eq!(bounds(&shown, TAP, cx), moved);
+    }
+    assert_eq!(place(&shown, TAP, cx), Some([start[0] + 200, start[1]]));
 }
 
 #[gpui_kit::test]
