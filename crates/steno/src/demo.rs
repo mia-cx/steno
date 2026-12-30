@@ -147,6 +147,7 @@ pub fn state() -> State {
         drafts: Some(Service::ClaudeCode),
         keep: [(Kept::DictatedText, 90), (Kept::DictatedSound, 7), (Kept::CallSound, 30), (Kept::Writing, 90)].into(),
         stored_bytes: 48_300_000,
+        learned: 214,
         ..State::default()
     }
 }

@@ -66,6 +66,13 @@ impl Real {
         self.desk.goes_to(Paper { id: name.into(), before: before.into(), ..Paper::default() });
     }
 
+    /// Types one letter, and says whether the grey text shows a moment later.
+    fn steps(&mut self, letter: char) -> bool {
+        self.desk.screen().paper.as_mut().unwrap().before.push(letter);
+        self.desk.notice();
+        self.wait(Duration::from_millis(150), true)
+    }
+
     /// Types this quickly, stops, and says how many milliseconds later the grey text is there.
     fn types(&mut self, text: &str) -> Option<f64> {
         let mut typed = Instant::now();
@@ -97,10 +104,15 @@ fn say(name: &str, mut times: Vec<Option<f64>>) {
 #[ignore = "needs the model"]
 fn suggestions_come_quickly() {
     let mut real = Real::new();
+    // The owner types on while the model loads.
     real.opens("Warm", "");
     let start = Instant::now();
-    real.types("This is a");
-    println!("with a model that isn't in memory yet: {:.0} ms", start.elapsed().as_secs_f64() * 1_000.);
+    while real.desk.fake().shown.is_none() && start.elapsed() < Duration::from_secs(20) {
+        for (_, text) in TEXTS {
+            text.chars().take(20).take_while(|letter| !real.steps(*letter)).count();
+        }
+    }
+    println!("while the model loads: the first after {:.0} ms", start.elapsed().as_secs_f64() * 1_000.);
 
     for rests in [true, false] {
         let (mut first, mut next) = (Vec::new(), Vec::new());
@@ -112,7 +124,7 @@ fn suggestions_come_quickly() {
             // At least one whole word.
             let start = text.char_indices().filter(|(_, letter)| *letter == ' ').nth(1).unwrap().0 + 2;
             first.push(real.types(&text[..start]));
-            for letter in text[start..].chars() {
+            for letter in text[start..].chars().take(12) {
                 let asked = real.desk.fake().asked.len();
                 let time = real.types(&letter.to_string());
                 // Without a question, the letter was the one that the grey text began with.

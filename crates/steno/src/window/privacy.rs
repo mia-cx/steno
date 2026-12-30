@@ -28,9 +28,15 @@ impl Main {
             (Detail::Phones, "Phone numbers"),
             (Detail::Emails, "Email addresses"),
         ];
+        let state = self.state(cx);
+        let clipboard = if state.is_clipboard_closed && state.is_on(Switch::Read(Read::Clipboard)) {
+            "macOS asks before every look, so Tab leaves it alone until you allow it in System Settings"
+        } else {
+            ""
+        };
         let read = [
             (Read::Place, "Where I'm typing", "App, website and kind of text field"),
-            (Read::Clipboard, "Clipboard", ""),
+            (Read::Clipboard, "Clipboard", clipboard),
             (Read::Recent, "What I wrote recently", ""),
             (Read::Voice, "How I write", "Sentence length, capitals and punctuation"),
         ];
@@ -40,7 +46,6 @@ impl Main {
             (Kept::CallSound, "Sound of Calls"),
             (Kept::Writing, "Writing that Tab learned from"),
         ];
-        let state = self.state(cx);
         let look = self.look;
         let empty = state.stored_bytes == 0;
         let detail = match state.export {

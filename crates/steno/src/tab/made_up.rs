@@ -2,7 +2,7 @@
 //! was read.
 use super::{
     eyes::{Eyes, Fields},
-    parts::{KeyPress, Parts, Rules, Settings, Update},
+    parts::{Closed, KeyPress, Parts, Rules, Settings, Update},
     *,
 };
 use crate::{
@@ -117,6 +117,8 @@ pub struct Fake {
     pub written: Vec<String>,
     pub given_back: usize,
     pub clipboard: Option<String>,
+    pub is_clipboard_closed: bool,
+    pub clipboard_looks: usize,
     pub servers: Vec<String>,
     pub is_short: bool,
     pub has_rival: bool,
@@ -194,8 +196,9 @@ impl Parts for Fake {
         self.servers = servers;
     }
 
-    fn clipboard(&mut self) -> Option<String> {
-        self.clipboard.clone()
+    fn clipboard(&mut self) -> Result<Option<String>, Closed> {
+        self.clipboard_looks += 1;
+        if self.is_clipboard_closed { Err(Closed) } else { Ok(self.clipboard.clone()) }
     }
 
     fn words(&mut self, half: String) {
@@ -261,6 +264,8 @@ impl Desk {
             written: Vec::new(),
             given_back: 0,
             clipboard: None,
+            is_clipboard_closed: false,
+            clipboard_looks: 0,
             servers: Vec::new(),
             is_short: false,
             has_rival: false,

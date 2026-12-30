@@ -9,7 +9,7 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 - Home is one list per day, with dictated texts and Calls together.
 - Models shows one table for one job. A model that can't do the job is left out. A model that doesn't fit this Mac stays, in grey and at the end.
 - The model in use is on top when a list opens. Rows never move while the list is open.
-- Whatever is deleted can be brought back with Undo, which floats over the page. Only Delete All asks first, because it can't be undone.
+- Whatever is deleted can be brought back with Undo, which floats over the page. Only Delete All and what Tab learned ask first, because those can't be undone.
 
 ## Look
 
@@ -36,6 +36,14 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 - A text that didn't land is a normal end, not an error: grey, with its own words and Copy. It says what the owner can do.
 - What went wrong has a title, and a second line with what helps. The bar goes away by itself, so nothing in it is the only place where something can be found.
 - It asks about a correction only when nobody is dictating.
+
+## Tab
+
+- The suggestion is grey text behind the cursor, in the size and the font of the field. Nothing else shows, and nothing says that Tab is thinking.
+- Tab takes one word and Option+Tab takes everything. Without a suggestion both keys belong to the app.
+- The menu says why nothing comes: no permission, no model, little memory, a Call that needs it, or StenoTab that still runs.
+- What Tab learned is private, so the window only shows how many texts that are, with a button to delete them. That asks first, because it can't be undone.
+- macOS can write grey text of its own at the same place. Setup says whether that is on, and only the owner turns it off.
 
 ## The window of a Call
 

@@ -116,6 +116,7 @@ fn nothing_is_read_where_tab_may_not_look() {
     let mut state = Desk::new().state;
     state.apply(Action::Set(Switch::Mode(Mode::Tab), false));
     let mut desk = Desk::with(state);
+    desk.set(Action::Set(Switch::Read(Read::Clipboard), true));
     let looks = |desk: &Desk| {
         let screen = desk.screen();
         (screen.searches, screen.reads)
@@ -124,6 +125,7 @@ fn nothing_is_read_where_tab_may_not_look() {
     desk.wait(5_000);
     assert_eq!(looks(&desk), (0, 0));
     assert!(!desk.fake().is_followed && desk.fake().asked.is_empty());
+    assert_eq!(desk.fake().clipboard_looks, 0);
     desk.set(Action::Set(Switch::Mode(Mode::Tab), true));
     desk.types(" is");
     assert!(looks(&desk).1 > 0, "it does read when it is on");
@@ -238,6 +240,18 @@ fn every_kind_of_context_reaches_the_model_only_when_its_switch_is_on() {
         assert!(with.contains(part), "{what:?} is on: {with}");
         assert!(!without.contains(part), "{what:?} is off: {without}");
     }
+}
+
+#[test]
+fn a_clipboard_that_macos_keeps_closed_is_said() {
+    let mut desk = Desk::new();
+    desk.fake().is_clipboard_closed = true;
+    desk.set(Action::Set(Switch::Read(Read::Clipboard), true));
+    let said = |desk: &mut Desk, is_closed| desk.fake().updates.contains(&Update::ClipboardClosed(is_closed));
+    assert!(said(&mut desk, true) && !said(&mut desk, false));
+    desk.fake().is_clipboard_closed = false;
+    desk.types("This is a");
+    assert!(said(&mut desk, false));
 }
 
 #[test]

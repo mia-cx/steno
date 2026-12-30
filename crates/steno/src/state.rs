@@ -54,6 +54,8 @@ pub struct State {
     pub about_me: String,
     /// How many pieces of their writing Tab remembers.
     pub learned: usize,
+    /// macOS would ask before every look at the clipboard, so Tab leaves it alone.
+    pub is_clipboard_closed: bool,
     pub call_folder: Option<PathBuf>,
     /// The Call that records now.
     pub call: Option<calls::Now>,

@@ -4,7 +4,7 @@
 use super::{
     Input, Update,
     eyes::{Eyes, Fields},
-    parts::{KeyPress, Parts, Rules},
+    parts::{Closed, KeyPress, Parts, Rules},
 };
 use crate::{
     calls,
@@ -243,15 +243,19 @@ impl Parts for Mac {
         self.thinker.use_servers(servers);
     }
 
-    fn clipboard(&mut self) -> Option<String> {
+    fn clipboard(&mut self) -> Result<Option<String>, Closed> {
         run_on_main(|_| {
             let board = NSPasteboard::generalPasteboard();
             let behaviour = board.respondsToSelector(sel!(accessBehavior)).then(|| board.accessBehavior());
-            let types = board.types()?;
-            let types: Vec<_> = types.iter().map(|name| name.to_string()).collect();
+            // An older macOS never asks.
+            if behaviour.is_some_and(|behaviour| behaviour != NSPasteboardAccessBehavior::AlwaysAllow) {
+                return Err(Closed);
+            }
+            let types = board.types().map(|types| types.iter().map(|name| name.to_string()).collect::<Vec<_>>());
             // SAFETY: a constant of AppKit.
             let text = unsafe { NSPasteboardTypeString };
-            is_open(behaviour, &types).then(|| board.stringForType(text)).flatten().map(|text| text.to_string())
+            let is_private = types.is_none_or(|types| is_private(&types));
+            Ok((!is_private).then(|| board.stringForType(text)).flatten().map(|text| text.to_string()))
         })
     }
 
@@ -289,13 +293,11 @@ impl Screen {
     }
 }
 
-/// Whether Steno may read the clipboard: macOS doesn't have to ask the owner, and no password manager marked it.
-fn is_open(behaviour: Option<NSPasteboardAccessBehavior>, types: &[String]) -> bool {
+/// Whether a password manager marked what is on the clipboard.
+fn is_private(types: &[String]) -> bool {
     const PRIVATE: [&str; 3] =
         ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "com.agilebits.onepassword"];
-    // An older macOS never asks.
-    behaviour.is_none_or(|it| it == NSPasteboardAccessBehavior::AlwaysAllow)
-        && !types.iter().any(|name| PRIVATE.contains(&name.as_str()))
+    types.iter().any(|name| PRIVATE.contains(&name.as_str()))
 }
 
 /// The words in the dictionary of the Mac that begin like this.
@@ -374,14 +376,9 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
-    fn a_clipboard_with_a_password_or_a_question_stays_closed() {
-        use NSPasteboardAccessBehavior as Behaviour;
-        let text = || vec!["public.utf8-plain-text".to_owned()];
-        assert!(is_open(None, &text()) && is_open(Some(Behaviour::AlwaysAllow), &text()));
-        for asks in [Behaviour::Default, Behaviour::Ask, Behaviour::AlwaysDeny] {
-            assert!(!is_open(Some(asks), &text()), "macOS would ask the owner");
-        }
-        let hidden = [text(), vec!["org.nspasteboard.ConcealedType".into()]].concat();
-        assert!(!is_open(Some(Behaviour::AlwaysAllow), &hidden));
+    fn a_password_on_the_clipboard_stays_there() {
+        let text = "public.utf8-plain-text".to_owned();
+        assert!(!is_private(std::slice::from_ref(&text)));
+        assert!(is_private(&[text, "org.nspasteboard.ConcealedType".into()]));
     }
 }

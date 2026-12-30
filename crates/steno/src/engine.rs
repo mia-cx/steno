@@ -1100,6 +1100,7 @@ impl<W: World> Engine<W> {
             }
             tab::Update::Doing(now) => drop(self.state.modes.insert(Mode::Tab, now)),
             tab::Update::Learned(count) => self.state.learned = count,
+            tab::Update::ClipboardClosed(is_closed) => self.state.is_clipboard_closed = is_closed,
         }
     }
 

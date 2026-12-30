@@ -97,6 +97,7 @@ pub struct Tabs<P> {
     looks_at: Duration,
     /// What the menu says.
     told: Option<Now>,
+    is_clipboard_closed: Option<bool>,
     front: Option<String>,
 }
 
@@ -151,6 +152,7 @@ impl<P: Parts> Tabs<P> {
             calm_since: None,
             looks_at: Duration::ZERO,
             told: None,
+            is_clipboard_closed: None,
             front: None,
         }
     }
@@ -248,6 +250,7 @@ impl<P: Parts> Tabs<P> {
                 let old = std::mem::replace(&mut self.settings, *settings);
                 let new = &self.settings;
                 self.preface = None;
+                let asks_for_it = new.prompt.clipboard && !old.prompt.clipboard;
                 if old.servers != new.servers {
                     self.parts.use_servers(new.servers.clone());
                 }
@@ -255,6 +258,10 @@ impl<P: Parts> Tabs<P> {
                     self.looks_at = now;
                     self.look_around(now);
                     self.follow();
+                }
+                if asks_for_it && self.is_working() {
+                    // The owner wants to know now whether that works.
+                    self.clipboard();
                 }
             }
             Input::CallNeedsMemory(needs) => {
@@ -390,7 +397,7 @@ impl<P: Parts> Tabs<P> {
 
     fn prompt(&mut self, place: &Place, before: &str, after: &str) -> String {
         let settings = self.settings.prompt.clone();
-        let clipboard = settings.clipboard.then(|| self.parts.clipboard()).flatten().unwrap_or_default();
+        let clipboard = if settings.clipboard { self.clipboard() } else { String::new() };
         let time = self.parts.time();
         let preface = self.preface.get_or_insert_with(|| {
             let recent = if settings.recent { recent(&self.passages, place, time) } else { Vec::new() };
@@ -406,6 +413,14 @@ impl<P: Parts> Tabs<P> {
             ..Context::default()
         };
         prompt(&settings, &context, before, after)
+    }
+
+    fn clipboard(&mut self) -> String {
+        let text = self.parts.clipboard();
+        if self.is_clipboard_closed.replace(text.is_err()) != Some(text.is_err()) {
+            self.parts.tell(Update::ClipboardClosed(text.is_err()));
+        }
+        text.unwrap_or_default().unwrap_or_default()
     }
 
     fn answer(&mut self, ask: u64, piece: Option<String>, now: Duration) {

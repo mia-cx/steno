@@ -31,8 +31,8 @@ pub trait Parts {
     fn unload(&mut self);
     fn use_servers(&mut self, servers: Vec<String>);
 
-    /// Text on the clipboard, when macOS lets Steno read it without asking and no password manager put it there.
-    fn clipboard(&mut self) -> Option<String>;
+    /// Text on the clipboard, unless a password manager put it there.
+    fn clipboard(&mut self) -> Result<Option<String>, Closed>;
     /// Gives [`Input::Words`](super::Input::Words): those in the dictionary of the Mac that begin like this.
     fn words(&mut self, half: String);
     fn is_short_of_memory(&self) -> bool;
@@ -40,6 +40,10 @@ pub trait Parts {
     fn has_rival(&self) -> bool;
     fn tell(&mut self, update: Update);
 }
+
+/// macOS would ask the owner before every look at the clipboard, so nobody looks.
+#[derive(Clone, Copy, Debug)]
+pub struct Closed;
 
 /// A press of one of the two keys that take a suggestion. A test has none.
 #[derive(Debug)]
@@ -131,4 +135,6 @@ pub enum Update {
     Doing(Now),
     /// How many pieces of writing Tab remembers.
     Learned(usize),
+    /// Whether macOS keeps the clipboard from Tab.
+    ClipboardClosed(bool),
 }

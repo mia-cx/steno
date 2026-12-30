@@ -11,7 +11,7 @@ use std::{
 use steno_text::{Error, Llama, Model, Tools};
 use tokio::{
     runtime::{Builder, Runtime},
-    sync::{Mutex, OnceCell},
+    sync::{Mutex, OnceCell, oneshot},
 };
 
 pub struct Texts {
@@ -54,25 +54,41 @@ impl Local {
     }
 
     /// The model in this file, from memory when it is there. Say [`leave_later`](Self::leave_later) after the answer.
+    ///
+    /// Somebody who doesn't wait for it any more leaves its start alone, because the next question wants the same model.
     pub async fn model(&self, file: &Path) -> Result<Model, Error> {
-        self.count.fetch_add(1, Ordering::Relaxed);
+        // A question that is stopped says nothing at its end.
+        self.leave_later();
+        let (tell, told) = oneshot::channel();
+        let (this, file) = (self.clone(), file.to_owned());
+        self.texts.runtime.spawn(async move { this.open(file, tell).await });
+        told.await.expect("it answers whoever waits")
+    }
+
+    async fn open(&self, file: PathBuf, tell: oneshot::Sender<Result<Model, Error>>) {
         let mut open = self.open.lock().await;
-        if let Some((_, model)) = open.as_ref().filter(|(there, _)| there == file) {
-            return Ok(model.clone());
+        if let Some((_, model)) = open.as_ref().filter(|(there, _)| *there == file) {
+            let _ = tell.send(Ok(model.clone()));
+            return;
+        }
+        if tell.is_closed() {
+            return;
         }
         // The old one leaves memory before the new one comes.
         *open = None;
         let llama = Llama {
-            model: file.to_owned(),
+            model: file.clone(),
             adapter: None,
             context: self.context,
             running: self.servers.clone(),
             start: true,
             folder: self.texts.folder.clone(),
         };
-        let model = llama.open(self.texts.tools().await).await?;
-        *open = Some((file.to_owned(), model.clone()));
-        Ok(model)
+        let model = llama.open(self.texts.tools().await).await;
+        *open = model.as_ref().ok().map(|model| (file, model.clone()));
+        // The one who asked can be gone, and then nobody else says when this may go again.
+        self.leave_later();
+        let _ = tell.send(model);
     }
 
     /// Gives the memory back when nobody asks anything more for a while.
@@ -91,5 +107,35 @@ impl Local {
     pub fn leave(&self) {
         let open = self.open.clone();
         self.texts.runtime.spawn(async move { *open.lock().await = None });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use std::{fs, os::unix::fs::PermissionsExt, thread::sleep};
+
+    /// Tab stops its question at every letter, and a model takes longer to load than somebody takes for a letter.
+    #[test]
+    fn a_question_that_is_stopped_doesnt_stop_the_start_of_the_model() {
+        let folder = tempfile::tempdir().unwrap();
+        let (server, starts) = (folder.path().join("llama-server"), folder.path().join("starts"));
+        fs::write(&server, format!("#!/bin/sh\necho start >> '{}'\nexec sleep 60\n", starts.display())).unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut texts = Texts::new(folder.path().into()).unwrap();
+        texts.tools = OnceCell::new_with(Some(Tools::new(folder.path())));
+        let texts = Arc::new(texts);
+        let local = Local::new(texts.clone(), 512, Vec::new(), Duration::from_secs(60));
+        let ask = || {
+            let local = local.clone();
+            texts.runtime.spawn(async move { local.model(Path::new("model.gguf")).await.map(drop) })
+        };
+        for _ in 0..5 {
+            let asked = ask();
+            sleep(Duration::from_millis(200));
+            asked.abort();
+        }
+        assert_eq!(fs::read_to_string(&starts).unwrap(), "start\n");
     }
 }
