@@ -146,7 +146,7 @@ fn a_file_that_nobody_wants_any_more_gets_no_name() {
 
 fn board(store: &Store, call: CallId, name: &str, words: &str) {
     let content = format!("{{\n  \"elements\": [{{ \"text\": \"{words}\" }}],\n  \"files\": {{}}\n}}").into_bytes();
-    store.save_draft(call, &Artifact { name: name.into(), content }, &()).unwrap();
+    store.save_draft(call, &Artifact { name: name.into(), content }, &(), false).unwrap();
 }
 
 /// A whiteboard is a copy as well. Nothing comes back from it.
@@ -181,9 +181,24 @@ fn a_whiteboard_goes_beside_its_call_and_is_never_touched_again_once_somebody_ch
             assert!(texts().len() == 2 && texts().iter().any(|text| text.contains(words)));
         }
     }
+    // Its image is somewhere else in the store, and in the file it is back in its place. A damaged board has no file, and the
+    // others still get theirs.
+    let whole = "{\n  \"elements\": [{ \"fileId\": \"photo\" }, { \"fileId\": \"lost\" }],\n  \"files\": {}\n}";
+    for (name, content) in [("an image.excalidraw", whole), ("0 damaged.excalidraw", "{ \"elements\": [")] {
+        let artifact = Artifact { name: name.into(), content: content.into() };
+        store.save_draft(call, &artifact, &(), false).unwrap();
+    }
+    store.save_image(call, "photo", "{\"id\":\"photo\",\"dataURL\":\"data:image/png;base64,iVBOR\"}").unwrap();
+    store.write_boards(call, &vault, || true).unwrap();
+    let (path, text) = there().find(|(path, _)| path.to_str().unwrap().ends_with(" an image.excalidraw")).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(file["files"]["photo"]["dataURL"], "data:image/png;base64,iVBOR");
+    assert!(texts().len() == 3 && file["files"].as_object().unwrap().len() == 1);
+    fs::remove_file(path).unwrap();
+    store.delete_artifact(call, "an image.excalidraw").unwrap();
     // One from before there was a drawing board gets its file when it changes.
     let old = Artifact { name: "old.canvas".into(), content: b"{\n  \"nodes\": []\n}".into() };
-    store.save_draft(call, &old, &()).unwrap();
+    store.save_draft(call, &old, &(), false).unwrap();
     store.write_boards(call, &vault, || true).unwrap();
     assert_eq!(texts().len(), 2);
     board(&store, call, "old.canvas", "five");

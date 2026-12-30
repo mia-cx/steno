@@ -168,7 +168,7 @@ fn a_big_board_still_fits() {
 }
 
 #[test]
-fn a_whiteboard_from_before_goes_on_as_a_sketch() {
+fn a_whiteboard_from_before_is_all_the_owners() {
     let turns = turns(&TALK);
     // The owner gave the mail server another text.
     let old = json!({
@@ -239,19 +239,25 @@ fn a_whiteboard_from_before_goes_on_as_a_sketch() {
     });
     let old: OldWhiteboard = serde_json::from_value(old).unwrap();
 
-    let mut sketch = Sketch::from(old);
+    let sketch = Sketch::from_old(old).unwrap();
     let read = sketch.board().read();
     assert!(
         read.contains("Shop (in Town)") && read.contains("Our mail server") && read.ends_with("| order\n"),
         "{read}"
     );
-    // It goes on where the old one was, and knows whose text that is.
-    let request = next(&sketch, &turns).unwrap();
-    assert!(request.text.contains("New:\n2. Ann: No wait"));
-    let boxes = json!([a_box("1", "Store", ""), a_box("2", "Mail", "")]);
-    sketch.take(&request, &answer(boxes, json!([]), &[])).unwrap();
-    let read = sketch.board().read();
-    assert!(read.contains("Store (in Town)") && read.contains("Our mail server"), "{read}");
+    // Nobody knows any more what the owner had thrown away, so no model draws on it by itself. An agent can when it is asked.
+    assert!(next(&sketch, &turns).is_none());
+    let mut again: Sketch = serde_json::from_str(&serde_json::to_string(&sketch).unwrap()).unwrap();
+    again.read_again();
+    assert!(next(&again, &turns).is_none());
+    let change = json!({ "boxes": [{ "id": "steno-1", "text": "Store" }] });
+    assert_eq!(
+        again.change(serde_json::from_value(change).unwrap()).of_owner,
+        ["the text of steno-1 was the owner's choice"]
+    );
+    // One that is damaged is no empty board.
+    let broken = json!({ "asked": "a plan", "canvas": { "nodes": 7 } });
+    assert!(Sketch::from_old(serde_json::from_value(broken).unwrap()).is_err());
 }
 
 #[test]

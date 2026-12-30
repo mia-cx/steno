@@ -91,15 +91,25 @@ impl Draft {
         self.lines.iter().map(|line| format!("{}\n", line.text)).collect()
     }
 
-    /// The owner has it in an editor, with this text now, and `None` when they are done. Only the whole edit counts as a change,
-    /// and until then no model works on it.
-    pub fn type_in(&mut self, text: Option<&str>) {
+    /// The owner opens it in an editor. Until [`Self::end`], no model works on it, and what they write counts as one change then.
+    pub fn begin(&mut self) {
+        self.typing = Some(self.text());
         // The answer to an earlier question would change what the owner has in front of them.
         self.reader.ask_again();
-        match text {
-            Some(text) => self.typing = Some(text.into()),
-            None => self.typing.take().into_iter().for_each(|text| self.edit(&text)),
-        }
+    }
+
+    /// What the owner has in the editor now.
+    pub fn type_in(&mut self, text: &str) {
+        self.typing = Some(text.into());
+    }
+
+    /// The owner is done. Nothing else ends it.
+    pub fn end(&mut self) {
+        self.typing.take().into_iter().for_each(|text| self.edit(&text));
+    }
+
+    pub fn is_written_in(&self) -> bool {
+        self.typing.is_some()
     }
 
     /// Takes over the document as the owner changed it.

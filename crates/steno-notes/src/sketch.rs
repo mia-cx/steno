@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use steno_board::{Agent, ArrowChange, Board, BoxChange, Change, Outcome, Step, Thing};
+use steno_board::{Agent, ArrowChange, Board, BoxChange, Change, File, Outcome, Refused, Step, Thing};
 
 use crate::{
     Call, Error, Notes, Request, Result,
@@ -31,6 +31,9 @@ pub struct Sketch {
     /// The owner's words: "how the servers are connected".
     asked: String,
     board: Board,
+    /// No model draws on it by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_left_alone: bool,
     reader: Reader,
 }
 
@@ -58,24 +61,12 @@ struct Arrow {
     text: String,
 }
 
-/// How a whiteboard was kept before there was a drawing board, as far as a [`Sketch`] goes on from it.
+/// How a whiteboard was kept before there was a drawing board, as far as a [`Sketch`] needs it.
 #[derive(Deserialize)]
 pub struct OldWhiteboard {
     asked: String,
     /// A file in the [JSON Canvas](https://jsoncanvas.org) format.
     canvas: serde_json::Value,
-    /// What the owner wrote and what they moved, by its id.
-    owned: HashMap<String, IgnoredAny>,
-    put: HashMap<String, IgnoredAny>,
-    reader: Reader,
-}
-
-impl From<OldWhiteboard> for Sketch {
-    fn from(OldWhiteboard { asked, canvas, owned, put, reader }: OldWhiteboard) -> Self {
-        let drawing = steno_board::Drawing::from_canvas(&canvas.to_string()).unwrap_or_default();
-        let owners: Vec<_> = owned.into_keys().chain(put.into_keys()).collect();
-        Self { asked, board: Board::with_owners(drawing, &owners), reader }
-    }
 }
 
 impl Sketch {
@@ -85,7 +76,14 @@ impl Sketch {
 
     /// The same on a board that is there already.
     pub fn on(asked: &str, board: Board) -> Self {
-        Self { asked: asked.into(), board, reader: Reader::default() }
+        Self { asked: asked.into(), board, is_left_alone: false, reader: Reader::default() }
+    }
+
+    /// An old one with everything on it as the owner's own. No model draws on it by itself any more, because what the owner had
+    /// decided about it isn't known.
+    pub fn from_old(OldWhiteboard { asked, canvas }: OldWhiteboard) -> steno_board::Result<Self> {
+        let drawing = steno_board::Drawing::from_canvas(&canvas.to_string())?;
+        Ok(Self { is_left_alone: true, ..Self::on(&asked, Board::new(drawing)) })
     }
 
     pub fn board(&self) -> &Board {
@@ -111,9 +109,26 @@ impl Sketch {
     }
 
     /// The same with a step that such an agent worked out on a copy of the board, see [`Board::take`].
-    pub fn do_asked(&mut self, step: &Step) -> bool {
+    pub fn do_asked(&mut self, step: &Step, revision: u64) -> std::result::Result<(), Refused> {
+        self.board.take(step, revision)?;
         self.reader.ask_again();
-        self.board.take(step)
+        Ok(())
+    }
+
+    /// The owner begins to write in something, see [`Board::begin`].
+    pub fn begin(&mut self, id: &str) {
+        self.board.begin(id);
+    }
+
+    /// They are done with that.
+    pub fn end(&mut self) {
+        self.board.end();
+        self.reader.ask_again();
+    }
+
+    /// Takes the images out, see [`Board::take_files`].
+    pub fn take_files(&mut self) -> Vec<(String, File)> {
+        self.board.take_files()
     }
 
     /// Reads the whole transcript once more, for the last pass after the Call.
@@ -124,7 +139,7 @@ impl Sketch {
     /// What to ask next, about every further part of the transcript. `None` when all of it is read, or when the owner cleared
     /// the board.
     pub fn next(&self, call: &Call, notes: &Notes) -> Option<Request> {
-        if self.board.is_emptied() {
+        if self.board.is_emptied() || self.is_left_alone {
             return None;
         }
         let share = call.space() / SHARE;

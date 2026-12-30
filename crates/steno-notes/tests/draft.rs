@@ -267,3 +267,23 @@ fn random_changes_keep_what_the_owner_did() {
         }
     }
 }
+
+/// From the moment that they open the editor until they are done.
+#[test]
+fn no_model_works_on_a_document_while_the_owner_writes_in_it() {
+    let (turns, notes) = (turns(&TALK), Notes::default());
+    let lists = WordLists::default();
+    let call = |turns| Call { turns, lists: &lists, language: None, room: 4096 };
+    let mut draft = Draft::new("a mail");
+    let request = draft.next(&call(&turns[..1]), &notes).unwrap();
+    draft.take(&request, "Hi Sam\n", false).unwrap();
+    let asked = draft.next(&call(&turns), &notes).unwrap();
+    draft.begin();
+    assert!(draft.is_written_in() && draft.next(&call(&turns), &notes).is_none(), "before the first letter");
+    assert!(draft.take(&asked, &changes(json!([])), false).is_err(), "nor does an answer that was on its way");
+    draft.type_in("Hi Sam\n4111 1");
+    assert_eq!((draft.text().as_str(), draft.settled().as_str()), ("Hi Sam\n4111 1", "Hi Sam\n"));
+    draft.end();
+    assert_eq!(draft.settled(), "Hi Sam\n4111 1\n");
+    assert!(draft.next(&call(&turns), &notes).is_some());
+}

@@ -62,7 +62,7 @@ fn fill(store: &mut Store) {
     let text = NotesText { summary: secret("summary"), decisions, todos, questions };
     store.save_notes(call, &secret("state of the notes"), &text).unwrap();
     let draft = Artifact { name: secret("mail.md"), content: secret("mail").into() };
-    store.save_draft(call, &draft, &secret("state of the draft")).unwrap();
+    store.save_draft(call, &draft, &secret("state of the draft"), false).unwrap();
     store.save_artifact(call, &Artifact { name: secret("spec.md"), content: secret("spec").into() }).unwrap();
     let mut recorder = store.record(Audio::Call(call, mic)).unwrap();
     recorder.append(&sound()).unwrap();

@@ -1,6 +1,7 @@
 //! A Call as a Markdown file, in a folder of the owner's.
 
 use std::{
+    collections::BTreeSet,
     fmt::Write as _,
     fs,
     io::{self, Write as _},
@@ -9,6 +10,7 @@ use std::{
 
 use jiff::{Timestamp, civil::DateTime, tz::Offset};
 use rusqlite::params;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use steno_core::{SAMPLE_RATE, transcript};
 
@@ -63,11 +65,18 @@ impl Store {
             let Some(title) = name.strip_suffix(BOARD).or(name.strip_suffix(OLD_BOARD)) else { continue };
             // Every board has a mark of its own, or two with the same name would take each other's file.
             let mark = [&mark[..], name.as_bytes()].concat();
-            let text = String::from_utf8_lossy(&content);
-            if !text.contains("\"elements\"") {
-                continue;
+            // One from before has another format, and one that is damaged doesn't keep the others from their files.
+            let Ok(mut board) = serde_json::from_slice::<Value>(&content) else { continue };
+            let Some(things) = board["elements"].as_array() else { continue };
+            let images: BTreeSet<_> =
+                things.iter().filter_map(|thing| Some(thing["fileId"].as_str()?.to_owned())).collect();
+            for name in images {
+                if let Some(image) = self.image(call, &name)? {
+                    board["files"][name] = serde_json::from_str(&image)?;
+                }
             }
-            let rest = text.strip_prefix('{').ok_or(Error::Damaged)?;
+            let text = serde_json::to_string_pretty(&board)?;
+            let rest = text.strip_prefix('{').expect("it is an object");
             let text = format!("{BOARD_START}{}\",{rest}", fingerprint(rest, &mark));
             let is_ours = |there: &[u8]| {
                 let parts = || str::from_utf8(there).ok()?.strip_prefix(BOARD_START)?.split_once("\",");
