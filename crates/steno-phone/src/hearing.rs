@@ -226,7 +226,7 @@ impl Hearing {
         }
         let (Company::Alone { reader, .. } | Company::Several { reader, .. }) = &self.company;
         if self.words.reader.is_done && reader.is_done {
-            return Ok((Step::Done { heard: Heard::default() }, self.turns.take().map(Turns::finish)));
+            return Ok((Step::Done { heard: Heard::default() }, self.turns.take().map(|mut turns| turns.finish())));
         }
         Ok((Step::Wait, None))
     }
