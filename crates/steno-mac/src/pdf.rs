@@ -9,7 +9,6 @@ use objc2_core_graphics::{
     CGContext, CGDataConsumer, CGPDFContextBeginPage, CGPDFContextClose, CGPDFContextCreate, CGPDFContextEndPage,
 };
 use objc2_foundation::{NSAttributedString, NSData, NSLocale, NSPoint, NSSize};
-use std::{fs, path::Path};
 
 /// Around the text, in points. It leaves about 80 letters on a line.
 const MARGIN: f64 = 72.;
@@ -24,19 +23,18 @@ const STYLE: &str = "body { font-family: -apple-system; font-size: 12px; line-he
     h1 { font-size: 20px } h2 { font-size: 16px } h3, h4, h5, h6 { font-size: 13px }
     code, pre { font-family: Menlo; font-size: 11px } td, th { border: 1px solid #999; padding: 4px }";
 
-/// Writes this HTML, without a head, to a file, over what is there. Says whether that worked. It lets the event loop go on
-/// meanwhile, so don't call it while something is borrowed. The HTML may have nothing in it that has to be loaded.
-pub fn save(html: &str, path: &Path, _: MainThreadMarker) -> bool {
+/// The PDF of this HTML, which has no head and nothing in it that has to be loaded. It lets the event loop go on meanwhile, so
+/// don't call it while something is borrowed.
+pub fn make(html: &str, _: MainThreadMarker) -> Option<Vec<u8>> {
     if html.len() > LONGEST {
-        return false;
+        return None;
     }
     let html = format!("<meta charset='utf-8'><style>{STYLE}</style>{html}");
     let data = NSData::with_bytes(html.as_bytes());
     // SAFETY: nobody wants the attributes of the document.
     let text = unsafe { NSAttributedString::initWithHTML_documentAttributes(NSAttributedString::alloc(), &data, None) };
     let region = NSLocale::currentLocale().regionCode().map(|region| region.to_string());
-    let pdf = text.and_then(|text| draw(&text, paper(&region.unwrap_or_default())));
-    pdf.is_some_and(|pdf| fs::write(path, pdf).is_ok())
+    draw(&*text?, paper(&region.unwrap_or_default()))
 }
 
 fn paper(region: &str) -> NSSize {
