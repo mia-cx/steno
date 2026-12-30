@@ -9,6 +9,7 @@ publish.workspace = true
 serde = { version = "1", features = ["derive"] }
 # Models write the fields in the order of the schema: first where it was said, and then what.
 serde_json = { version = "1", features = ["preserve_order"] }
+steno-board = { path = "../steno-board" }
 steno-core = { path = "../steno-core" }
 thiserror = "2"
 whatlang = "0.18"

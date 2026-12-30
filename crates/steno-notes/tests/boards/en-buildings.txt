@@ -1,0 +1,31 @@
+box a: printer
+box b: front desk|reception
+box c: printer
+box d: archive
+box e: mail
+arrow b>a
+arrow d>c
+arrow b>e
+group a b: old
+group c d: new
+gone: fax
+gone: scanner
+maybe: plotter
+---
+Olga: The movers want to know what stands where. Can we make a drawing?
+Bram: Yes. There are two buildings now, the old one and the new one.
+Olga: In the old building there's the front desk, and a printer. The front desk prints the visitor passes on it.
+Bram: Right. And the fax.
+Olga: Nobody has used the fax since my son was born, and he drives a car now. The fax goes.
+Bram: Okay, no fax.
+Olga: The front desk also sends everything that comes in to the mail room. I don't know yet where that will be.
+Bram: Did you see that the lift is broken again?
+Olga: I walked. Four floors.
+Bram: Good for the heart. So, the new building. The archive is there.
+Olga: And they need a printer too, over there. The archive prints its labels.
+Bram: So the new building gets its own printer. The archive uses that one, not the one at the front desk.
+Olga: Yes, two printers. One in each building.
+Bram: And a scanner?
+Olga: No, they scan with the printer.
+Bram: Fine, no scanner then.
+Olga: I'll send it to the movers tonight.
