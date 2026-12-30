@@ -162,11 +162,14 @@ impl Live {
         } else {
             damaged.into_iter().for_each(|gap| desk.miss(id, gap));
         }
-        // When the last click may be missing in the store, the microphone stays off. Also when Steno was gone for too long,
-        // whether the store knows that or not.
-        let is_running =
-            stored.state == CallState::Running && (is_new || desk.sure.is_sure(id) && !desk.is_over(&stored));
         let end = sources.iter().filter_map(|source| Some(source.sound.last()?.end)).max().unwrap_or(0);
+        let is_muted = stored.muted_by == Some(MutedBy::Steno);
+        // When the last click may be missing in the store, the microphone stays off. Also when Steno was gone for too long,
+        // whether the store knows that or not, and when the owner did something just now.
+        let goes_on = |desk: &mut Desk<P>| {
+            desk.sure.is_sure(id) && !desk.is_over(stored.started_at + super::time(end)) && desk.gate.go_on(is_muted)
+        };
+        let is_running = stored.state == CallState::Running && (is_new || goes_on(desk));
         let place = |at: SystemTime| samples(at.duration_since(stored.started_at).unwrap_or_default());
         let is_known = |gap: &Gap| gap.source.is_none() && gap.gap.start + u64::from(SAMPLE_RATE) > end;
         let from = match stored.state {
@@ -189,10 +192,6 @@ impl Live {
         let sound = |source: &Recorded| (source.source, Sound::after(source.sound.last().map_or(0, |sound| sound.end)));
         let sounds = sources.iter().map(sound).collect();
         let room = if is_running { most_room(desk) } else { Room::Everything };
-        let is_muted = stored.muted_by == Some(MutedBy::Steno);
-        if is_running && !is_new {
-            desk.gate.go_on(is_muted);
-        }
         let plan = Plan {
             sources,
             from,
@@ -438,6 +437,10 @@ impl Live {
                 // One recording has both sides.
                 if self.is_recording {
                     return None;
+                }
+                // The owner ended it before it began. The next thing that comes in here finds that.
+                if !desk.gate.now().is_on {
+                    return Some(Event::Lost { source, why: Some(Lost::NoSound) });
                 }
                 match desk.parts.record(self.epoch, self.app.as_deref()) {
                     Ok(began) => (self.is_recording, self.began) = (true, began),

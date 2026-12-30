@@ -58,6 +58,8 @@ struct Fake {
     tab_settings: Option<tab::Settings>,
     /// The disk doesn't take the last of this Call, and the question about that.
     unsaved: Option<CallId>,
+    /// They don't answer, because they wait for the disk themselves.
+    is_calls_stuck: bool,
     asks: Option<CallId>,
     /// How often it was said what the key to talk meant, and whether a dictation was recorded by then.
     known_keys: Vec<bool>,
@@ -217,7 +219,9 @@ impl World for Fake {
     }
 
     fn tell_calls(&mut self, input: calls::Input) {
-        if let calls::Input::Quit { loses } = input {
+        if let calls::Input::Quit { loses } = input
+            && !self.is_calls_stuck
+        {
             self.answers.push_back(match self.unsaved.filter(|_| !loses) {
                 Some(call) => Input::CallUnsaved(call),
                 None => Input::CallsLeft,
@@ -335,6 +339,7 @@ impl Desk {
             tabs: Vec::new(),
             tab_settings: None,
             unsaved: None,
+            is_calls_stuck: false,
             asks: None,
             known_keys: Vec::new(),
             is_guarded: false,
@@ -1373,6 +1378,17 @@ fn the_engine_of_calls_hears_what_changes_for_it() {
     assert!(desk.world().is_guarded);
     desk.send(Input::Call(None));
     assert!(!desk.world().is_guarded);
+
+    // Steno waits for its Calls when it quits, also when they can't even say why it takes so long.
+    let has_left = |desk: &Desk, later: u32| desk.engine.as_ref().unwrap().has_left(desk.now + LEAVING * later);
+    desk.play().is_calls_stuck = true;
+    desk.send(Input::Quit { loses: false });
+    desk.wait(2 * LEAVING.as_millis() as u64);
+    assert!(!has_left(&desk, 0), "it goes without its Calls");
+    // Not when the owner gave up what isn't saved.
+    desk.send(Input::Quit { loses: true });
+    assert!(!has_left(&desk, 0) && has_left(&desk, 1));
+    desk.play().is_calls_stuck = false;
 
     // Steno waits for the last sound of a Call when it quits. When the disk doesn't take it, the owner says what happens.
     desk.play().unsaved = Some(CallId(1));

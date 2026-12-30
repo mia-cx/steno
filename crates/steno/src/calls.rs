@@ -148,6 +148,15 @@ struct Late {
     write: Write,
 }
 
+/// A Markdown file is a copy of what the store has, and can go to another disk. So nothing waits for it.
+const FILE: &str = "file";
+
+impl Late {
+    fn is_copy(&self) -> bool {
+        self.what == FILE
+    }
+}
+
 type Write = Box<dyn FnMut(&mut Store) -> steno_store::Result<()> + Send>;
 
 impl<P: Parts> Calls<P> {
@@ -188,8 +197,12 @@ impl<P: Parts> Calls<P> {
             Err(error) => return self.desk.log.write(&format!("no Call goes on: {error}")),
         };
         for call in calls {
-            if call.state == CallState::Running && self.desk.is_over(&call) {
-                let end = self.desk.heard_until(&call);
+            if call.state != CallState::Running {
+                self.unfinished.push_back(call.id);
+                continue;
+            }
+            let end = self.desk.heard_until(&call);
+            if self.desk.is_over(end) {
                 self.desk.write("a Call that is over isn't stopped", |store| store.stop_call(call.id, end));
             }
             self.unfinished.push_back(call.id);
@@ -244,7 +257,8 @@ impl<P: Parts> Calls<P> {
             live.let_go(desk);
         }
         let unsaved = live.as_ref().filter(|live| live.has_unsaved_sound()).map(|live| live.id);
-        let Some(call) = unsaved.or(desk.late.front().map(|late| late.call)).filter(|_| !leaves.loses) else {
+        let late = desk.late.iter().find(|late| !late.is_copy()).map(|late| late.call);
+        let Some(call) = unsaved.or(late).filter(|_| !leaves.loses) else {
             return true;
         };
         if leaves.by <= now && !std::mem::replace(&mut leaves.has_asked, true) {
@@ -456,21 +470,23 @@ impl<P: Parts> Desk<P> {
         // The new one goes to the end, because the file has to come after everything that is in it.
         self.late.retain(|there| late.what.is_empty() || (there.call, &there.what) != (call, &late.what));
         self.late.push_back(late);
-        // With more than this one, the disk refused something a moment ago.
-        if self.late.len() == 1 {
+        // When something is in front of it, the disk refused that a moment ago.
+        if self.late.iter().rev().skip(1).all(Late::is_copy) {
             self.save_late();
         }
     }
 
     /// Tries everything that isn't stored yet, in order. Says whether nothing is left.
     fn save_late(&mut self) -> bool {
-        while let Some(late) = self.late.front_mut() {
+        let mut at = 0;
+        while let Some(late) = self.late.get_mut(at) {
             let result = (late.write)(&mut self.store);
+            let is_copy = late.is_copy();
             let (call, was_late) = (late.call, self.pages.get(&late.call).is_some_and(|page| page.is_late));
             let error = match result {
                 Err(error @ (Error::DiskFull | Error::Database(_))) => error,
                 result => {
-                    self.late.pop_front();
+                    self.late.remove(at);
                     if let Err(error) = result {
                         self.log.write(&format!("a change in a Call isn't saved: {error}"));
                     }
@@ -484,9 +500,12 @@ impl<P: Parts> Desk<P> {
                 self.log.write(&format!("a change in a Call is saved later: {error}"));
                 self.change(call, Change::Late(true));
             }
-            return false;
+            if !is_copy {
+                return false;
+            }
+            at += 1;
         }
-        true
+        self.late.is_empty()
     }
 
     fn is_late(&self, call: CallId) -> bool {
@@ -525,9 +544,8 @@ impl<P: Parts> Desk<P> {
         self.pages.contains_key(&call)
     }
 
-    /// Steno was gone for so long that nobody expects this Call to go on.
-    fn is_over(&mut self, call: &Call) -> bool {
-        let end = self.heard_until(call);
+    /// Steno was gone for so long that nobody expects a Call to go on that was heard until then.
+    fn is_over(&self, end: SystemTime) -> bool {
         self.parts.time().duration_since(end).is_ok_and(|gone| gone > OVER)
     }
 
@@ -623,7 +641,7 @@ impl<P: Parts> Desk<P> {
 
     fn write_file(&mut self, call: CallId) {
         if let Some(folder) = self.settings.folder.clone() {
-            self.keep(call, "file".into(), move |store| store.write_markdown(call, &folder).map(drop));
+            self.keep(call, FILE.into(), move |store| store.write_markdown(call, &folder).map(drop));
         }
     }
 

@@ -455,6 +455,28 @@ fn quitting_waits_for_the_last_sound_or_asks_whether_it_may_go() {
     }
 }
 
+/// The Markdown files can be on another disk. A Call is whole without them.
+#[test]
+fn a_full_disk_with_the_files_holds_up_neither_quitting_nor_a_change() {
+    let mut room = Room::new();
+    let disk = Disk::new();
+    room.settings.folder = Some(disk.path());
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("we meet on friday ... ...", "", "");
+    disk.fill();
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert!(matches!(room.last().state, CallState::Complete(_)));
+    room.wish(Wish::Open(call));
+    room.wish(Wish::Title(call, "Plans".into()));
+    room.wait(seconds(2));
+    assert_eq!(room.page(call).title, "Plans", "it waits behind the file");
+    room.send(Input::Quit { loses: false });
+    assert!(room.has_left && room.asks.is_none());
+}
+
 #[test]
 fn a_recording_that_never_ends_doesnt_hold_steno_up() {
     let mut room = Room::new();
@@ -558,36 +580,59 @@ fn a_later_version_of_a_document_shows_no_more_than_the_first() {
     assert!(room.page(call).papers[0].draft.text().contains("Will"));
 }
 
-/// A model may write any letter of its JSON as a number.
+/// A model may write any letter of its JSON as a number. Whatever comes back into the document that way is hidden again in
+/// the next question, also when it is an ordinary word or no word at all, and nothing else says any more what it is.
 #[test]
 fn a_detail_behind_escaped_letters_is_hidden_from_the_next_question() {
-    let mut room = Room::new();
-    room.settings.drafts = Some(TextModel::ClaudeCode);
-    room.settings.hides = vec![steno_redact::Kind::Name];
-    room.restart();
-    room.wish(teams());
-    let call = room.last().id;
-    room.fake().says = Some(|question| {
-        let change =
-            r#"{"changes": [{"how": "add", "line": 3, "text": "\u005bperson 1\u005d brings lunch on friday"}]}"#;
-        if !question.text.contains("a mail to") {
-            return None;
+    for (secret, stand_in) in [("Will", "person 1"), ("welkom", "password 1"), ("@#$%@#", "password 1")] {
+        let mut room = Room::new();
+        room.settings.drafts = Some(TextModel::ClaudeCode);
+        room.settings.hides = vec![steno_redact::Kind::Name, steno_redact::Kind::Password];
+        room.restart();
+        room.wish(teams());
+        let call = room.last().id;
+        room.wish(Wish::Open(call));
+        room.fake().says = Some(|question| {
+            let is_first = question.schema.is_none();
+            let stand_in = if question.text.contains("[person 1]") { "person 1" } else { "password 1" };
+            let change = format!(
+                r#"{{"changes": [{{"how": "add", "line": 3, "text": "\u005b{stand_in}\u005d is for lunch on friday"}}]}}"#
+            );
+            // The first question is about the whole document.
+            let answer = if is_first { "# Mail\n\nAbout friday".into() } else { change };
+            question.text.contains("a mail to").then_some(answer)
+        });
+        room.talk("", "we meet on friday ... ... ...", "");
+        let speaker = SpeakerId { source: SourceId(1), number: 0 };
+        let note = room.seen.as_ref().unwrap().notes.lines().len();
+        if stand_in == "person 1" {
+            room.wish(Wish::Name(call, speaker, secret.into()));
+        } else {
+            room.wish(Wish::AddNote(call, steno_notes::Kind::ToDo, format!("wachtwoord: {secret}")));
         }
-        // The first question is about the whole document.
-        Some(if question.schema.is_some() { change.into() } else { "# Mail\n\nAbout friday".into() })
-    });
-    room.talk("", "we meet on friday ... ... ...", "");
-    let speaker = SpeakerId { source: SourceId(1), number: 0 };
-    room.wish(Wish::Name(call, speaker, "Will".into()));
-    room.wish(Wish::Draft(call, "a mail to the team".into()));
-    room.talk("", "and then lunch on friday with the team ... ... ...", "");
-    room.wait(seconds(60));
-    room.talk("at ten on friday ... ... ...", "", "");
-    room.wish(Wish::Stop);
-    room.wait(seconds(10));
-    assert!(room.page(call).papers[0].draft.text().contains("Will brings lunch"));
-    // Nothing but the document says it now, and a new start only knows what was stored.
-    assert_eq!(room.page(call).papers[0].hidden, [(steno_redact::Kind::Name, "Will".to_owned())]);
+        room.wish(Wish::Draft(call, "a mail to the team".into()));
+        let questions = |room: &mut Room| -> Vec<String> {
+            room.fake().asked.iter().filter(|text| text.contains("a mail to")).cloned().collect()
+        };
+        assert!(questions(&mut room).iter().all(|text| !text.contains(secret)));
+        room.talk("", "and then lunch on friday with the team ... ... ...", "");
+        room.wait(seconds(60));
+        room.talk("at ten on friday ... ... ...", "", "");
+        let document = room.page(call).papers[0].draft.text();
+        assert!(document.contains(&format!("{secret} is for lunch")), "{document}");
+
+        // Nothing but the document says it now, and a new start only knows what was stored.
+        room.wish(Wish::Name(call, speaker, "Noor".into()));
+        let line = room.seen.as_ref().unwrap().notes.lines().get(note).map(|line| line.id);
+        line.into_iter().for_each(|line| room.wish(Wish::RemoveNote(call, line)));
+        room.restart();
+        room.talk("", "we have lunch at ten with the team ... ... ...", "");
+        room.wish(Wish::Stop);
+        room.wait(seconds(20));
+        let asked = questions(&mut room);
+        assert!(asked.iter().any(|text| text.contains(&format!("[{stand_in}] is for lunch"))), "{asked:#?}");
+        assert!(asked.iter().all(|text| !text.contains(secret)), "{asked:#?}");
+    }
 }
 
 /// The owner sees every private detail in the document, whatever they set while a model wrote it.
@@ -805,7 +850,7 @@ fn a_call_that_is_over_stays_off_even_when_the_disk_cant_say_so() {
     room.now += seconds(20 * 60);
     let disk = std::rc::Rc::new(disk);
     let full = disk.clone();
-    room.before_start = Some(Box::new(move || full.fill()));
+    room.before_start = Some(Box::new(move |_| full.fill()));
     room.start();
     assert!(!room.fake().is_recording);
     room.wait(seconds(5));
@@ -816,6 +861,42 @@ fn a_call_that_is_over_stays_off_even_when_the_disk_cant_say_so() {
     }
     assert!(matches!(room.last().state, CallState::Complete(_)));
     assert_eq!(words(&room.said(call)), ["we", "meet"]);
+}
+
+/// The owner quits or mutes just when Steno wants to go on with a Call that a crash cut off.
+#[test]
+fn a_click_during_a_restart_keeps_the_microphone_off() {
+    for quits in [true, false] {
+        // It looks at the time three times before the microphone opens.
+        for moment in 0..3 {
+            let mut room = Room::new();
+            room.wish(teams());
+            let call = room.last().id;
+            room.talk("we meet ... ...", "", "");
+            room.calls = None;
+            room.now += seconds(5);
+            let click = move |gate: &Gate| if quits { gate.end() } else { gate.hear(&Wish::Mute(true)) };
+            room.before_start = Some(Box::new(move |fake| {
+                fake.happens.replace(Some((moment, Box::new(click))));
+            }));
+            room.start();
+            let at = format!("quits: {quits}, at {moment}");
+            assert!(room.fake().happens.borrow().is_none(), "nobody clicked: {at}");
+            let muted_by = room.fake().now.as_ref().and_then(|now| now.muted_by);
+            let is_off = !room.fake().is_recording;
+            assert!(is_off || !quits && muted_by == Some(MutedBy::Steno), "it listens: {at}");
+            // Only now it gets to the click.
+            room.send(if quits { Input::Quit { loses: false } } else { Wish::Mute(true).into() });
+            room.talk("my address ...", "", "");
+            assert!(room.has_left || !quits, "{at}");
+            room.restart();
+            assert!(!room.fake().is_recording || !quits, "it goes on after the next start: {at}");
+            room.wish(Wish::Stop);
+            room.wait(seconds(10));
+            let own: Vec<_> = room.kept(call, 0).into_iter().map(|(word, _)| word).collect();
+            assert_eq!(own, ["we", "meet"], "{at}");
+        }
+    }
 }
 
 /// Changes a byte in this second of the only recording there is.

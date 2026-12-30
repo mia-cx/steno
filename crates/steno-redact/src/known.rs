@@ -17,6 +17,8 @@ const LEAST_CHARACTERS: usize = 6;
 pub struct Known {
     /// By their first word, because there can be hundreds.
     by_word: HashMap<String, Vec<Detail>>,
+    /// Those without a letter or a digit.
+    symbols: Vec<(String, Kind)>,
 }
 
 #[derive(Clone)]
@@ -48,6 +50,8 @@ impl Known {
         let core = detail[start..].trim_end_matches(|character: char| !character.is_alphanumeric());
         if !core.is_empty() {
             self.add((&detail[..start], core, &detail[start + core.len()..]), kind);
+        } else if !detail.is_empty() && !self.symbols.iter().any(|(known, _)| known == detail) {
+            self.symbols.push((detail.into(), kind));
         }
     }
 
@@ -59,12 +63,9 @@ impl Known {
         }
     }
 
-    /// Finds these details in a text, but not inside a longer word or number.
+    /// Finds these details in a text, but not inside a longer word or number. Symbols are found wherever they stand.
     pub fn find(&self, text: &str) -> Vec<(Span, Kind)> {
         static WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"[\p{Alphabetic}\p{N}]+"));
-        if self.by_word.is_empty() {
-            return Vec::new();
-        }
         let find_at = |start: usize, detail: &Detail| {
             let rest = text[start..].strip_prefix(&*detail.core)?;
             if rest.starts_with(char::is_alphanumeric) {
@@ -75,6 +76,10 @@ impl Known {
             Some((start - before..start + detail.core.len() + behind, detail.kind))
         };
         let words = WORD.find_iter(text).filter_map(|word| Some((word.start(), self.by_word.get(word.as_str())?)));
-        words.flat_map(|(start, details)| details.iter().filter_map(move |detail| find_at(start, detail))).collect()
+        let words = words.flat_map(|(start, details)| details.iter().filter_map(move |detail| find_at(start, detail)));
+        let symbols = self.symbols.iter().flat_map(|(detail, kind)| {
+            text.match_indices(detail).map(|(start, _)| (start..start + detail.len(), *kind))
+        });
+        words.chain(symbols).collect()
     }
 }

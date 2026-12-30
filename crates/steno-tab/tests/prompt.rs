@@ -145,7 +145,8 @@ fn a_long_document_as_an_example_keeps_the_part_around_the_cursor() {
 /// A model only reads again what comes after the first difference, so typing on may not move the start of a long text.
 #[test]
 fn a_long_text_keeps_its_start_while_somebody_types() {
-    let sentence = |n: usize| format!("Tulip {n} stands in {}the shed.{}", "a corner of ".repeat(n * 7 % 11), [" ", "\n"][n % 2]);
+    let sentence =
+        |n: usize| format!("Tulip {n} stands in {}the shed.{}", "a corner of ".repeat(n * 7 % 11), [" ", "\n"][n % 2]);
     let text: String = (0..100).map(sentence).collect();
     let settings = PromptSettings::default();
     let after = |count: usize| prompt(&settings, &Context::default(), &text[..count], "");

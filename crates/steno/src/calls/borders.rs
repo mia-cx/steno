@@ -75,6 +75,9 @@ struct Numbers {
     recording: Recording,
     given: Given,
     streams: BTreeMap<u64, usize>,
+    /// What the owner does while Steno goes on with a Call after a start.
+    gate: Weak<Gate>,
+    busy: Arc<Mutex<Busy>>,
 }
 
 fn now(clock: &AtomicU64) -> u64 {
@@ -83,6 +86,15 @@ fn now(clock: &AtomicU64) -> u64 {
 
 impl Parts for Numbers {
     fn time(&self) -> SystemTime {
+        let restores = self.busy.lock().unwrap().restores.take();
+        match restores {
+            Some((0, act)) => {
+                tell_gate(&self.gate.upgrade().unwrap(), &act);
+                self.busy.lock().unwrap().done = Some((now(&self.clock), act, None));
+            }
+            Some((left, act)) => self.busy.lock().unwrap().restores = Some((left - 1, act)),
+            None => {}
+        }
         UNIX_EPOCH + Duration::from_secs(1_780_000_000) + Duration::from_nanos(now(&self.clock))
     }
 
@@ -162,6 +174,7 @@ enum Key {
 enum Act {
     Wish(Wish),
     Press(Press),
+    Quit,
 }
 
 /// What the owner did, in their own words: from when until when. A Call has its place here as its number.
@@ -190,7 +203,7 @@ impl Diary {
     fn write(&mut self, act: &Act, at: u64) {
         match act {
             Act::Wish(Wish::Start(_)) => begins(&mut self.calls, at),
-            Act::Wish(Wish::Stop) => {
+            Act::Wish(Wish::Stop) | Act::Quit => {
                 ends(&mut self.calls, at);
                 ends(&mut self.mutes, at);
             }
@@ -228,8 +241,10 @@ struct Busy {
     next: Option<(u64, u64, Option<Act>)>,
     /// It is the next time that the mark is made, and else the next time that it goes.
     is_vouch: bool,
+    /// The same for a Call that goes on after a start. It happens when Steno looks at the time for this many times more.
+    restores: Option<(u64, Act)>,
     /// When it happened.
-    done: Option<(u64, Act, JoinHandle<()>)>,
+    done: Option<(u64, Act, Option<JoinHandle<()>>)>,
 }
 
 impl Slow {
@@ -248,7 +263,7 @@ impl Slow {
             });
             // Somebody who waits for the disk only gets there later.
             let _ = is_done.recv_timeout(Duration::from_millis(20));
-            self.busy.lock().unwrap().done = Some((at, act, owner));
+            self.busy.lock().unwrap().done = Some((at, act, Some(owner)));
         }
         self.clock.fetch_add(after * STEP_NS, Ordering::SeqCst);
     }
@@ -272,6 +287,7 @@ fn tell_gate(gate: &Gate, act: &Act) {
     match act {
         Act::Wish(wish) => gate.hear(wish),
         Act::Press(_) => gate.key_down(),
+        Act::Quit => gate.end(),
     }
 }
 
@@ -300,6 +316,8 @@ struct World {
     dictates: bool,
     /// For how many steps a Call was wanted that didn't record.
     waits: u32,
+    /// Everything is on the disk after the owner quit.
+    has_left: bool,
     has_app: bool,
     folder: tempfile::TempDir,
     keys: Keys,
@@ -333,11 +351,12 @@ impl World {
             is_muted: false,
             dictates: false,
             waits: 0,
+            has_left: false,
             has_app: !seed.is_multiple_of(3),
             folder,
             keys,
         };
-        world.start();
+        world.start(None);
         world
     }
 
@@ -349,7 +368,7 @@ impl World {
         Duration::from_nanos(now(&self.clock))
     }
 
-    fn start(&mut self) {
+    fn start(&mut self, restores: Option<(u64, Act)>) {
         let store = self.store();
         let is_free = (0..500).any(|_| {
             let is_free = store.resume_calls().is_ok();
@@ -362,7 +381,10 @@ impl World {
         let clock = self.clock.clone();
         self.gate = Arc::new(Gate::new(move || now(&clock)));
         self.recording = Arc::default();
+        self.busy = Arc::new(Mutex::new(Busy { restores, ..Busy::default() }));
         let parts = Numbers {
+            gate: Arc::downgrade(&self.gate),
+            busy: self.busy.clone(),
             clock: self.clock.clone(),
             recording: self.recording.clone(),
             given: self.given.clone(),
@@ -372,18 +394,22 @@ impl World {
         let settings = Settings { memory: 16, ..Settings::default() };
         let mark = store.sure();
         let mut calls = Calls::new(parts, store, settings, log, self.gate.clone());
-        self.busy = Arc::default();
         let (clock, gate, busy) = (self.clock.clone(), Arc::downgrade(&self.gate), self.busy.clone());
         self.gate.doubts(Slow { mark, clock, gate, busy });
         calls.start(self.since());
         self.calls = Some(calls);
     }
 
-    /// Everything in memory is gone, and Steno is back after a while.
+    /// Everything in memory is gone.
     fn crash(&mut self) {
         self.calls = None;
+        self.crashes.push(moment(now(&self.clock)));
+        self.come_back();
+    }
+
+    /// Steno is there again after a while. The owner quits or mutes at once, or does nothing.
+    fn come_back(&mut self) {
         let died = now(&self.clock);
-        self.crashes.push(moment(died));
         self.late.clear();
         self.inbox.clear();
         self.keys_down.clear();
@@ -392,7 +418,14 @@ impl World {
         let gone = self.random.below(300);
         self.clock.fetch_add(gone * STEP_NS, Ordering::SeqCst);
         self.made = now(&self.clock);
-        self.start();
+        let act = match self.random.below(4) {
+            0 if self.is_on => Some(Act::Quit),
+            1 if self.is_on && !self.is_muted => Some(Act::Wish(Wish::Mute(true))),
+            _ => None,
+        };
+        let restores = act.map(|act| (self.random.below(3), act));
+        self.start(restores);
+        self.do_what_was_done();
         // Whether it goes on is up to Steno. It may stop too early, but it never goes on after the end.
         let goes_on = self.recording.lock().unwrap().is_some();
         assert!(self.is_on || !goes_on, "it records again after the owner ended it");
@@ -441,6 +474,10 @@ impl World {
                 }
                 self.inbox.push_back(wish.into());
             }
+            Act::Quit => {
+                self.is_on = false;
+                self.inbox.push_back(Input::Quit { loses: false });
+            }
             Act::Press(press) => {
                 self.dictates = press == Press::Begins || self.dictates && press == Press::Nothing;
                 self.keys_down.push_back(Key::Down(press));
@@ -488,6 +525,7 @@ impl World {
                 }
             }
             30..32 => self.crash(),
+            50..52 => self.act(Act::Quit),
             // Talk is busy, and finds out later whether a dictation comes of it.
             32..40 if !self.dictates => {
                 let press = self.press();
@@ -593,16 +631,30 @@ impl World {
         let is_vouch = self.random.below(2) == 0;
         self.slow_down(is_vouch, act);
         self.work_alone();
+        self.do_what_was_done();
+        self.make_sound();
+        self.leave();
+    }
+
+    /// Writes down what the owner did while Steno was busy.
+    fn do_what_was_done(&mut self) {
         let done = {
             let mut busy = self.busy.lock().unwrap();
-            busy.next = None;
+            (busy.next, busy.restores) = (None, None);
             busy.done.take()
         };
         if let Some((at, act, owner)) = done {
-            owner.join().unwrap();
+            owner.into_iter().for_each(|owner| owner.join().unwrap());
             self.did(act, at);
         }
-        self.make_sound();
+    }
+
+    /// Goes when the owner quit and everything is on the disk, and is back later.
+    fn leave(&mut self) {
+        if std::mem::take(&mut self.has_left) {
+            self.calls.take().expect("it runs").quit();
+            self.come_back();
+        }
     }
 
     fn work_alone(&mut self) {
@@ -612,6 +664,7 @@ impl World {
         let is_time = calls.wake_at().is_some_and(|wake_at| wake_at <= since);
         if let Some(input) = input.or(is_time.then_some(Input::Tick)) {
             calls.hear(input, since);
+            self.has_left = calls.has_left(since);
         }
     }
 
@@ -632,8 +685,10 @@ impl World {
             }
             while !self.inbox.is_empty() {
                 self.work_alone();
+                self.leave();
             }
             self.work_alone();
+            self.leave();
         }
         assert!(self.recording.lock().unwrap().is_none(), "the microphone is still on");
         assert!(self.calls.as_ref().unwrap().live.as_ref().is_none_or(|live| !live.is_recording()));

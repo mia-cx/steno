@@ -143,12 +143,17 @@ impl Gate {
         });
     }
 
-    /// The same for a Call that a crash cut off.
-    pub fn go_on(&self, is_muted: bool) {
-        self.begin(is_muted);
-        if is_muted && !self.now().is_muted {
-            self.hear(&Wish::Mute(true));
-        }
+    /// The same for a Call that a crash cut off. Says whether it began. It doesn't when the owner did anything with a Call
+    /// since this start, because that is newer than all that the store knows of this one.
+    pub fn go_on(&self, is_muted: bool) -> bool {
+        let mut goes_on = false;
+        self.change(|inside, now| {
+            goes_on = inside.changes.iter().all(|(_, change)| matches!(change, Change::Dictates(_)));
+            if goes_on {
+                inside.add(now, Change::Begins { is_muted });
+            }
+        });
+        goes_on
     }
 
     pub fn end(&self) {
@@ -346,6 +351,26 @@ mod tests {
             }
             assert_eq!(gate.since(10).changes[0].0, 20, "it counts from when the disk was done");
             assert_eq!(*mark.lock().unwrap(), None, "the mark came back after the click");
+        }
+    }
+
+    #[test]
+    fn a_call_goes_on_only_when_the_owner_did_nothing_since() {
+        type Act = fn(&Gate);
+        let acts: [(Act, bool); 5] = [
+            (|_| {}, true),
+            (|gate| gate.dictates(true), true),
+            (Gate::end, false),
+            (|gate| gate.hear(&Wish::Mute(true)), false),
+            (|gate| gate.begin(false), false),
+        ];
+        for (index, (act, goes_on)) in acts.into_iter().enumerate() {
+            let gate = Gate::new(|| 10);
+            act(&gate);
+            let before = gate.now();
+            assert_eq!(gate.go_on(true), goes_on, "{index}");
+            let expected = if goes_on { Allowed { is_on: true, is_muted: true, ..before } } else { before };
+            assert_eq!(gate.now(), expected, "{index}");
         }
     }
 

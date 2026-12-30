@@ -45,9 +45,9 @@ One picture of a transcript of two hours takes 0.6 ms of work while it grows and
 
 ## What may be heard
 
-`crates/steno/src/calls/borders.rs` plays sound in which every sample says when it was made and by which side. An owner starts, mutes, dictates and ends Calls at random moments, also while the disk is slow or before Talk heard the last key. The sound comes late, and Steno is busy or dies in between. The owner writes down what they did, with their own numbers for Calls, so the test never asks Steno. Afterwards the test reads every sample on the disk and every one that a model got. Each of them has to be from a moment that the owner allowed, and what is missing has to be a gap that the transcript shows.
+`crates/steno/src/calls/borders.rs` plays sound in which every sample says when it was made and by which side. An owner starts, mutes, dictates, ends Calls and quits at random moments, also while the disk is slow, while Steno starts again, or before Talk heard the last key. The sound comes late, and Steno is busy or dies in between. The owner writes down what they did, with their own numbers for Calls, so the test never asks Steno. Afterwards the test reads every sample on the disk and every one that a model got. Each of them has to be from a moment that the owner allowed, and what is missing has to be a gap that the transcript shows.
 
 - 150 of these owners, for 40 seconds or more each, gave no sample outside and no hole inside. The normal test plays 20.
-- Two rules were broken on purpose, one at a time, and the test noticed both: a click counts from its own moment while the disk is busy, and every press of the key to talk waits for its own answer.
+- Three rules were broken on purpose, one at a time, and the test noticed each: a click counts from its own moment while the disk is busy, every press of the key to talk waits for its own answer, and a Call goes on after a restart only when the owner did nothing in the meantime.
 - A border takes 10 milliseconds more than the click on each side, because every device and the echo canceller blend neighbouring samples.
 - The moment of a click is when Steno's window gets it from macOS. While the window is busy, that can be some milliseconds after the finger.

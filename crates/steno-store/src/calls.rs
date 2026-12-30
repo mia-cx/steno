@@ -391,18 +391,19 @@ impl Speakers {
         format!("Speaker {}{place}", person.number + 1)
     }
 
-    /// These with another name for somebody, without a store. An empty one takes the name away.
+    /// The same as [`Store::name_speaker`], without a store. An empty name takes the last one away.
     pub fn with_name(mut self, speaker: SpeakerId, name: &str) -> Self {
-        let person = self.person(speaker);
-        self.names.retain(|named, _| *named != speaker && *named != person);
-        self.names.extend((!name.is_empty()).then(|| (person, name.to_owned())));
+        self.names.insert(self.person(speaker), name.to_owned());
         self
     }
 
-    /// These with somebody as the same person as another one, or on their own again, without a store.
+    /// The same as [`Store::join_speakers`], or without a person as [`Store::split_speaker`], without a store.
     pub fn with_person(mut self, speaker: SpeakerId, person: Option<SpeakerId>) -> Self {
-        self.people.remove(&speaker);
-        self.people.extend(person.map(|person| (speaker, self.person(person))).filter(|(one, other)| one != other));
+        match person.map(|person| self.person(person)) {
+            Some(person) if person == speaker => {}
+            Some(person) => drop(self.people.insert(speaker, person)),
+            None => drop(self.people.remove(&speaker)),
+        }
         self
     }
 

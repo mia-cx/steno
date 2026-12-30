@@ -3,6 +3,7 @@ use super::{parts::*, *};
 use crate::made_up::{Keys, WORD, WORDS, hear, say};
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     path::PathBuf,
     sync::{
         Arc,
@@ -18,6 +19,9 @@ use tempfile::TempDir;
 /// This person's tones are louder than those of the first one.
 const LOUDER: f32 = 2.;
 
+/// Something that happens once, to this.
+pub type Once<T> = Box<dyn FnOnce(&T)>;
+
 pub struct Fake {
     pub answers: VecDeque<Input>,
     pub time: SystemTime,
@@ -27,6 +31,9 @@ pub struct Fake {
     pub knows_people: bool,
     /// The end of a recording only comes when the test says so.
     pub is_late: bool,
+    /// Something happens when somebody asks for the time, after this many times more.
+    pub happens: RefCell<Option<(u32, Once<Gate>)>>,
+    gate: Arc<Gate>,
     /// Steno may not record.
     pub is_forbidden: bool,
     pub is_app_open: bool,
@@ -118,6 +125,14 @@ impl Fake {
 
 impl Parts for Fake {
     fn time(&self) -> SystemTime {
+        let happens = self.happens.take().and_then(|(left, act)| match left {
+            0 => Some(act),
+            _ => {
+                self.happens.replace(Some((left - 1, act)));
+                None
+            }
+        });
+        happens.into_iter().for_each(|act| act(&self.gate));
         self.time
     }
 
@@ -277,7 +292,7 @@ pub struct Room {
     /// The app dies after hearing this many more things.
     pub dies_after: Option<usize>,
     /// What happens at the next start, once the store is open.
-    pub before_start: Option<Box<dyn FnOnce()>>,
+    pub before_start: Option<Once<Fake>>,
     /// A Call couldn't start.
     pub has_failed: bool,
     /// Somebody else sits at the microphone.
@@ -327,7 +342,11 @@ impl Room {
 
     pub fn start(&mut self) {
         self.clock.store(self.now.as_nanos() as u64, Ordering::Relaxed);
+        let clock = self.clock.clone();
+        let gate = Arc::new(Gate::new(move || clock.load(Ordering::Relaxed)));
         let fake = Fake {
+            happens: RefCell::default(),
+            gate: gate.clone(),
             answers: VecDeque::new(),
             time: self.time(),
             clock: self.clock.clone(),
@@ -363,11 +382,9 @@ impl Room {
         });
         assert!(is_free, "the last Steno still runs");
         let log = Log::to(self.folder.path().join("steno.log"));
-        let clock = self.clock.clone();
-        let gate = Arc::new(Gate::new(move || clock.load(Ordering::Relaxed)));
         let mut calls = Calls::new(fake, store, self.settings.clone(), log, gate);
         self.seen = None;
-        self.before_start.take().into_iter().for_each(|happens| happens());
+        self.before_start.take().into_iter().for_each(|happens| happens(&calls.desk.parts));
         calls.start(self.now);
         self.calls = Some(calls);
         self.answer();
