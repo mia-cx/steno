@@ -126,7 +126,7 @@ impl Recording {
     /// at the same moment without waiting: the callback goes away after the last of it, and with it a channel that it
     /// sends to.
     pub fn stop(self) {
-        self.0.stop();
+        self.0.stop(now());
     }
 }
 

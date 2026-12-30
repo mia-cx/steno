@@ -89,25 +89,25 @@ impl Hearing {
         self.threads.push(std::thread::spawn(move || hear(began, &stop_at, source, on_event)));
     }
 
-    /// Ends it now, and waits until everything has come out. That takes up to 0.2 seconds, or as long as the callbacks
-    /// need for what they still get.
-    pub fn stop(mut self) {
-        self.end();
+    /// Ends it at this moment, now or a little earlier, and waits until everything has come out. That takes up to 0.2
+    /// seconds, or as long as the callbacks need for what they still get.
+    pub fn stop(mut self, at: u64) {
+        self.end(at);
         for thread in std::mem::take(&mut self.threads) {
             // It only panics when a callback does, and that is not a reason to panic here as well.
             let _ = thread.join();
         }
     }
 
-    fn end(&self) {
+    fn end(&self, at: u64) {
         // Only the first time counts.
-        let _ = self.stop_at.compare_exchange(0, now(), Ordering::Relaxed, Ordering::Relaxed);
+        let _ = self.stop_at.compare_exchange(0, at, Ordering::Relaxed, Ordering::Relaxed);
     }
 }
 
 impl Drop for Hearing {
     fn drop(&mut self) {
-        self.end();
+        self.end(now());
     }
 }
 
@@ -331,7 +331,7 @@ pub mod tests {
         wait(600);
         change(Some((3, 48_000., 3)));
         wait(500);
-        hearing.stop();
+        hearing.stop(now());
 
         let events = events.lock().unwrap();
         let name = |event: &Event| if let Event::Device(name) = event { Some(name.clone()) } else { None };
@@ -352,7 +352,7 @@ pub mod tests {
         let (hearing, events) = hear(Fake::new((5, 48_000., 1), number));
         wait(300);
         let stopped = now();
-        hearing.stop();
+        hearing.stop(now());
         let events = events.lock().unwrap();
         let first = chunks(&events)[0];
         // The device started within a few milliseconds, and its very first sample is there.
