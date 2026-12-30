@@ -17,8 +17,9 @@ Claire made these so the build could go on. Each one is easy to change. Say whic
 8. **After the Call** the Notes and Artifacts get one last pass over the full transcript.
 9. **Voices** are not remembered between Calls, because a stored voice is biometric data. You name a Speaker once per Call.
 10. **Artifacts** start with Markdown documents. Whiteboards follow, and then PDF as an export.
+11. **Dictating during a Call:** Steno can't see yet whether you are muted in Teams. Until it can, what you dictate stays out of the Call, even when you are not muted.
 
 ## iPhone
 
-11. A dictated note is called a **Memo**, because "Notes" already means the running page in a Call.
-12. A Memo goes to a new note in one Obsidian folder unless you choose the daily note, the cursor, or Apple Notes.
+12. A dictated note is called a **Memo**, because "Notes" already means the running page in a Call.
+13. A Memo goes to a new note in one Obsidian folder unless you choose the daily note, the cursor, or Apple Notes.
