@@ -329,6 +329,21 @@ impl Store {
 }
 
 impl Speakers {
+    /// These with another name for somebody, without a store. An empty one takes the name away.
+    pub fn with_name(mut self, speaker: SpeakerId, name: &str) -> Self {
+        let person = self.person(speaker);
+        self.names.retain(|named, _| *named != speaker && *named != person);
+        self.names.extend((!name.is_empty()).then(|| (person, name.to_owned())));
+        self
+    }
+
+    /// These with somebody as the same person as another one, or on their own again, without a store.
+    pub fn with_person(mut self, speaker: SpeakerId, person: Option<SpeakerId>) -> Self {
+        self.people.remove(&speaker);
+        self.people.extend(person.map(|person| (speaker, self.person(person))).filter(|(one, other)| one != other));
+        self
+    }
+
     /// The one Speaker that stands for this person.
     pub fn person(&self, mut speaker: SpeakerId) -> SpeakerId {
         // This ends, because `join_speakers` never makes a circle.
