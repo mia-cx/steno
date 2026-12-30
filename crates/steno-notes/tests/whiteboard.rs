@@ -509,6 +509,26 @@ fn a_big_board_still_fits() {
     assert_eq!(all(&canvas(&board), "nodes").len(), 399);
 }
 
+/// They begin with an empty field, and an empty box isn't worth a place in a request.
+#[test]
+fn a_box_stays_in_the_request_while_the_owner_types_in_it() {
+    let (turns, notes) = (turns(&TALK), Notes::default());
+    let mut board = Whiteboard::new("everything");
+    let request = board.next(&call(&turns[..1]), &notes).unwrap();
+    let boxes: Vec<_> = (0..400).map(|number| format!("n{number}: Part {number} of something else")).collect();
+    let mut boxes: Vec<_> = boxes.iter().map(String::as_str).collect();
+    boxes[200] = "n200: The old building";
+    board.take(&request, &answer(&boxes, &[], &[])).unwrap();
+    let mut file = canvas(&board);
+    let building =
+        file["nodes"].as_array_mut().unwrap().iter_mut().find(|node| words(node) == "The old building").unwrap();
+    building["text"] = "".into();
+    let id = building["id"].as_str().unwrap().to_owned();
+    board.edit(&file.to_string(), Some([id, "The old building".into()])).unwrap();
+    let request = board.next(&call(&turns), &notes).unwrap();
+    assert!(request.text.contains("| The old building\n"), "{}", request.text);
+}
+
 /// The name of a group stands behind each of its boxes, so fewer of them fit than their texts alone say.
 #[test]
 fn a_box_that_was_not_shown_has_no_number() {

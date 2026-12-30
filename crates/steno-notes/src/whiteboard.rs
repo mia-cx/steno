@@ -159,7 +159,8 @@ impl Whiteboard {
         let size = self.show(&all, usize::MAX).0.len().min(share);
         let (notes, part) = artifact::next(call, notes, &self.reader, DRAW.len() + self.asked.len() + size)?;
         let part_text = part.show();
-        let texts = self.canvas.nodes.iter().map(|node| if node.is_box() { node.words() } else { "" });
+        let texts =
+            self.canvas.nodes.iter().map(|node| if node.is_box() { self.done(&node.id, node.words()) } else { "" });
         let boxes = artifact::about(&texts.collect::<Vec<_>>(), &part_text, share / 2);
         let (board, boxes) = self.show(&boxes, share);
         let text = artifact::changes("whiteboard", &self.asked, &board, &notes, &part_text, call.language());
