@@ -4,11 +4,11 @@ Steno is one app for autocomplete, dictation and call transcription. The three s
 
 ## Current state
 
-Talk works on the Mac from key press to text, and the owner is trying it. The iPhone app is built and has not run on a phone yet. The parts of a Call are ready, and its window is being made. Tab can show its suggestion and still has to be joined to its model in the app.
+Talk and Calls work on the Mac with made-up sound, and the owner tries them with a real microphone and a real call. The iPhone app is built and has not run on a phone yet. Tab can show its suggestion and still has to be joined to its model in the app.
 
 The parts and the rules between them are in [docs/architecture.md](docs/architecture.md), and each piece of work is an issue labelled `slice`. Product choices that the owner still has to check are in [QUESTIONS.md](QUESTIONS.md).
 
-Next come the Call window, Tab in the app, and then whiteboards, PDF and automatic Speaker names. Training Tab on the owner's writing waits for a test of whether it helps ([issue 25](https://github.com/mia-cx/steno/issues/25)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
+Next come Tab in the app, and then whiteboards, PDF and automatic Speaker names. Training Tab on the owner's writing waits for a test of whether it helps ([issue 25](https://github.com/mia-cx/steno/issues/25)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
 
 ## Direction
 
@@ -88,7 +88,7 @@ Next come the Call window, Tab in the app, and then whiteboards, PDF and automat
 - Discord servers use a bot hosted on Textile, which already sends each Speaker's audio separately. Discord audio passes through Textile and is not stored there.
 - Steno tells the people in a Discord channel, in its own words, that it records and how long it keeps things. That message replaces Textile's default notice, and Textile's terms will require it to be truthful and verifiable ([Textile issue 249](https://github.com/mia-cx/textile/issues/249)).
 - Steno follows the call app's own mute. Muted speech stays out of the Call, so the owner can mute and dictate elsewhere. Unmuted speech goes in, also while dictating.
-- When Steno can't read the mute, it keeps recording, says so, and offers its own mute for that Call.
+- When Steno can't read the mute, it keeps recording, says so, and offers its own mute for that Call. Dictations stay out of the Call then.
 - Tab pauses during a Call only when memory is short. Notes then follow after the Call. Larger Macs keep everything on.
 - When a Call starts, Steno reminds the owner to tell people about the recording, with a sentence to paste into the chat. The reminder can be turned off.
 - After a crash, Steno reopens by itself, continues the same Call and marks the gap. It asks before quitting during a Call.
