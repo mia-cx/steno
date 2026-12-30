@@ -356,6 +356,40 @@ fn the_last_pass_reads_two_hours_in_parts_that_fit() {
     assert_eq!(notes.title, "Numbers");
 }
 
+/// The speech helper broke, and only gave the last words after a restart of the app.
+#[test]
+fn words_that_come_after_the_last_pass_get_into_the_notes() {
+    let (turns, lists) = (turns(&TRIP), WordLists::default());
+    let mut notes = Notes::default();
+    let early = call(&turns[..2], &lists);
+    let request = notes.after(&early).unwrap();
+    let lines = json!(vec![json!({ "from": [2], "replaces": "new", "text in English": "Meet on Thursday" }); 5]);
+    let mut found: Value = serde_json::from_str(&answer(json!([]), json!([]), lines)).unwrap();
+    found["outcome in English"] = "They meet on Thursday.".into();
+    notes.take(&request, &found.to_string()).unwrap();
+    let request = notes.after(&early).unwrap();
+    notes.take(&request, &entries(&[(&["N1", "N2"], "yes")])).unwrap();
+    let request = notes.after(&early).unwrap();
+    notes.take(&request, r#"{"title": "Thursday", "summary": "They meet on Thursday."}"#).unwrap();
+    assert!(notes.after(&early).is_none());
+
+    let mut notes: Notes = serde_json::from_str(&serde_json::to_string(&notes).unwrap()).unwrap();
+    let whole = call(&turns, &lists);
+    let request = notes.after(&whole).unwrap();
+    assert!(request.text.split_once("New:\n").unwrap().1.starts_with("3. Ann: Wait"));
+    let found = decision(&request, "Friday is even", "new", "Meet on Friday");
+    notes.take(&request, &found.replacen('{', r#"{"outcome in English": "It becomes Friday.","#, 1)).unwrap();
+    let request = notes.after(&whole).unwrap();
+    notes.take(&request, &entries(&[(&["N1", "N3", "N4", "N5", "N6"], "yes")])).unwrap();
+    let request = notes.after(&whole).unwrap();
+    assert!(
+        request.text.contains("Summary so far: They meet on Thursday.") && request.text.contains("It becomes Friday.")
+    );
+    notes.take(&request, r#"{"title": "Friday", "summary": "They meet on Friday."}"#).unwrap();
+    assert!(notes.after(&whole).is_none());
+    assert_eq!((texts(&notes), notes.title.as_str()), (vec!["Meet on Friday".into()], "Friday"));
+}
+
 #[test]
 fn writes_in_the_language_that_was_spoken_most_and_spells_terms_like_the_dictionary() {
     let turns = turns(&[
@@ -561,6 +595,35 @@ fn joined_lines_say_what_was_said_last() {
     let line = &notes.lines()[0];
     assert_eq!((line.id.to_string().as_str(), line.at), ("N1", 3 * MINUTE));
     assert_eq!((line.turns.len(), line.turns.last()), (3, Some(&id(3))));
+}
+
+/// The line that was said last names nobody, and it was found first. Lee was named after Kim.
+#[test]
+fn joined_lines_keep_the_name_that_was_said_last() {
+    let turns = turns(&[
+        "Ann: Kim, can you print the flyers for us?",
+        "Bo: Lee has the big printer, so Lee prints the flyers.",
+        "Ann: Fine. The flyers have to be printed on Friday.",
+        "Bo: And the hall, the food, the music and the lights are still open.",
+    ]);
+    let lists = WordLists::default();
+    let call = call(&turns, &lists);
+    let mut notes = Notes::default();
+    let request = notes.during(&call, 9 * MINUTE).unwrap();
+    let line = |from: u64, text, who| json!({ "from": [from], "replaces": "new", "text in English": text, "who": who, "when": "" });
+    let todos = json!([
+        line(4, "Book the hall", ""),
+        line(3, "Print the flyers on Friday", ""),
+        line(1, "Print some flyers", "Kim"),
+        line(2, "Print the flyers", "Lee"),
+        line(4, "Order the food", ""),
+    ]);
+    notes.take(&request, &answer(todos, json!([]), json!([]))).unwrap();
+    let request = notes.after(&call).unwrap();
+    notes.take(&request, &entries(&[(&["N4", "N3", "N2"], "yes")])).unwrap();
+    assert_eq!(texts(&notes), ["Book the hall", "Print the flyers on Friday (Lee)", "Order the food"]);
+    let line = &notes.lines()[1];
+    assert_eq!((line.id.to_string().as_str(), &line.turns[..]), ("N2", &[id(0), id(1), id(2)][..]));
 }
 
 /// A long turn on one side ends after a short, later one on the other side.
