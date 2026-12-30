@@ -26,6 +26,7 @@ unsafe extern "C" {
         context: *mut c_void,
         done: extern "C" fn(*mut c_void, i32, *const c_char),
     ) -> *mut c_void;
+    fn steno_model_wake(instructions: *const c_char);
     fn steno_model_stop(answering: *mut c_void);
 }
 
@@ -37,6 +38,19 @@ pub fn state() -> State {
         3 => State::Downloading,
         _ => State::NotOnThisMac,
     }
+}
+
+/// Gets the model ready for a question with these instructions, and returns at once. After 5 seconds without work it
+/// falls asleep, and then its next answer takes half a second longer. So call this every few seconds while a question is
+/// about to come.
+pub fn wake(instructions: &str) {
+    // SAFETY: Swift copies the text before it returns.
+    unsafe { steno_model_wake(text(instructions).as_ptr()) }
+}
+
+/// C ends a text at a zero byte, and no real text has one.
+fn text(text: &str) -> CString {
+    CString::new(text.replace('\0', "")).expect("has no zero bytes")
 }
 
 /// An answer that is being made. Dropping it stops the model.
@@ -59,8 +73,6 @@ pub fn ask(
     prompt: &str,
     on_answer: impl FnOnce(Result<String, Error>) + Send + 'static,
 ) -> Answering {
-    // C ends a text at a zero byte, and no real text has one.
-    let text = |text: &str| CString::new(text.replace('\0', "")).expect("has no zero bytes");
     let (instructions, prompt) = (text(instructions), text(prompt));
     let context = Box::into_raw(Box::new(Box::new(on_answer) as OnAnswer));
     // SAFETY: Swift copies both texts before it returns, and gives `context` to `done` exactly once.
