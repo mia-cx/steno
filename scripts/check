@@ -2,6 +2,11 @@
 # Everything that has to pass before a merge. Name crates to check only those: scripts/check steno-core
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A test once filled the queue of a real printer. Nothing here goes near one.
+if git grep -nIE '(NS|PM)Print|(^|[^[:alnum:]_])lpr?([^[:alnum:]_]|$)' -- ':!scripts/check'; then
+  echo "This can reach a printer." >&2
+  exit 1
+fi
 packages=()
 for name in "$@"; do packages+=(-p "$name"); done
 if (( $# )); then

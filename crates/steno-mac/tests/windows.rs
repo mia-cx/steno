@@ -1274,6 +1274,9 @@ fn pdf() {
         .collect();
     let is_ours = fonts.iter().any(|font| font.contains("SFNS")) && fonts.iter().all(|font| !font.contains("Times"));
     check("in the font of the window", is_ours, fonts);
+    let is_paper =
+        ["595 842", "612 792"].iter().any(|size| String::from_utf8_lossy(&file).contains(&format!("[0 0 {size}]")));
+    check("on A4 or Letter", is_paper, file.len());
     let (first, last) = (text.first().cloned().unwrap_or_default(), text.last().cloned().unwrap_or_default());
     check(
         "with the first words on the first page",
