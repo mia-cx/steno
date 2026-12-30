@@ -20,7 +20,7 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
@@ -182,15 +182,21 @@ struct MayWrite {
     is_recording: Arc<AtomicBool>,
     /// When somebody last held the key to talk.
     recorded: Mutex<Instant>,
+    /// When the text went out. From then on it is out as far as the owner knows, also when the app refuses it and it is
+    /// pasted instead.
+    out: OnceLock<Instant>,
     inbox: Sender<Input>,
 }
 
 impl Permit for MayWrite {
     fn is_wanted(&self) -> bool {
-        self.writing.load(Ordering::SeqCst) == self.id
+        self.out.get().is_some() || self.writing.load(Ordering::SeqCst) == self.id
     }
 
     fn waits(&self) -> bool {
+        if let Some(out) = self.out.get() {
+            return out.elapsed() < LET_GO;
+        }
         let mut recorded = self.recorded.lock().expect("no panic inside");
         if self.is_recording.load(Ordering::SeqCst) {
             *recorded = Instant::now();
@@ -199,8 +205,12 @@ impl Permit for MayWrite {
     }
 
     fn goes(&self) -> bool {
+        if self.out.get().is_some() {
+            return true;
+        }
         let is_wanted = self.writing.compare_exchange(self.id, OUT, Ordering::SeqCst, Ordering::SeqCst).is_ok();
         if is_wanted {
+            let _ = self.out.set(Instant::now());
             let _ = self.inbox.send(Input::Writing { id: self.id });
         }
         is_wanted
@@ -329,6 +339,7 @@ impl World for Mac {
             writing: self.writing.clone(),
             is_recording: self.is_recording.clone(),
             recorded: Mutex::new(Instant::now()),
+            out: OnceLock::new(),
             inbox: self.inbox.clone(),
         };
         let (places, inbox) = (self.places.clone(), self.inbox.clone());
@@ -588,6 +599,27 @@ mod tests {
     fn the_language_of_a_piece_has_an_english_name() {
         assert_eq!(language("Wij hebben gisteren vastgesteld dat de planning niet klopt.").as_deref(), Some("Dutch"));
         assert_eq!(language("That means we have to move the deadline.").as_deref(), Some("English"));
+    }
+
+    /// The app can refuse a dictated text at the last moment. It is pasted then, whatever happened meanwhile.
+    #[test]
+    fn a_text_that_went_out_isnt_stopped_any_more() {
+        let (inbox, heard) = channel();
+        let writing = Arc::new(AtomicU64::new(7));
+        let permit = |id| MayWrite {
+            id,
+            writing: writing.clone(),
+            is_recording: Arc::default(),
+            recorded: Mutex::new(Instant::now()),
+            out: OnceLock::new(),
+            inbox: inbox.clone(),
+        };
+        let (first, other) = (permit(7), permit(8));
+        assert!(first.is_wanted() && first.goes() && !other.goes());
+        writing.store(9, Ordering::SeqCst);
+        first.is_recording.store(true, Ordering::SeqCst);
+        assert!(first.is_wanted() && first.waits() && first.goes());
+        assert_eq!(heard.try_iter().count(), 1, "the bar hears it once");
     }
 
     #[test]

@@ -26,6 +26,9 @@ pub trait Parts {
     fn show(&mut self, text: Option<(String, Box<Around>)>, number: u64);
     /// Writes in this place, when nothing changed there, and gives [`Input::Written`](super::Input::Written).
     fn write(&mut self, text: String, place: Self::Place, key: KeyPress);
+    /// Takes the permission for the write that is out back, for good. If there is one and its text isn't in the field yet,
+    /// it never gets there.
+    fn call_off(&mut self);
     /// The app gets its key after all.
     fn give_back(&mut self, key: KeyPress);
 
@@ -56,6 +59,8 @@ pub struct KeyPress {
     pub take: Take,
     /// Which text it is for, see [`Parts::show`].
     pub number: u64,
+    /// All that showed at the press.
+    pub text: String,
     pub real: Option<Taken>,
 }
 

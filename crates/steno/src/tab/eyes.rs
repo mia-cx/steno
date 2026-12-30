@@ -23,7 +23,7 @@ pub trait Fields: Send + Sync + 'static {
     /// The field with the cursor. For a password field this is an error, before any of its text is read.
     fn find(&self) -> Result<Self::Field, Refusal>;
     fn app_of(&self, field: &Self::Field) -> App;
-    /// The text at the cursor. Also an error when it is a password field by the time that this is done.
+    /// The text at the cursor. An error when it is a password field, right before its text is read and right after.
     fn read(&self, field: &mut Self::Field) -> Result<Around, Refusal>;
 }
 
@@ -74,19 +74,28 @@ impl<F: Fields> Eyes<F> {
         self.gate().rules.as_ref()?;
         let app = self.fields.front();
         let what = match &app {
-            Some(app) if self.may_see(&app.id) => self.read(app),
+            Some(app) if self.may_see(&app.id) => self.read(app, number),
             _ => What::Elsewhere,
         };
-        (self.gate().since <= number).then_some(Seen { number, app, what })
+        self.is_current(number).then_some(Seen { number, app, what })
     }
 
-    fn read(&self, app: &AppRule) -> What<F::Field> {
+    /// Whether a look with this number still goes by the rules of now.
+    fn is_current(&self, number: u64) -> bool {
+        self.gate().since <= number
+    }
+
+    fn read(&self, app: &AppRule, number: u64) -> What<F::Field> {
         let read = || {
             let mut field = self.fields.find()?;
             let there = self.fields.app_of(&field);
             // Another app can have come to the front since.
             if there.id != app.id {
                 return Err(Refusal::AppChanged);
+            }
+            // Finding it can take a while, and this is the last moment before its text is read.
+            if !self.is_current(number) || !self.may_see(&app.id) {
+                return Err(Refusal::Stopped);
             }
             let around = self.fields.read(&mut field)?;
             Ok((there, field, around))

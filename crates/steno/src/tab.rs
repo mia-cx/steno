@@ -21,7 +21,7 @@ use std::{
     sync::mpsc::{Receiver, RecvTimeoutError},
     time::{Duration, Instant, SystemTime},
 };
-use steno_mac::{Around, Destination, Insertion};
+use steno_mac::{Around, Destination, Insertion, Take};
 use steno_store::{Error, Store};
 use steno_tab::{
     Context, Field, How, Learned, MAX_TOKENS, PAUSE, Passage, Place, Question, Step, Style, Tab, clean, describe_voice,
@@ -38,6 +38,8 @@ const LATEST: usize = 200;
 const MOST: usize = 5_000;
 /// An accepted text that is deleted within this many seconds was a mistake.
 const UNDONE: f64 = 5.;
+/// A key waits no longer than this for the write and the look before it, and then nothing shows and the keys are free.
+const HANGS: Duration = Duration::from_millis(500);
 /// How often it looks whether there is memory, and whether StenoTab runs.
 const LOOK: Duration = Duration::from_secs(2);
 /// Tab only comes back when nobody needed its memory for this long. Its own model leaving can be what made room.
@@ -97,8 +99,11 @@ pub struct Tabs<P: Parts> {
     spot: Option<P::Place>,
     /// The only write that is out. No other one begins, and no look counts, before it is certain how that went.
     writing: Option<Writing>,
-    /// Keys that wait for it.
+    /// Keys that wait for it and for the look after it, and until when.
     pressed: VecDeque<KeyPress>,
+    waits_until: Option<Duration>,
+    /// The suggestion isn't for what is in the field now, or nobody knows. The next look tells.
+    is_hidden: bool,
 
     /// The place of the field with the cursor, and its name.
     place: Option<(String, Place)>,
@@ -133,8 +138,6 @@ struct Writing {
     field: String,
     /// What is in the field without it and with it.
     texts: [Field; 2],
-    /// The owner does something else meanwhile.
-    is_disturbed: bool,
 }
 
 /// A question on its way to the model and back.
@@ -176,6 +179,8 @@ impl<P: Parts> Tabs<P> {
             spot: None,
             writing: None,
             pressed: VecDeque::new(),
+            waits_until: None,
+            is_hidden: false,
             place: None,
             preface: None,
             asking: Vec::new(),
@@ -220,7 +225,7 @@ impl<P: Parts> Tabs<P> {
             Asked::Waits(until) => Some(until),
             _ => None,
         });
-        waits.chain(self.ready_at).chain(self.is_wanted().then_some(self.looks_at)).min()
+        waits.chain(self.waits_until).chain(self.ready_at).chain(self.is_wanted().then_some(self.looks_at)).min()
     }
 
     /// Whether the owner turned Tab on, and it has what it needs.
@@ -277,6 +282,7 @@ impl<P: Parts> Tabs<P> {
         self.text.clear();
         (self.around, self.spot, self.place, self.preface, self.ready_at) = (None, None, None, None, None);
         self.turn += 1;
+        self.parts.call_off();
         for asking in self.asking.drain(..).filter(|asking| asking.step == Asked::Runs) {
             self.parts.stop(asking.question.id);
         }
@@ -306,6 +312,11 @@ impl<P: Parts> Tabs<P> {
         }
         if self.look_around(now) {
             self.follow();
+        }
+        if self.waits_until.take_if(|until| *until <= now).is_some() {
+            // Nobody who pressed a key so long ago still means this place.
+            self.pressed.clear();
+            self.is_hidden = true;
         }
         self.write(now);
         self.go_on(now);
@@ -368,8 +379,9 @@ impl<P: Parts> Tabs<P> {
         };
         if let Some(writing) = &mut self.writing {
             if writing.field != focus.id || !writing.texts.contains(&focus.field) {
-                writing.is_disturbed = true;
+                self.is_hidden = true;
                 self.turn += 1;
+                self.parts.call_off();
             }
             return;
         }
@@ -381,6 +393,7 @@ impl<P: Parts> Tabs<P> {
             self.turn += 1;
         }
         (self.around, self.spot) = (Some(around), Some(place));
+        (self.waits_until, self.is_hidden) = (None, false);
         self.place = Some((focus.id.clone(), focus.place.clone()));
         let text = focus.field.text();
         let step = self.tab.read(*focus, time);
@@ -500,8 +513,9 @@ impl<P: Parts> Tabs<P> {
     fn write(&mut self, now: Duration) {
         let time = self.parts.time();
         while let Some(key) = self.pressed.pop_front() {
-            let is_for_this = key.number == self.turn && self.around.is_some();
-            let left = self.tab.focus().filter(|_| is_for_this && self.tab.suggestion().is_some());
+            let is_there = key.number == self.turn && self.around.is_some() && !self.is_hidden;
+            let is_for_this = is_there && self.tab.suggestion().is_some_and(|left| left.starts_with(&key.text));
+            let left = self.tab.focus().filter(|_| is_for_this);
             let Some(old) = left.map(|focus| focus.field.clone()) else {
                 self.parts.give_back(key);
                 continue;
@@ -510,14 +524,18 @@ impl<P: Parts> Tabs<P> {
             if self.spot.is_none() {
                 return self.pressed.push_front(key);
             }
-            let taken = match key.take {
-                steno_mac::Take::Word => self.tab.take_word(time),
-                steno_mac::Take::All => self.tab.take_all(time),
-            };
+            let taken = self.tab.take_shown(&key.text, key.take == Take::All, time);
             let (taken, place) = taken.zip(self.spot.take()).expect("there is a suggestion and a place");
+            self.waits_until = Some(now + HANGS);
+            // Somebody quick pressed the next one while this word still showed.
+            for key in &mut self.pressed {
+                if let Some(rest) = key.text.strip_prefix(&taken.text) {
+                    key.text = rest.into();
+                }
+            }
             let focus = self.tab.focus().expect("a field");
             let texts = [old, focus.field.clone()];
-            self.writing = Some(Writing { field: focus.id.clone(), texts, is_disturbed: false });
+            self.writing = Some(Writing { field: focus.id.clone(), texts });
             self.parts.write(taken.text, place, key);
             self.take(Step { ask: taken.ask, learned: Vec::new() }, now);
         }
@@ -529,7 +547,7 @@ impl<P: Parts> Tabs<P> {
             self.turn += 1;
         }
         match result {
-            Insertion::Confirmed => {}
+            Insertion::Confirmed => self.tab.write_confirmed(),
             Insertion::Refused(_) => {
                 self.tab.write_failed();
                 self.parts.give_back(key);
@@ -544,8 +562,7 @@ impl<P: Parts> Tabs<P> {
     }
 
     fn show(&mut self) {
-        let is_disturbed = self.writing.as_ref().is_some_and(|writing| writing.is_disturbed);
-        let around = self.around.as_ref().filter(|_| !is_disturbed);
+        let around = self.around.as_ref().filter(|_| !self.is_hidden);
         // The place can move while the text stays, so it is shown again after every look.
         let shown = self.tab.suggestion().zip(around).map(|(text, around)| (text.to_owned(), around.clone()));
         if shown.is_some() || self.is_shown {
@@ -562,12 +579,12 @@ impl<P: Parts> Tabs<P> {
                     self.taken.push(passage);
                     continue;
                 }
-                Learned::Suggestion(passage) => {
-                    if passage.how == How::Undone {
-                        self.taken.pop_if(|last| last.text == passage.text);
-                    }
-                    Learned::Suggestion(passage)
+                // It only takes the accepted text away. Nobody typed that.
+                Learned::Suggestion(passage) if passage.how == How::Undone => {
+                    self.taken.pop_if(|last| last.text == passage.text);
+                    continue;
                 }
+                Learned::Suggestion(passage) => Learned::Suggestion(passage),
                 Learned::Wrote(episode) => Learned::Wrote(episode.only_typed()),
             };
             if self.settings.learns_typing {

@@ -25,6 +25,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Sender, SyncSender, sync_channel},
     },
     thread,
@@ -53,14 +54,15 @@ const RIVAL: &str = "cx.mia.stenotab";
 
 thread_local! {
     static SCREEN: RefCell<Option<Screen>> = const { RefCell::new(None) };
+    /// The number and the text of the suggestion that shows. A key looks here at the very moment that it is pressed, when
+    /// the screen can be busy.
+    static SHOWN: RefCell<(u64, String)> = const { RefCell::new((0, String::new())) };
 }
 
 struct Screen {
     suggestion: Suggestion,
     /// Makes a browser say where its cursor is.
     web: Option<(App, WebCursor)>,
-    /// Which text the suggestion is for. A key that takes it says so.
-    number: u64,
     inbox: Sender<Input>,
 }
 
@@ -84,17 +86,18 @@ fn on_screen_after(time: Duration, work: impl FnOnce(&mut Screen) + Send + 'stat
 pub fn open_screen(shortcuts: Rc<Shortcuts>, inbox: Sender<Input>, mtm: MainThreadMarker) {
     let [all, word] = [ALL, WORD].map(|keys| keys.parse().expect("a shortcut"));
     let suggestion = Suggestion::new(shortcuts, all, word, mtm);
-    SCREEN.set(Some(Screen { suggestion, web: None, number: 0, inbox }));
+    SCREEN.set(Some(Screen { suggestion, web: None, inbox }));
 }
 
 /// Hears a press of a shortcut on the main thread. Says whether it was one of Tab's.
 pub fn hear_key(shortcut: Shortcut, press: Press) -> bool {
     let is_ours = [ALL, WORD].iter().any(|keys| keys.parse().is_ok_and(|ours: Shortcut| ours == shortcut));
     if is_ours {
+        let (number, text) = SHOWN.with_borrow(Clone::clone);
         // Soon, and not now: turning a key off reports its release from inside the call that turned it off.
         on_screen(move |screen| {
             if let Some(taken) = screen.suggestion.pressed(shortcut, press) {
-                let key = KeyPress { take: taken.take, number: screen.number, real: Some(taken) };
+                let key = KeyPress { take: taken.take, number, text, real: Some(taken) };
                 let (pressed, time) = deliver(&screen.inbox, key);
                 on_screen_after(time, move |screen| {
                     if let Some(taken) = pressed.take().and_then(|key| key.real) {
@@ -156,6 +159,8 @@ pub struct Mac {
     reader: SyncSender<()>,
     /// Shared with the main thread, which knows whether the suggestion really shows.
     watch: Arc<Mutex<Option<FieldWatch>>>,
+    /// Set once the write that is out was called off.
+    is_off: Arc<AtomicBool>,
     pub thinker: Thinker,
 }
 
@@ -173,12 +178,13 @@ impl Mac {
             }
         });
         let thinker = Thinker::new(links.texts.clone(), servers, log, links.inbox.clone());
-        Self { links, eyes, reader, watch: Arc::default(), thinker }
+        Self { links, eyes, reader, watch: Arc::default(), is_off: Arc::default(), thinker }
     }
 }
 
-/// Lets a suggestion out for as long as Tab may work in its app.
+/// Lets one suggestion out, for as long as Tab may work in its app and nobody called it off.
 struct MayWrite {
+    is_off: Arc<AtomicBool>,
     eyes: Arc<Eyes<Apps>>,
     app: String,
     until: Instant,
@@ -186,7 +192,7 @@ struct MayWrite {
 
 impl Permit for MayWrite {
     fn is_wanted(&self) -> bool {
-        self.eyes.may_see(&self.app)
+        !self.is_off.load(Ordering::SeqCst) && self.eyes.may_see(&self.app)
     }
 
     fn waits(&self) -> bool {
@@ -243,7 +249,6 @@ impl Parts for Mac {
             on_screen_after(Suggestion::LASTS, |screen| screen.suggestion.expire());
         }
         on_screen(move |screen| {
-            screen.number = number;
             let is_shown = match &text {
                 Some((text, around)) => screen.show(text, around, app),
                 None => {
@@ -251,6 +256,7 @@ impl Parts for Mac {
                     false
                 }
             };
+            SHOWN.set((number, text.filter(|_| is_shown).map(|(text, _)| text).unwrap_or_default()));
             if let Some(watch) = &*watch.lock().unwrap_or_else(PoisonError::into_inner) {
                 watch.set_shown(is_shown);
             }
@@ -259,11 +265,17 @@ impl Parts for Mac {
 
     fn write(&mut self, text: String, place: Destination, key: KeyPress) {
         let inbox = self.links.inbox.clone();
-        let (eyes, app) = (self.eyes.clone(), place.app().id.clone());
+        // One of its own, so that nothing that comes later can bring it back.
+        self.is_off = Arc::default();
+        let (is_off, eyes, app) = (self.is_off.clone(), self.eyes.clone(), place.app().id.clone());
         thread::spawn(move || {
-            let result = place.insert_if(&text, &MayWrite { eyes, app, until: Instant::now() + LET_GO });
+            let result = place.insert_if(&text, &MayWrite { is_off, eyes, app, until: Instant::now() + LET_GO });
             let _ = inbox.send(Input::Written { result, key });
         });
+    }
+
+    fn call_off(&mut self) {
+        self.is_off.store(true, Ordering::SeqCst);
     }
 
     fn give_back(&mut self, key: KeyPress) {
@@ -439,7 +451,7 @@ mod tests {
     #[test]
     fn a_key_goes_to_exactly_one_place() {
         let (inbox, engine) = channel();
-        let key = || KeyPress { take: Take::Word, number: 1, real: None };
+        let key = || KeyPress { take: Take::Word, number: 1, text: "word".into(), real: None };
         let (pressed, time) = deliver(&inbox, key());
         assert!(!time.is_zero() && pressed.take().is_some());
         // It wakes up too late.
@@ -451,6 +463,23 @@ mod tests {
         drop(engine);
         let (pressed, time) = deliver(&inbox, key());
         assert!(time.is_zero() && pressed.take().is_some());
+    }
+
+    /// Turning Tab off and on again gives a new permission, and not the old one back.
+    #[test]
+    fn a_write_that_was_called_off_stays_off() {
+        let eyes = Arc::new(Eyes::new(Apps));
+        let rules = || Some(Rules { others: true, ..Rules::default() });
+        eyes.allow(rules());
+        let is_off = Arc::<AtomicBool>::default();
+        let app = "com.apple.Notes".to_owned();
+        let permit = MayWrite { is_off: is_off.clone(), eyes: eyes.clone(), app, until: Instant::now() + LET_GO };
+        assert!(permit.is_wanted() && permit.goes());
+        eyes.allow(None);
+        assert!(!permit.is_wanted() && !permit.goes());
+        is_off.store(true, Ordering::SeqCst);
+        eyes.allow(rules());
+        assert!(!permit.is_wanted() && !permit.goes());
     }
 
     #[test]
