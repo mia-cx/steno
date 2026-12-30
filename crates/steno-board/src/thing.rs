@@ -1,8 +1,9 @@
 //! One thing on the board, as it is in the file. What this code doesn't know stays in it.
 
 use std::{
+    borrow::Cow,
     f64::consts::{FRAC_PI_2, PI},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 use serde::{Deserialize, Serialize};
@@ -16,15 +17,19 @@ use crate::{
 };
 
 /// A box, a line, a text and so on, with every field that the file has for it.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(from = "Map<String, Value>")]
 pub struct Thing {
-    #[serde(flatten)]
-    fields: Map<String, Value>,
+    /// Shared with its copies, because most changes leave nearly all of it alone.
+    fields: Arc<Map<String, Value>>,
+    /// The few fields that are different from those by now.
+    changed: Vec<(Cow<'static, str>, Value)>,
     /// Worked out when somebody asks for it, and kept until a field changes.
-    #[serde(skip)]
     drawn: Drawn,
 }
+
+/// With more changes than this, a thing gets fields of its own.
+const FEW: usize = 12;
 
 /// What it takes some time to read from the fields.
 #[derive(Debug, Default)]
@@ -40,19 +45,25 @@ struct Drawn {
 /// Whoever takes a copy wants to change something, so it starts without what was worked out.
 impl Clone for Thing {
     fn clone(&self) -> Self {
-        self.fields.clone().into()
+        Self { fields: self.fields.clone(), changed: self.changed.clone(), drawn: Drawn::default() }
     }
 }
 
 impl PartialEq for Thing {
     fn eq(&self, other: &Self) -> bool {
-        self.fields == other.fields
+        self.differing(other).next().is_none()
     }
 }
 
 impl From<Map<String, Value>> for Thing {
     fn from(fields: Map<String, Value>) -> Self {
-        Self { fields, drawn: Drawn::default() }
+        Self { fields: Arc::new(fields), ..Self::default() }
+    }
+}
+
+impl Serialize for Thing {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_map(self.all())
     }
 }
 
@@ -175,20 +186,59 @@ impl Thing {
 
     /// A field of the file.
     pub fn get(&self, field: &str) -> Option<&Value> {
-        self.fields.get(field)
+        let changed = self.changed.iter().find(|(other, _)| other == field);
+        changed.map(|(_, value)| value).or_else(|| self.fields.get(field))
     }
 
-    pub(crate) fn fields(&self) -> &Map<String, Value> {
-        &self.fields
+    /// All fields, in the order of the file.
+    pub(crate) fn all(&self) -> impl Iterator<Item = (&str, &Value)> {
+        let new = self.changed.iter().map(|(field, value)| (field.as_ref(), value));
+        let new = new.filter(|(field, _)| !self.fields.contains_key(*field));
+        self.fields.iter().map(|(field, value)| (field.as_str(), self.get(field).unwrap_or(value))).chain(new)
     }
 
-    pub(crate) fn fields_mut(&mut self) -> &mut Map<String, Value> {
+    /// The fields that are not the same in both. One can come twice.
+    pub(crate) fn differing<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = &'a str> {
+        let shared = (!Arc::ptr_eq(&self.fields, &other.fields)).then_some([self, other]);
+        let fields = shared.into_iter().flatten().flat_map(|thing| thing.fields.keys().map(String::as_str));
+        let changed = [self, other].into_iter().flat_map(|thing| thing.changed.iter().map(|(field, _)| field.as_ref()));
+        fields.chain(changed).filter(|field| self.get(field) != other.get(field))
+    }
+
+    fn fields_mut(&mut self) -> &mut Map<String, Value> {
         self.drawn = Drawn::default();
-        &mut self.fields
+        let fields = Arc::make_mut(&mut self.fields);
+        fields.extend(self.changed.drain(..).map(|(field, value)| (field.into_owned(), value)));
+        fields
     }
 
-    pub(crate) fn set(&mut self, field: &str, value: impl Into<Value>) {
-        self.fields_mut().insert(field.into(), value.into());
+    pub(crate) fn set(&mut self, field: &'static str, value: impl Into<Value>) {
+        self.put(field.into(), value.into());
+    }
+
+    /// The same for a field that only the file knows.
+    pub(crate) fn put(&mut self, field: Cow<'static, str>, value: Value) {
+        self.drawn = Drawn::default();
+        if let Some((_, old)) = self.changed.iter_mut().find(|(other, _)| *other == field) {
+            *old = value;
+        } else if self.changed.len() < FEW && Arc::get_mut(&mut self.fields).is_none() {
+            self.changed.push((field, value));
+        } else {
+            self.fields_mut().insert(field.into_owned(), value);
+        }
+    }
+
+    /// Changes something inside of a field.
+    pub(crate) fn alter(&mut self, field: &'static str, change: impl FnOnce(&mut Value)) {
+        let mut value = self.get(field).cloned().unwrap_or_default();
+        change(&mut value);
+        self.set(field, value);
+    }
+
+    pub(crate) fn remove(&mut self, field: &str) {
+        if self.get(field).is_some() {
+            self.fields_mut().shift_remove(field);
+        }
     }
 
     pub fn text_of(&self, field: &str) -> &str {

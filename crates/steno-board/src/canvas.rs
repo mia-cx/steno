@@ -39,7 +39,7 @@ impl Drawing {
                 }
                 for (field, side) in ["startBinding", "endBinding"].into_iter().zip(sides) {
                     if let Some((_, parts)) = side {
-                        arrow.fields_mut()[field]["fixedPoint"] = json!(parts);
+                        arrow.alter(field, |end| end["fixedPoint"] = json!(parts));
                     }
                 }
             });

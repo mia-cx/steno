@@ -2,7 +2,7 @@
 //! they wrote, move what they put somewhere, or bring back what they threw away. One that somebody asked for something can.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -246,8 +246,9 @@ impl Board {
         // What they write again, they want again. So taking back a change leaves nothing behind.
         let is_written = |id: &&str| new.thing(id).is_some_and(|thing| !thing.kind().has_points()) && is_done(id);
         let written = changed.iter().filter(|id| is_written(id) && before(id) != new.words(id));
-        let written: Vec<_> = written.map(|id| new.words(id).to_owned()).collect();
-        self.removed.retain(|removed| !written.iter().any(|written| words(written) == words(removed)));
+        let written: Vec<_> = written.map(|id| new.words(id)).collect();
+        let written: HashSet<_> = written.iter().map(|written| words(written)).collect();
+        self.removed.retain(|removed| !written.contains(&words(removed)));
         for id in old.things().map(Thing::id).filter(|id| changed.contains(id) && is_done(id)) {
             let text = before(id);
             let is_arrow = old.thing(id).is_some_and(|thing| thing.kind().has_points());
