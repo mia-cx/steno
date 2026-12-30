@@ -42,3 +42,12 @@ The app was a debug build.
 ## The window
 
 One picture of a transcript of two hours takes 0.6 ms of work while it grows and scrolls, and the longest of 600 took 0.8 ms. A screen gives 8 ms or more. This is without the time of the graphics chip.
+
+## What may be heard
+
+`crates/steno/src/calls/borders.rs` plays sound in which every sample says when it was made. An owner starts, mutes, dictates and ends Calls at random moments, the sound comes late, and Steno is busy or dies in between. Afterwards the test reads every sample on the disk and every one that a model got. Each of them has to be from a moment that the owner allowed, and what is missing has to be a gap that the transcript shows.
+
+- 220 of these owners, for 40 seconds or more each, gave no sample outside and no hole inside. The normal test plays 20.
+- Six rules were broken on purpose, one at a time. The test noticed each of them. One was a click that counted 50 milliseconds late.
+- A border takes 10 milliseconds more than the click on each side, because every device and the echo canceller blend neighbouring samples.
+- The moment of a click is when Steno's window gets it from macOS. While the window is busy, that can be some milliseconds after the finger.
