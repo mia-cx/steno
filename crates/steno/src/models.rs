@@ -74,6 +74,8 @@ pub enum Package {
     Speakers,
     /// Makes the Notes of a Call.
     Notes,
+    /// Suggests how a text goes on.
+    Tab,
 }
 
 const MINISTRAL: ModelFile = ModelFile {
@@ -83,8 +85,15 @@ const MINISTRAL: ModelFile = ModelFile {
     sha256: "9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8",
 };
 
+const QWEN: ModelFile = ModelFile {
+    name: "Qwen3-1.7B-Base.Q4_K_M.gguf",
+    url: "https://huggingface.co/mradermacher/Qwen3-1.7B-Base-GGUF/resolve/7b0494b4ddf6e7aa1ca2da0b2f398be382dd0ea8/Qwen3-1.7B-Base.Q4_K_M.gguf",
+    bytes: 1_107_409_024,
+    sha256: "8b5d946a169e62dd49444be8858c8a7f06067573de990b2bc19380d3a260b5fa",
+};
+
 impl Package {
-    pub const ALL: [Self; 3] = [Self::Speech, Self::Speakers, Self::Notes];
+    pub const ALL: [Self; 4] = [Self::Speech, Self::Speakers, Self::Notes, Self::Tab];
 
     pub fn of(model: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|package| package.model() == model)
@@ -95,6 +104,7 @@ impl Package {
             Self::Speech => "Nemotron Labs Unified 0.6B",
             Self::Speakers => "Nemotron 3 Diarization",
             Self::Notes => "Ministral 3 3B 2512",
+            Self::Tab => "Qwen3 1.7B Base",
         }
     }
 
@@ -104,6 +114,7 @@ impl Package {
             Self::Speech => "Speech",
             Self::Speakers => "Tells people in a call apart",
             Self::Notes => "Notes of a call",
+            Self::Tab => "Suggestions of Tab",
         }
     }
 
@@ -122,6 +133,7 @@ impl Package {
             Self::Speech => &[ModelFile::WORDS, ModelFile::VOICE],
             Self::Speakers => &[ModelFile::SPEAKERS],
             Self::Notes => &[MINISTRAL],
+            Self::Tab => &[QWEN],
         }
     }
 }

@@ -28,12 +28,16 @@ impl Main {
             (Detail::Phones, "Phone numbers"),
             (Detail::Emails, "Email addresses"),
         ];
+        let state = self.state(cx);
+        let clipboard = if state.is_clipboard_closed && state.is_on(Switch::Read(Read::Clipboard)) {
+            "macOS asks before every look, so Tab leaves it alone until you allow it in System Settings"
+        } else {
+            ""
+        };
         let read = [
             (Read::Place, "Where I'm typing", "App, website and kind of text field"),
-            (Read::Screen, "Text in the window", "Needs Screen Recording"),
-            (Read::Clipboard, "Clipboard", ""),
+            (Read::Clipboard, "Clipboard", clipboard),
             (Read::Recent, "What I wrote recently", ""),
-            (Read::Similar, "Texts like this one", ""),
             (Read::Voice, "How I write", "Sentence length, capitals and punctuation"),
         ];
         let kept = [
@@ -42,7 +46,6 @@ impl Main {
             (Kept::CallSound, "Sound of Calls"),
             (Kept::Writing, "Writing that Tab learned from"),
         ];
-        let state = self.state(cx);
         let look = self.look;
         let empty = state.stored_bytes == 0;
         let detail = match state.export {
@@ -92,6 +95,7 @@ impl Main {
                 [
                     self.switch("Suggestions I accept", "", Switch::LearnSuggestions, cx),
                     self.switch("Everything I type", "", Switch::LearnTyping, cx),
+                    self.learned(state.learned, cx),
                 ],
             ));
         }
@@ -114,6 +118,23 @@ impl Main {
         self.look
             .row(name, detail, [toggle(name, on, &self.steno, move |on| Action::Set(switch, on))])
             .into_any_element()
+    }
+
+    /// What it is made of is private, so the window only says how much there is.
+    fn learned(&self, count: usize, cx: &Context<Self>) -> AnyElement {
+        let detail = match count {
+            0 => "Nothing yet".into(),
+            1 => "1 text".into(),
+            count => format!("{count} texts"),
+        };
+        let delete = push("delete learned", "Delete…")
+            .accessibility_label("Delete what Tab learned")
+            .disabled(count == 0)
+            .on_click(cx.listener(|this, _, window, cx| {
+                let what = "Tab starts again without your words and your way of writing.";
+                this.confirm_deleting("Delete what Tab learned?", what, "Delete", || Action::ForgetWriting, window, cx)
+            }));
+        self.look.row("What Tab learned", detail, [delete.into_any_element()]).into_any_element()
     }
 
     fn about_me(&self) -> AnyElement {
@@ -167,18 +188,32 @@ impl Main {
     }
 
     fn delete_everything(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let what = "Dictated texts, Calls and what Tab learned can't be brought back.";
+        let action = || Action::DeleteEverything;
+        self.confirm_deleting("Delete everything Steno saved?", what, "Delete All", action, window, cx);
+    }
+
+    fn confirm_deleting(
+        &self,
+        title: &'static str,
+        what: &'static str,
+        yes: &'static str,
+        action: fn() -> Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let steno = self.steno.clone();
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let steno = steno.clone();
             dialog
-                .title("Delete everything Steno saved?")
-                .description("Dictated texts, Calls and what Tab learned can't be brought back.")
-                .ok_text("Delete All")
+                .title(title)
+                .description(what)
+                .ok_text(yes)
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text("Cancel")
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
-                    steno.send(Action::DeleteEverything, cx);
+                    steno.send(action(), cx);
                     true
                 })
         });

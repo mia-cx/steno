@@ -52,6 +52,10 @@ pub struct State {
     pub server: Server,
     /// How the owner describes themself to Tab.
     pub about_me: String,
+    /// How many pieces of their writing Tab remembers.
+    pub learned: usize,
+    /// macOS would ask before every look at the clipboard, so Tab leaves it alone.
+    pub is_clipboard_closed: bool,
     pub call_folder: Option<PathBuf>,
     /// The Call that records now.
     pub call: Option<calls::Now>,
@@ -139,8 +143,12 @@ pub enum Now {
     /// Its model still has to be downloaded.
     NoModel,
     Ready,
-    /// Listening, recording or suggesting.
+    /// Listening or recording.
     Busy,
+    /// Tab waits until there is memory for it.
+    Paused,
+    /// StenoTab runs, and both would want the same keys.
+    StenoTab,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -168,10 +176,8 @@ pub enum AppSwitch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Context {
     Place,
-    Screen,
     Clipboard,
     Recent,
-    Similar,
     Voice,
 }
 
@@ -195,7 +201,6 @@ pub enum Permission {
     Apps,
     Microphone,
     AppSound,
-    Screen,
     /// Not a permission, but handled like one: macOS shows no suggestions of its own beside Tab's.
     QuietMac,
 }
@@ -291,6 +296,8 @@ pub enum Action {
     StopDownload(Package),
     SetServer(Server),
     SetAboutMe(String),
+    /// Deletes everything that Tab learned.
+    ForgetWriting,
     SetCallFolder(Option<PathBuf>),
     /// How many days to keep something. 0 is forever.
     Keep(Kept, u16),
@@ -384,6 +391,10 @@ impl State {
         self.lacks_permission() || self.modes.get(&Mode::Talk) == Some(&Now::NoModel)
     }
 
+    pub fn may_work(&self, mode: Mode) -> bool {
+        !self.mode_lacks_permission(mode)
+    }
+
     fn mode_lacks_permission(&self, mode: Mode) -> bool {
         !mode.needs().iter().all(|permission| self.granted.contains(permission))
     }
@@ -409,12 +420,17 @@ impl State {
             _ if self.mode_lacks_permission(mode) => "Needs Permission",
             (_, Now::Loading) => "Loading Model",
             (Mode::Talk, _) if self.is_shortcut_taken => "Another App Uses ⌥Space",
+            (Mode::Tab, Now::NoModel) if self.downloading.contains_key(&Package::Tab) => "Downloading Model",
+            (Mode::Tab, Now::NoModel) => "Needs a Model",
             (_, Now::NoModel) => "Needs Speech Model",
             (Mode::Talk, Now::Ready) => "Ready, Hold ⌥Space",
             (Mode::Talk, Now::Busy) => "Listening",
             (Mode::Call, _) => "Not Recording",
-            (Mode::Tab, Now::Ready) => "Ready",
-            (Mode::Tab, Now::Busy) => "Suggesting",
+            (Mode::Tab, Now::StenoTab) => "Quit StenoTab First",
+            (Mode::Tab, Now::Paused) if self.in_call() => "Paused During the Call",
+            (_, Now::Paused) => "Paused, Little Memory",
+            (Mode::Tab, _) => "Ready",
+            (Mode::Talk, Now::StenoTab) => unreachable!("only Tab has a rival"),
         }
     }
 
@@ -485,6 +501,7 @@ impl State {
             | Action::Correct(_)
             | Action::Export(..)
             | Action::Allow(_)
+            | Action::ForgetWriting
             | Action::TryAgain => {}
         }
     }

@@ -6,7 +6,10 @@
 //! export STENO_HELPER=<target>/release/steno-speech-helper STENO_MODELS=<folder> STENO_SOUNDS=<list of WAV files>
 //! ./scripts/cargo test -p steno real -- --ignored --nocapture --test-threads 1
 //! ```
-use super::{super::mac::Mac, *};
+use super::{
+    super::mac::{Mac, Paths},
+    *,
+};
 use crate::engine::world::World;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use std::{
@@ -90,6 +93,10 @@ impl World for Real {
     fn start_calls(&mut self, _: Store, _: calls::Settings, _: Vec<String>) {}
 
     fn tell_calls(&mut self, _: calls::Input) {}
+
+    fn start_tabs(&mut self, _: Store, _: crate::tab::Settings) {}
+
+    fn tell_tabs(&mut self, _: crate::tab::Input) {}
 
     fn guard(&mut self, _: bool) {}
 
@@ -175,7 +182,14 @@ impl Studio {
         let folders = Folders { store, models: models.clone(), log: Log::to(folder.path().join("steno.log")) };
         let keys = Arc::new(Keys::new(folder.path().join("keys")));
         let engine = thread::spawn(move || {
-            let mac = Mac::new(helper, models, PathBuf::from("/dev/null"), 0, Arc::default(), answers.clone(), window);
+            let mac = Mac::new(
+                Paths { helper, models, log: "/dev/null".into() },
+                0,
+                Arc::default(),
+                channel(),
+                answers.clone(),
+                window,
+            );
             let world = Real {
                 mac,
                 inbox: answers,

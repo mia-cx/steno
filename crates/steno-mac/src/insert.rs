@@ -2,7 +2,7 @@
 use crate::{
     ax::{Element, Write},
     clipboard::{Loan, Snapshot},
-    field::{Destination, Refusal},
+    field::{Destination, Refusal, beside},
 };
 use dispatch2::{MainThreadBound, run_on_main};
 use std::{
@@ -37,7 +37,8 @@ pub trait Permit: Sync {
     fn is_wanted(&self) -> bool;
     /// Whether to go on waiting while a key such as Option is down.
     fn waits(&self) -> bool;
-    /// Asked once, right before the text goes out. `false` is the same as not wanted.
+    /// Asked right before the text goes out. `false` is the same as not wanted. When the app refuses the text there, it is
+    /// pasted, and everything is asked again.
     fn goes(&self) -> bool;
 }
 
@@ -70,32 +71,28 @@ struct Before {
     around: (String, String),
 }
 
-/// How much of the text on each side is compared, in UTF-16 units.
-const SIDE: isize = 200;
-
 impl Before {
     /// `None` when the field can't be read. Then nothing written into it can be confirmed.
     fn look(field: &Element, selection: (isize, isize)) -> Option<Self> {
-        let around = Self::around(field, selection.0, selection.0 + selection.1)?;
+        let around = beside(field, selection.0, selection.0 + selection.1)?;
         Some(Self { field: field.clone(), selection, length: field.length()?, around })
     }
 
-    fn around(field: &Element, start: isize, end: isize) -> Option<(String, String)> {
-        Some((field.read(start - SIDE, start)?, field.read(end, end + SIDE)?))
-    }
-
-    /// Whether the text stands exactly where the selection was, with the cursor right behind it and everything around
-    /// it as before. The length tells a text that arrived from a cursor that only moved over the same words.
-    fn has_landed(&self, text: &str) -> Option<bool> {
+    /// How much was typed right behind the text already, in UTF-16 units, when the text stands exactly where the selection
+    /// was and everything around it is as before. The length tells a text that arrived from a cursor that only moved over
+    /// the same words.
+    fn has_landed(&self, text: &str) -> Option<isize> {
         let (start, count) = (self.selection.0, text.encode_utf16().count() as isize);
         let end = start + count;
-        let is_place =
-            self.field.selection()? == (end, 0) && self.field.length()? == self.length - self.selection.1 + count;
-        Some(
-            is_place
-                && is_alike(&self.field.read(start, end)?, text)
-                && Self::around(&self.field, start, end)? == self.around,
-        )
+        let (cursor, selected) = self.field.selection()?;
+        let typed = cursor - end;
+        let length = self.length - self.selection.1 + count + typed;
+        let is_place = typed >= 0 && selected == 0 && self.field.length()? == length;
+        let has_landed = is_place && is_alike(&self.field.read(start, end)?, text) && {
+            let (before, after) = (beside(&self.field, start, end)?.0, beside(&self.field, end, cursor)?.1);
+            (before, after) == self.around
+        };
+        has_landed.then_some(typed)
     }
 }
 
@@ -136,7 +133,7 @@ impl Destination {
     /// other case this stays as it was, and says `false`.
     pub fn follow(&mut self, Trace(before, text): &Trace) -> bool {
         let is_here = self.spot.field == before.field && self.spot.selection == before.selection;
-        let is_moved = is_here && before.has_landed(text) == Some(true);
+        let is_moved = is_here && before.has_landed(text) == Some(0);
         if is_moved {
             self.spot.selection = (before.selection.0 + text.encode_utf16().count() as isize, 0);
         }
@@ -150,14 +147,16 @@ impl Destination {
         if !field.takes_a_write() || self.is_in_web_page() {
             return self.paste(text, permit);
         }
+        // Nothing of it is read before it is surely the same place.
+        self.check()?;
         let before = Before::look(field, self.spot.selection);
         self.check()?;
         if !permit.goes() {
             return Err(Refusal::Stopped);
         }
-        match field.write(text) {
-            // It went out already as far as the owner knows.
-            Write::Refused => self.paste(text, &Until(Instant::now() + LET_GO)),
+        let written = if (self.hands.is_refused)() { Write::Refused } else { field.write(text) };
+        match written {
+            Write::Refused => self.paste(text, permit),
             Write::Sent => Ok(self.is_seen(before, text, SETTLE)),
         }
     }
@@ -206,7 +205,7 @@ impl Destination {
     /// Whether the text shows up in the field in time.
     fn is_seen(&self, before: Option<Before>, text: &str, time: Duration) -> bool {
         let sent = Instant::now();
-        let has_landed = || before.as_ref().and_then(|before| before.has_landed(text)) == Some(true);
+        let has_landed = || before.as_ref().is_some_and(|before| before.has_landed(text).is_some());
         self.wait_until(has_landed, || sent.elapsed() > time)
     }
 

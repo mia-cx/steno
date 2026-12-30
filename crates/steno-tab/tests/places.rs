@@ -1,6 +1,6 @@
 //! Where Tab may be, and what it reads there.
 
-use steno_tab::{AppRules, Field, Kind, Role, SpaceWidth, field_kind};
+use steno_tab::{AppRules, Field, Kind, Role, field_kind};
 
 #[test]
 fn says_what_kind_of_field_it_is_and_which_to_stay_out_of() {
@@ -58,22 +58,4 @@ fn cuts_the_text_at_a_selection_in_utf16_units() {
     for (start, length) in [(6, 0), (4, 2), (2, 0), (0, usize::MAX)] {
         assert_eq!(Field::from_utf16("a👋bc", start, length), None, "{start} {length}");
     }
-}
-
-#[test]
-fn learns_how_wide_a_web_field_draws_a_space() {
-    let mut width = SpaceWidth::default();
-    assert_eq!(width.shift(" you", 32.0), 4.0);
-    assert_eq!(width.shift("  indented", 40.0), 10.0);
-    assert_eq!(width.shift("you", 32.0), 0.0);
-
-    width.learn(" you", 44.0, 40.0, 32.0);
-    width.learn(" you", 45.0, 40.0, 32.0);
-    assert_eq!(width.shift(" you", 32.0), 5.0);
-    assert_eq!(width.shift(" you", 64.0), 10.0);
-
-    // The cursor jumped to the next line, or there was no space to learn from.
-    width.learn(" you", -300.0, 40.0, 32.0);
-    width.learn("you", 45.0, 40.0, 32.0);
-    assert_eq!(width.shift(" you", 32.0), 5.0);
 }

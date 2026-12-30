@@ -8244,6 +8244,7 @@ name = "steno"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "dispatch2",
  "futures",
  "gpui-kit",
  "hound",
@@ -8261,6 +8262,7 @@ dependencies = [
  "steno-redact",
  "steno-speech",
  "steno-store",
+ "steno-tab",
  "steno-text",
  "tempfile",
  "tokio",

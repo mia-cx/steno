@@ -8,6 +8,7 @@ use crate::{
     guard::Guard,
     models::Package,
     state::{AppRule, CallApp, Permission},
+    tab::{self, Tabs},
     texts::Texts,
 };
 use futures::channel::mpsc::UnboundedSender;
@@ -19,7 +20,7 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
@@ -74,6 +75,9 @@ pub struct Mac {
     /// What the Engine of Calls hears, and its other half until that starts.
     calls: Sender<calls::Input>,
     calls_inbox: Option<Receiver<calls::Input>>,
+    /// The same for the Engine of Tab. The window has the first one too, for its keys.
+    tabs: Sender<tab::Input>,
+    tabs_inbox: Option<Receiver<tab::Input>>,
     older: Older,
     log: PathBuf,
     guard: Option<Guard>,
@@ -84,13 +88,21 @@ pub struct Mac {
     gate: Arc<Gate>,
 }
 
+/// Where things are on this Mac.
+pub struct Paths {
+    /// The program with the speech models.
+    pub helper: PathBuf,
+    /// The folder with the models.
+    pub models: PathBuf,
+    pub log: PathBuf,
+}
+
 impl Mac {
     pub fn new(
-        helper: PathBuf,
-        models: PathBuf,
-        log: PathBuf,
+        Paths { helper, models, log }: Paths,
         again: u32,
         gate: Arc<Gate>,
+        tabs: (Sender<tab::Input>, Receiver<tab::Input>),
         inbox: Sender<Input>,
         window: UnboundedSender<Update>,
     ) -> Self {
@@ -107,6 +119,8 @@ impl Mac {
             speech: Speech::new(Helper::new(helper), inbox.clone(), calls.clone(), older.clone()),
             calls,
             calls_inbox: Some(calls_inbox),
+            tabs: tabs.0,
+            tabs_inbox: Some(tabs.1),
             older,
             log,
             guard: None,
@@ -168,15 +182,21 @@ struct MayWrite {
     is_recording: Arc<AtomicBool>,
     /// When somebody last held the key to talk.
     recorded: Mutex<Instant>,
+    /// When the text went out. From then on it is out as far as the owner knows, also when the app refuses it and it is
+    /// pasted instead.
+    out: OnceLock<Instant>,
     inbox: Sender<Input>,
 }
 
 impl Permit for MayWrite {
     fn is_wanted(&self) -> bool {
-        self.writing.load(Ordering::SeqCst) == self.id
+        self.out.get().is_some() || self.writing.load(Ordering::SeqCst) == self.id
     }
 
     fn waits(&self) -> bool {
+        if let Some(out) = self.out.get() {
+            return out.elapsed() < LET_GO;
+        }
         let mut recorded = self.recorded.lock().expect("no panic inside");
         if self.is_recording.load(Ordering::SeqCst) {
             *recorded = Instant::now();
@@ -185,8 +205,12 @@ impl Permit for MayWrite {
     }
 
     fn goes(&self) -> bool {
+        if self.out.get().is_some() {
+            return true;
+        }
         let is_wanted = self.writing.compare_exchange(self.id, OUT, Ordering::SeqCst, Ordering::SeqCst).is_ok();
         if is_wanted {
+            let _ = self.out.set(Instant::now());
             let _ = self.inbox.send(Input::Writing { id: self.id });
         }
         is_wanted
@@ -204,16 +228,7 @@ impl Drop for Ended {
 
 impl World for Mac {
     fn front_app(&mut self) -> Option<AppRule> {
-        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        if app.processIdentifier() == std::process::id() as i32 {
-            return None;
-        }
-        Some(AppRule {
-            id: app.bundleIdentifier()?.to_string(),
-            name: app.localizedName()?.to_string(),
-            path: app.bundleURL().and_then(|url| url.path()).map(|path| path.to_string()).unwrap_or_default(),
-            set: Default::default(),
-        })
+        front_app()
     }
 
     fn record(&mut self, id: Id) -> Result<(), Error> {
@@ -324,6 +339,7 @@ impl World for Mac {
             writing: self.writing.clone(),
             is_recording: self.is_recording.clone(),
             recorded: Mutex::new(Instant::now()),
+            out: OnceLock::new(),
             inbox: self.inbox.clone(),
         };
         let (places, inbox) = (self.places.clone(), self.inbox.clone());
@@ -353,12 +369,15 @@ impl World for Mac {
 
     fn watch_field(&mut self, id: Id) {
         let (inbox, field) = (self.inbox.clone(), self.field.clone());
-        self.watch = Some(FieldWatch::new(move || {
-            let around = Destination::at_cursor().ok().and_then(|destination| destination.around());
-            let around = around.filter(|around| around.field == field);
-            let text = around.map(|around| around.before + &around.selected + &around.after);
-            let _ = inbox.send(Input::Field { id, text });
-        }));
+        self.watch = Some(FieldWatch::new(
+            |_| true,
+            move || {
+                let around = Destination::at_cursor().and_then(|destination| destination.around()).ok();
+                let around = around.filter(|around| around.field == field);
+                let text = around.map(|around| around.before + &around.selected + &around.after);
+                let _ = inbox.send(Input::Field { id, text });
+            },
+        ));
     }
 
     fn stop_watching(&mut self) {
@@ -432,6 +451,25 @@ impl World for Mac {
         let _ = self.calls.send(input);
     }
 
+    fn start_tabs(&mut self, store: Store, settings: tab::Settings) {
+        let (Some(texts), Some(inbox)) = (self.texts(), self.tabs_inbox.take()) else { return };
+        let links = tab::mac::Links {
+            inbox: self.tabs.clone(),
+            engine: self.inbox.clone(),
+            texts,
+            is_driven: crate::is_driven(),
+        };
+        let (servers, log) = (settings.servers.clone(), self.log.clone());
+        thread::spawn(move || {
+            let parts = tab::mac::Mac::new(links, servers, Log::to(log.clone()));
+            Tabs::new(parts, store, settings, Log::to(log)).run(&inbox);
+        });
+    }
+
+    fn tell_tabs(&mut self, input: tab::Input) {
+        let _ = self.tabs.send(input);
+    }
+
     fn guard(&mut self, is_on: bool) {
         if !is_on {
             return self.guard.take().into_iter().for_each(Guard::end);
@@ -482,6 +520,20 @@ impl World for Mac {
     }
 }
 
+/// The app in front, unless that is Steno.
+pub fn front_app() -> Option<AppRule> {
+    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    if app.processIdentifier() == std::process::id() as i32 {
+        return None;
+    }
+    Some(AppRule {
+        id: app.bundleIdentifier()?.to_string(),
+        name: app.localizedName()?.to_string(),
+        path: app.bundleURL().and_then(|url| url.path()).map(|path| path.to_string()).unwrap_or_default(),
+        set: Default::default(),
+    })
+}
+
 /// The open apps that a Call can hear, the likeliest first.
 fn call_apps() -> Vec<CallApp> {
     let mut apps = steno_mac::call::apps();
@@ -499,7 +551,7 @@ fn why(refusal: Refusal) -> Why {
         Refusal::NoApp | Refusal::NoField => Why::NoField,
         Refusal::NoPermission => Why::NoPermission,
         Refusal::Password => Why::Password,
-        Refusal::AppChanged | Refusal::FieldChanged | Refusal::SelectionChanged => Why::Moved,
+        Refusal::AppChanged | Refusal::FieldChanged | Refusal::SelectionChanged | Refusal::TextChanged => Why::Moved,
         Refusal::KeysHeld => Why::KeysHeld,
         // Nobody hears about a text that was stopped.
         Refusal::NoKeys | Refusal::NoClipboard | Refusal::Stopped => Why::Refused,
@@ -547,6 +599,27 @@ mod tests {
     fn the_language_of_a_piece_has_an_english_name() {
         assert_eq!(language("Wij hebben gisteren vastgesteld dat de planning niet klopt.").as_deref(), Some("Dutch"));
         assert_eq!(language("That means we have to move the deadline.").as_deref(), Some("English"));
+    }
+
+    /// The app can refuse a dictated text at the last moment. It is pasted then, whatever happened meanwhile.
+    #[test]
+    fn a_text_that_went_out_isnt_stopped_any_more() {
+        let (inbox, heard) = channel();
+        let writing = Arc::new(AtomicU64::new(7));
+        let permit = |id| MayWrite {
+            id,
+            writing: writing.clone(),
+            is_recording: Arc::default(),
+            recorded: Mutex::new(Instant::now()),
+            out: OnceLock::new(),
+            inbox: inbox.clone(),
+        };
+        let (first, other) = (permit(7), permit(8));
+        assert!(first.is_wanted() && first.goes() && !other.goes());
+        writing.store(9, Ordering::SeqCst);
+        first.is_recording.store(true, Ordering::SeqCst);
+        assert!(first.is_wanted() && first.waits() && first.goes());
+        assert_eq!(heard.try_iter().count(), 1, "the bar hears it once");
     }
 
     #[test]

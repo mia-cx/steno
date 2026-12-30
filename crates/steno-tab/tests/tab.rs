@@ -219,6 +219,65 @@ fn text_that_did_not_get_into_the_field_leaves_no_trace() {
 }
 
 #[test]
+fn what_was_there_and_is_gone_was_deleted() {
+    let (mut tab, _) = tab_with("thank", " you very much", true);
+    tab.reads_only = true;
+    tab.take_word(1.0);
+    // The app is slow, so the rest still waits behind it.
+    assert_eq!(tab.read(focus("thank"), 1.1).ask, None);
+    assert_eq!(tab.suggestion(), Some(" very much"));
+    tab.write_confirmed();
+    let step = tab.read(focus("thank"), 1.2);
+    assert!(step.ask.is_some() && step.learned.is_empty());
+    assert_eq!(tab.suggestion(), None);
+}
+
+#[test]
+fn after_a_write_that_nobody_is_sure_of_the_field_teaches_nothing() {
+    let (mut tab, _) = tab_with("thank", " you very much", true);
+    tab.reads_only = true;
+    tab.read(focus("thank "), 0.5);
+    tab.take_word(1.0);
+    let before = episode(tab.write_unsure("editor"));
+    assert_eq!((before.end.as_str(), before.edits.len()), ("thank ", 1));
+    // It landed after all, and somebody goes on.
+    for (time, written) in [(1.2, "thank you"), (1.4, "thank you "), (1.6, "thank you a"), (1.8, "thank you al")] {
+        assert_eq!(tab.read(focus(written), time).learned, []);
+    }
+    assert_eq!(tab.leave().learned, []);
+    // Coming back makes it no surer.
+    tab.read(focus("thank you al"), 5.0);
+    tab.read(focus("thank you all"), 5.2);
+    assert_eq!(tab.leave().learned, []);
+}
+
+#[test]
+fn only_a_part_of_the_same_line_is_kept_with_a_text() {
+    let long = format!("somebody else's line\n{}", "word ".repeat(80));
+    let (mut tab, _) = tab_with(&long, "and more", true);
+    tab.take_all(1.0);
+    let step = tab.read(focus(&format!("{long}and more")), 1.1);
+    let [(How::Taken, before, "and more")] = suggestions(&step)[..] else { panic!("{step:?}") };
+    assert_eq!(before, "word ".repeat(40));
+    let (mut tab, _) = tab_with("somebody else's line\nmine", " or", true);
+    tab.take_all(1.0);
+    let step = tab.read(focus("somebody else's line\nmine or"), 1.1);
+    assert_eq!(suggestions(&step), [(How::Taken, "mine", " or")]);
+}
+
+#[test]
+fn a_field_that_was_left_is_gone_from_memory() {
+    let (mut tab, _) = tab_with("the tulips", " are in the shed", true);
+    tab.take_word(1.0);
+    tab.key(text(" x"), 1.1);
+    tab.read(focus("the tulips are x"), 1.2);
+    assert!(format!("{tab:?}").contains("tulips"));
+    drop(tab.leave());
+    let left = format!("{tab:?}");
+    assert!(!left.contains("tulips") && !left.contains("shed"), "{left}");
+}
+
+#[test]
 fn after_a_click_nothing_counts_until_the_field_is_read_again() {
     let (mut tab, _) = tab_with("dear team", " and all", true);
     tab.key(text(","), 1.0);

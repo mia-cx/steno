@@ -54,6 +54,9 @@ pub enum Refusal {
     FieldChanged,
     #[error("the cursor or the selection moved")]
     SelectionChanged,
+    /// See [`Destination::only_beside`].
+    #[error("the text at the cursor changed")]
+    TextChanged,
     #[error("a key such as Option is still down")]
     KeysHeld,
     #[error("macOS made no key press")]
@@ -75,6 +78,8 @@ pub struct Hands {
     pub board: Box<dyn Fn(MainThreadMarker) -> Retained<NSPasteboard> + Send + Sync>,
     pub keys_are_free: Box<dyn Fn() -> bool + Send + Sync>,
     pub paste: Box<dyn Fn(MainThreadMarker) -> bool + Send + Sync>,
+    /// Whether the app takes no text straight into this field, whatever it says about that.
+    pub is_refused: fn() -> bool,
     pub wait: fn(Duration),
 }
 
@@ -86,6 +91,7 @@ impl Hands {
             board: Box::new(|_| NSPasteboard::generalPasteboard()),
             keys_are_free: Box::new(keys::are_free),
             paste: Box::new(keys::paste),
+            is_refused: || false,
             wait: std::thread::sleep,
         }
     }
@@ -96,6 +102,8 @@ impl Hands {
 pub struct Destination {
     pub(crate) app: App,
     pub(crate) spot: Spot,
+    /// What has to stand on both sides of it.
+    beside: Option<(String, String)>,
     pub(crate) hands: Arc<Hands>,
 }
 
@@ -122,6 +130,9 @@ impl From<Silence> for Refusal {
     }
 }
 
+/// Reading can start in the middle of an emoji, which leaves half a character at the edge.
+const HALF: char = char::REPLACEMENT_CHARACTER;
+
 impl Spot {
     /// `known` is the field from before, if there is one. Then nothing has to be searched while it still has the focus.
     fn look(app: &App, hands: &Hands, known: Option<&Element>) -> Result<Self, Refusal> {
@@ -139,6 +150,28 @@ impl Spot {
         let selection = field.selection().filter(|_| takes_text(&field, &role)).ok_or(Refusal::NoField)?;
         Ok(Self { field, selection })
     }
+
+    /// The text on both sides of the selection.
+    fn beside(&self) -> Option<(String, String)> {
+        beside(&self.field, self.selection.0, self.selection.0 + self.selection.1)
+    }
+}
+
+/// How much of the text on each side is compared, in UTF-16 units.
+const SIDE: isize = 200;
+
+/// As much of these texts as is compared: always the same length, unless the field itself ends there. So a text that lost
+/// something is another one.
+#[doc(hidden)]
+pub fn stretch(before: &str, after: &str) -> (String, String) {
+    let (before, after): (Vec<_>, Vec<_>) = (before.encode_utf16().collect(), after.encode_utf16().collect());
+    let before = String::from_utf16_lossy(&before[before.len().saturating_sub(SIDE as usize)..]);
+    let after = String::from_utf16_lossy(&after[..after.len().min(SIDE as usize)]);
+    (before.trim_start_matches(HALF).into(), after.trim_end_matches(HALF).into())
+}
+
+pub(crate) fn beside(field: &Element, start: isize, end: isize) -> Option<(String, String)> {
+    Some((field.read(start - SIDE, start)?, field.read(end, end + SIDE)?))
 }
 
 /// Some apps only name what is around all their fields, and then one looks like another.
@@ -176,7 +209,7 @@ impl Destination {
                 spot = Spot::look(&app, &hands, None);
             }
         }
-        Ok(Self { app, spot: spot?, hands: Arc::new(hands) })
+        Ok(Self { app, spot: spot?, beside: None, hands: Arc::new(hands) })
     }
 
     pub fn app(&self) -> &App {
@@ -188,6 +221,12 @@ impl Destination {
         self.spot.field.id()
     }
 
+    /// From now on this is only the same place while this text is beside the cursor. A cursor that stands where it was says
+    /// nothing about a letter that became another one.
+    pub fn only_beside(&mut self, around: &Around) {
+        self.beside = Some(stretch(&around.before, &around.after));
+    }
+
     /// Whether the app, the field and the selection are the same still, and it is no password field.
     pub fn check(&self) -> Result<(), Refusal> {
         self.check_app()?;
@@ -195,7 +234,12 @@ impl Destination {
         if now.field != self.spot.field {
             return Err(Refusal::FieldChanged);
         }
-        if now.selection != self.spot.selection { Err(Refusal::SelectionChanged) } else { Ok(()) }
+        if now.selection != self.spot.selection {
+            return Err(Refusal::SelectionChanged);
+        }
+        let Some(beside) = &self.beside else { return Ok(()) };
+        let (before, after) = self.spot.beside().ok_or(Refusal::NoField)?;
+        if stretch(&before, &after) == *beside { Ok(()) } else { Err(Refusal::TextChanged) }
     }
 
     /// The part of the check that takes no time, for right before the keys go out.
@@ -206,8 +250,20 @@ impl Destination {
         if (self.hands.hides_keys)(&self.app) { Err(Refusal::Password) } else { Ok(()) }
     }
 
-    /// The text around the cursor, for Tab. `None` when the field can't be read.
-    pub fn around(&self) -> Option<Around> {
+    /// The text around the cursor, for Tab. Nobody gets it when the field turned into one for a password meanwhile.
+    pub fn around(&self) -> Result<Around, Refusal> {
+        self.check_secret()?;
+        let around = self.read().ok_or(Refusal::NoField);
+        self.check_secret()?;
+        around
+    }
+
+    fn check_secret(&self) -> Result<(), Refusal> {
+        let is_secret = (self.hands.hides_keys)(&self.app) || self.spot.field.is_password()?;
+        if is_secret { Err(Refusal::Password) } else { Ok(()) }
+    }
+
+    fn read(&self) -> Option<Around> {
         /// Enough for a page of text before the cursor, in UTF-16 units.
         const BEFORE: isize = 4_000;
         const AFTER: isize = 1_000;
@@ -215,11 +271,9 @@ impl Destination {
         let end = at + length;
         // The start moves in steps, so that typing in a long text doesn't change it at every letter.
         let start = (at - BEFORE).max(0) / AFTER * AFTER;
-        // Reading can start in the middle of an emoji, which leaves half a character at the edge.
-        let half = char::REPLACEMENT_CHARACTER;
         let hints = ["AXTitle", "AXDescription", "AXPlaceholderValue"].map(|name| field.text(name).unwrap_or_default());
-        let before: String = field.read(start, at)?.trim_start_matches(half).into();
-        let after: String = field.read(end, end + AFTER)?.trim_end_matches(half).into();
+        let before: String = field.read(start, at)?.trim_start_matches(HALF).into();
+        let after: String = field.read(end, end + AFTER)?.trim_end_matches(HALF).into();
         let outside = self.outside();
         let is_right_to_left = is_right_to_left(&before, &after);
         let caret = if length > 0 { None } else { caret(field, at, is_right_to_left) };
@@ -481,4 +535,28 @@ fn on_its_line(field: &Element, at: isize, cursor: Caret) -> Option<Caret> {
     let error = field.bounds(neighbour, 0).map_or(0., |start| character.origin.y - start.origin.y);
     let is_a_line = (error - cursor.height).abs() <= SLACK;
     Some(Caret { y: cursor.y + if is_a_line { error } else { 0. }, ..cursor })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_that_lost_or_got_something_is_another_one() {
+        let long = "tomorrow we meet ".repeat(30);
+        let same = |one: (&str, &str), other: (&str, &str)| stretch(one.0, one.1) == stretch(other.0, other.1);
+        for (before, after) in [("we meet", " tomorrow"), (&long, &long), ("", "")] {
+            assert!(same((before, after), (before, after)));
+            assert!(!same((before, after), (&format!("{before}!"), after)));
+            assert!(!same((before, after), (before, &format!("!{after}"))));
+            if !after.is_empty() {
+                assert!(!same((before, after), (before, "")) && !same((before, after), ("", after)));
+                assert!(!same((before, after), (before, &after[1..])));
+            }
+        }
+        // Reading can begin in the middle of an emoji.
+        let (_, end) = long.split_at(long.len() - 199);
+        let read = format!("\u{FFFD}{end}");
+        assert!(same((&format!("🌷{end}"), ""), (&read, "")));
+    }
 }

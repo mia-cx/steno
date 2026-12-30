@@ -281,6 +281,11 @@ impl Live {
         self.room == Room::Everything && self.phase() != Phase::Hearing
     }
 
+    /// Whether there is too little memory for Tab beside this. On a small Mac, the Notes need it for themselves.
+    pub fn needs_memory<P>(&self, desk: &Desk<P>) -> bool {
+        desk.settings.memory < ENOUGH || self.room < Room::Everything
+    }
+
     /// Its number when the Notes grew since the last time that somebody asked.
     pub fn take_news(&mut self) -> Option<CallId> {
         std::mem::take(&mut self.has_news).then_some(self.id)

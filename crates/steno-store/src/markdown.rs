@@ -14,6 +14,7 @@ use steno_core::{SAMPLE_RATE, transcript};
 
 use crate::{
     CallId, Error, Gap, Result, Store,
+    folder::Naming,
     key::{Id, hex},
 };
 
@@ -25,7 +26,10 @@ impl Store {
     ///
     /// The first lines hold a fingerprint of the rest. A file whose fingerprint doesn't fit is somebody else's, or the
     /// owner changed it, so it stays as it is and the Call goes to a new file beside it.
-    pub fn write_markdown(&self, call: CallId, folder: &Path) -> Result<PathBuf> {
+    ///
+    /// A folder on a server can take hours to answer, so `is_wanted` is asked again before anything is written, and right
+    /// before the file gets its name. `None` when it isn't.
+    pub fn write_markdown(&self, call: CallId, folder: &Path, is_wanted: impl Fn() -> bool) -> Result<Option<PathBuf>> {
         let query = "SELECT mark, markdown_file FROM calls WHERE id = ?1";
         let (mark, last_name): (Id, Option<String>) =
             self.db.query_row(query, [call.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -38,17 +42,22 @@ impl Store {
         for name in last_name.into_iter().chain(new_names) {
             let path = folder.join(&name);
             let is_new = match fs::read(&path) {
-                Ok(there) if there == text.as_bytes() => return Ok(path),
+                Ok(there) if there == text.as_bytes() => return Ok(Some(path)),
                 Ok(there) if !is_ours(&there, &mark) => continue,
                 Ok(_) => false,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => true,
                 Err(error) => return Err(error.into()),
             };
-            if !self.write_file(&path, !is_new, |file| Ok(file.write_all(text.as_bytes())?))? {
-                continue;
+            if !is_wanted() {
+                return Ok(None);
+            }
+            match self.write_file(&path, !is_new, &is_wanted, |file| Ok(file.write_all(text.as_bytes())?))? {
+                Naming::Done => {}
+                Naming::Taken => continue,
+                Naming::Unwanted => return Ok(None),
             }
             self.db.execute("UPDATE calls SET markdown_file = ?2 WHERE id = ?1", params![call.0, name])?;
-            return Ok(path);
+            return Ok(Some(path));
         }
         unreachable!("there is always a next number")
     }

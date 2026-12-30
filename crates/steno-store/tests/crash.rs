@@ -207,3 +207,19 @@ fn a_kill_while_the_store_is_made_leaves_one_that_opens() {
         assert_eq!(open(folder.path()).setting("works").unwrap(), Some(true));
     }
 }
+
+/// Every program that starts has a copy of the open files of the one that starts it, for some milliseconds.
+#[test]
+fn a_lock_that_is_almost_free_is_worth_waiting_for() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(folder.path());
+    let mut lock = std::fs::File::options();
+    let lock = lock.write(true).create(true).truncate(false).open(folder.path().join("store/recording.lock")).unwrap();
+    lock.lock().unwrap();
+    let holds = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(lock);
+    });
+    store.resume_calls().unwrap();
+    holds.join().unwrap();
+}

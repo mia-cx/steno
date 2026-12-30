@@ -113,7 +113,7 @@ pub struct Context<'a> {
 /// It is written in the first person and ends on the owner's own text, so that simply predicting the next word gives
 /// the suggestion. That is all a base model can do, and chat models do well on the same prompt.
 pub fn prompt(settings: &PromptSettings, context: &Context, before: &str, after: &str) -> String {
-    let (before, after) = (tail(before, 1_500), head(after, 300));
+    let (before, after) = (from_a_sentence(before, 1_500), head(after, 300));
     let section = |allowed: bool, heading: &str, text: &str| {
         (allowed && !text.trim().is_empty()).then(|| format!("{heading}\n\n{}", text.trim()))
     };
@@ -139,6 +139,20 @@ pub fn prompt(settings: &PromptSettings, context: &Context, before: &str, after:
         Some(writing),
     ];
     parts.into_iter().flatten().collect::<Vec<String>>().join("\n\n")
+}
+
+/// The end of a text, up to this many characters. It begins at the longest sentence of its first half, which stays the
+/// same for some hundred letters while somebody types on. A model only reads again what comes after the first difference.
+fn from_a_sentence(text: &str, most: usize) -> &str {
+    let end = tail(text, most);
+    if end.len() == text.len() {
+        return text;
+    }
+    let is_end = |(at, mark): &(usize, &str)| *mark == "\n" || end[at + 1..].starts_with(char::is_whitespace);
+    let ends: Vec<_> = end.match_indices(['\n', '.', '!', '?']).filter(is_end).map(|(at, _)| at + 1).collect();
+    let sentences = ends.windows(2).take_while(|sentence| sentence[0] * 2 < end.len());
+    let longest = sentences.max_by_key(|sentence| sentence[1] - sentence[0]);
+    longest.map_or(end, |sentence| end[sentence[0]..].trim_start())
 }
 
 /// Such as "I am writing a comment on youtube.com in Safari."

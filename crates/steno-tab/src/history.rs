@@ -8,8 +8,8 @@ use crate::Time;
 use crate::field::{Field, Place};
 use crate::text::tail;
 
-/// How much of the text before the cursor is kept with each piece of writing.
-const BEFORE_KEPT: usize = 1_500;
+/// How much of the line before the cursor is kept with each piece of writing. Somebody else can have written it.
+const BEFORE_KEPT: usize = 200;
 /// Writing stops counting as one piece after this many seconds without a key.
 const IDLE: Time = 2.0;
 /// Examples in one prompt, of each sort.
@@ -42,6 +42,19 @@ impl Learned {
                 typed.map(passage).collect()
             }
         }
+    }
+}
+
+impl Episode {
+    /// Only what the owner typed. The rest of the field can be from anybody, and suggestions that were taken come on their
+    /// own.
+    #[must_use]
+    pub fn only_typed(mut self) -> Self {
+        self.start.clear();
+        self.end.clear();
+        self.edits.retain(|edit| edit.by == By::Typed && !edit.inserted.is_empty());
+        self.edits.iter_mut().for_each(|edit| edit.deleted.clear());
+        self
     }
 }
 
@@ -119,6 +132,8 @@ pub(crate) struct Change {
     pub deleted: String,
     pub inserted: String,
     pub at: Time,
+    /// Somebody saw it in the field already. A read without it means that it is gone again.
+    pub is_there: bool,
     /// Whether it may go into the history.
     pub record: bool,
     /// What it says about a suggestion. This only counts once a read has shown the change.
@@ -154,7 +169,7 @@ impl History {
                 last.deleted.insert_str(if backward { 0 } else { last.deleted.len() }, &deleted);
                 last.at = at;
             }
-            _ => episode.edits.push(Edit { by, before: tail(&from.before, BEFORE_KEPT).into(), deleted, inserted, at }),
+            _ => episode.edits.push(Edit { by, before: kept(&from.before), deleted, inserted, at }),
         }
         episode.end = to.text();
         self.last = to;
@@ -179,12 +194,17 @@ impl History {
     }
 
     pub fn finish(&mut self, ending: Ending) -> Option<Learned> {
+        self.last = Field::default();
         self.open.take().map(|episode| Learned::Wrote(Episode { ending, ..episode }))
     }
 }
 
+fn kept(before: &str) -> String {
+    tail(before.rsplit('\n').next().unwrap_or_default(), BEFORE_KEPT).into()
+}
+
 pub(crate) fn passage(how: How, before: &str, text: &str, place: &Place, now: Time) -> Passage {
-    Passage { how, before: tail(before, BEFORE_KEPT).into(), text: text.into(), place: place.clone(), at: now }
+    Passage { how, before: kept(before), text: text.into(), place: place.clone(), at: now }
 }
 
 impl Passage {

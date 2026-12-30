@@ -18,7 +18,6 @@ impl Permission {
             Self::Apps => "Write in other apps",
             Self::Microphone => "Microphone",
             Self::AppSound => "Record an app's sound",
-            Self::Screen => "Screen Recording",
             Self::QuietMac => "macOS text suggestions",
         }
     }
@@ -28,7 +27,6 @@ impl Permission {
             Self::Apps => "For Talk and Tab",
             Self::Microphone => "For Talk and Call",
             Self::AppSound => "For Call",
-            Self::Screen => "For Tab, when it may read text in the window",
             Self::QuietMac => "They get in the way of Tab",
         }
     }
@@ -38,7 +36,6 @@ impl Permission {
             Self::Apps => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
             Self::Microphone => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
             Self::AppSound => "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
-            Self::Screen => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
             Self::QuietMac => "x-apple.systempreferences:com.apple.Keyboard-Settings.extension",
         }
     }
@@ -50,13 +47,17 @@ impl Main {
         let state = self.state(cx);
         let has = |mode| !state.later.contains(&mode);
         // Only what the Modes in this version need.
-        let needed = [Microphone, Apps, AppSound, Screen, QuietMac].into_iter().filter(|permission| match permission {
+        let needed = [Microphone, Apps, AppSound, QuietMac].into_iter().filter(|permission| match permission {
             Microphone | Apps => true,
             AppSound => has(Mode::Call),
-            Screen | QuietMac => has(Mode::Tab),
+            QuietMac => has(Mode::Tab),
         });
         // Everything else is of no use without the first one.
-        let packages = Package::ALL.into_iter().filter(|package| *package == Package::Speech || has(Mode::Call));
+        let packages = Package::ALL.into_iter().filter(|package| match package {
+            Package::Speech => true,
+            Package::Tab => has(Mode::Tab),
+            _ => has(Mode::Call),
+        });
         let mut sections = vec![
             self.look.section("Models", packages.map(|package| self.package(package, state))),
             self.look.section("Permissions", needed.map(|one| self.permission(one, cx))),
@@ -110,7 +111,8 @@ impl Main {
             ("exclamationmark.circle.fill", look.secondary)
         };
         let (yes, no, ask) = match permission {
-            Permission::QuietMac => ("Turned off", "Turned on", Some("Turn Off")),
+            // Only the owner changes the settings of their Mac.
+            Permission::QuietMac => ("Turned off", "Turned on", None),
             // macOS 27.3 has no pop-up for this one, so the owner adds Steno to a list.
             Permission::Apps => ("Allowed", "Not allowed", None),
             _ => ("Allowed", "Not allowed", Some("Allow")),

@@ -141,3 +141,21 @@ fn a_long_document_as_an_example_keeps_the_part_around_the_cursor() {
     assert!(text.contains(" END\nInsertion:\n§ and on"));
     assert!(!text.contains("START"));
 }
+
+/// A model only reads again what comes after the first difference, so typing on may not move the start of a long text.
+#[test]
+fn a_long_text_keeps_its_start_while_somebody_types() {
+    let sentence =
+        |n: usize| format!("Tulip {n} stands in {}the shed.{}", "a corner of ".repeat(n * 7 % 11), [" ", "\n"][n % 2]);
+    let text: String = (0..100).map(sentence).collect();
+    let settings = PromptSettings::default();
+    let after = |count: usize| prompt(&settings, &Context::default(), &text[..count], "");
+    let moves = (4_000..5_000).filter(|count| !after(count + 1).starts_with(&after(*count))).count();
+    assert!((1..=6).contains(&moves), "{moves} of 1000 letters");
+    let (_, writing) = after(4_321).rsplit_once('§').map(|(head, text)| (head.len(), text.to_owned())).unwrap();
+    assert!((750..=1_500).contains(&writing.len()));
+    assert!(writing.starts_with("Tulip"), "{writing}");
+    // Without a sentence, it is just the end.
+    let one = "word ".repeat(1_000);
+    assert!(prompt(&settings, &Context::default(), &one, "").ends_with(&one[one.len() - 1_500..]));
+}

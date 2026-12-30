@@ -1,5 +1,6 @@
 //! Follows one text field and decides what to suggest.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -105,6 +106,8 @@ pub struct Tab {
     /// The last suggestion that was taken, with the field from before that.
     taken: Option<(Field, Passage)>,
     history: History,
+    /// Fields that hold a text of which nobody knows who put it there. Nothing is learned in them any more.
+    unsure: HashSet<String>,
     last_id: u64,
 }
 
@@ -130,8 +133,13 @@ impl Suggestion {
 impl Tab {
     /// What to show behind the cursor now.
     pub fn suggestion(&self) -> Option<&str> {
-        let focus = self.focus.as_ref().filter(|focus| !focus.composing)?;
+        let focus = self.focus.as_ref().filter(|focus| !focus.composing && focus.field.selected.is_empty())?;
         self.current.as_ref()?.left(&focus.field).filter(|left| !left.is_empty())
+    }
+
+    /// The field as it has to be now, unless the owner did something since the last read.
+    pub fn focus(&self) -> Option<&Focus> {
+        self.focus.as_ref()
     }
 
     /// Whether the answer to a question is still welcome. If not, don't ask it, or stop the model.
@@ -172,6 +180,7 @@ impl Tab {
             deleted,
             inserted: inserted.into(),
             at: now,
+            is_there: false,
             record: self.failed_reads == 0,
             learned: Vec::new(),
         };
@@ -184,6 +193,16 @@ impl Tab {
     /// Takes in the field as it is now. Call it when the field says that it changed, when the cursor may have moved to
     /// another field, after [`Key::Other`], and a few times per second.
     pub fn read(&mut self, focus: Focus, now: Time) -> Step {
+        let is_unsure = self.focus.as_ref().is_some_and(|old| old.id == focus.id && self.unsure.contains(&old.id));
+        let mut step = self.take_in(focus, now);
+        if is_unsure {
+            step.learned.clear();
+            self.history = History::default();
+        }
+        step
+    }
+
+    fn take_in(&mut self, focus: Focus, now: Time) -> Step {
         let mut step = Step::default();
         let Some(mut old) = self.focus.take_if(|old| old.id == focus.id) else {
             step = self.leave();
@@ -217,7 +236,8 @@ impl Tab {
         if let Some(last) = newest.or_else(|| unseen.iter().rposition(shown)) {
             let missing = unseen.split_off(last);
             self.record(unseen, &focus.field, &old.place, &mut step);
-            if missing.last().is_some_and(|change| !lost && now - change.at <= SLOWEST_APP) {
+            let is_gone = missing.iter().any(|change| change.is_there);
+            if missing.last().is_some_and(|change| !lost && !is_gone && now - change.at <= SLOWEST_APP) {
                 let unsure = missing.iter().any(|change| change.by == By::Typed);
                 self.unseen = missing;
                 self.focus = Some(Focus { composing: false, ..old });
@@ -264,6 +284,7 @@ impl Tab {
             deleted,
             inserted,
             at: now,
+            is_there: false,
             record: typed,
             learned: vec![],
         };
@@ -336,40 +357,62 @@ impl Tab {
     /// Takes the next word of the suggestion, with the punctuation behind it. `None` when there is no suggestion, so the
     /// key is for the app that has the cursor.
     pub fn take_word(&mut self, now: Time) -> Option<Taken> {
-        let left = self.suggestion()?;
-        let word = left[..end_of_word(left, 1)].to_string();
-        self.take(word, now)
+        let left = self.suggestion()?.to_owned();
+        self.take(&left[..end_of_word(&left, 1)], now)
     }
 
     /// Takes the whole suggestion, like [`Tab::take_word`].
     pub fn take_all(&mut self, now: Time) -> Option<Taken> {
-        let left = self.suggestion()?.to_string();
-        self.take(left, now)
+        let left = self.suggestion()?.to_owned();
+        self.take(&left, now)
     }
 
-    fn take(&mut self, text: String, now: Time) -> Option<Taken> {
+    /// Takes the next word of what showed when the owner pressed the key, or all of it. The suggestion can have got longer
+    /// since. `None` when it is another one.
+    pub fn take_shown(&mut self, shown: &str, is_all: bool, now: Time) -> Option<Taken> {
+        self.suggestion().filter(|left| left.starts_with(shown) && !shown.is_empty())?;
+        self.take(if is_all { shown } else { &shown[..end_of_word(shown, 1)] }, now)
+    }
+
+    fn take(&mut self, text: &str, now: Time) -> Option<Taken> {
         let (focus, current) = (self.focus.as_mut()?, self.current.as_mut()?);
         current.learned = true;
         let old = focus.field.clone();
-        let passage = passage(How::Taken, &old.before, &text, &focus.place, now);
+        let passage = passage(How::Taken, &old.before, text, &focus.place, now);
         self.unseen.push(Change {
             by: By::Suggestion,
-            deleted: focus.field.insert(&text),
-            inserted: text.clone(),
+            deleted: focus.field.insert(text),
+            inserted: text.into(),
             from: old.clone(),
             to: focus.field.clone(),
             at: now,
+            is_there: false,
             record: self.failed_reads == 0,
             learned: vec![Learned::Suggestion(passage.clone())],
         });
         self.taken = Some((old, passage));
         let mut step = Step::default();
         self.follow(true, now, &mut step);
-        Some(Taken { text, ask: step.ask })
+        Some(Taken { text: text.into(), ask: step.ask })
     }
 
-    /// Notes that taken text didn't get into the field, or that nobody can tell. Nothing is learned from it. Read the
-    /// field again after this.
+    /// Notes that taken text is in the field for sure. Until then, a read without it only means that the app is slow.
+    pub fn write_confirmed(&mut self) {
+        self.unseen.iter_mut().filter(|change| change.by == By::Suggestion).for_each(|change| change.is_there = true);
+    }
+
+    /// Notes that nobody can tell whether taken text got into this field. What the owner wrote before that still counts.
+    /// Read the field again after this.
+    pub fn write_unsure(&mut self, field: &str) -> Step {
+        self.unsure.insert(field.into());
+        if self.focus.as_ref().is_none_or(|focus| focus.id != field) {
+            return Step::default();
+        }
+        self.write_failed();
+        Step { ask: None, learned: self.history.finish(Ending::Left).into_iter().collect() }
+    }
+
+    /// Notes that taken text didn't get into the field. Nothing is learned from it. Read the field again after this.
     pub fn write_failed(&mut self) {
         if let Some(failed) = self.unseen.iter().position(|change| change.by == By::Suggestion)
             && let (Some(focus), Some(change)) = (&mut self.focus, self.unseen.drain(failed..).next())

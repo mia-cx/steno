@@ -53,6 +53,9 @@ struct Fake {
     /// What the Engine of Calls was told, and began with.
     calls: Vec<calls::Input>,
     calls_settings: Option<calls::Settings>,
+    /// The same for the Engine of Tab.
+    tabs: Vec<tab::Input>,
+    tab_settings: Option<tab::Settings>,
     /// The disk doesn't take the last of this Call, and the question about that.
     unsaved: Option<CallId>,
     /// They don't answer, because they wait for the disk themselves.
@@ -227,6 +230,17 @@ impl World for Fake {
         self.calls.push(input);
     }
 
+    fn start_tabs(&mut self, _: Store, settings: tab::Settings) {
+        self.tab_settings = Some(settings);
+    }
+
+    fn tell_tabs(&mut self, input: tab::Input) {
+        if let tab::Input::Settings(settings) = &input {
+            self.tab_settings = Some((**settings).clone());
+        }
+        self.tabs.push(input);
+    }
+
     fn guard(&mut self, is_on: bool) {
         self.is_guarded = is_on;
     }
@@ -322,6 +336,8 @@ impl Desk {
             asked_for: Vec::new(),
             calls: Vec::new(),
             calls_settings: None,
+            tabs: Vec::new(),
+            tab_settings: None,
             unsaved: None,
             is_calls_stuck: false,
             asks: None,
@@ -1473,4 +1489,78 @@ fn whatever_the_key_meant_is_said_at_once() {
     desk.engine.as_mut().unwrap().world.microphone = Some(steno_mac::Error::NoMicrophonePermission);
     desk.press();
     assert_eq!(desk.world().known_keys, [true, false]);
+}
+
+#[test]
+fn tab_gets_its_model_and_says_what_it_does() {
+    use steno_mac::permissions::{AppSound, Control, Microphone, Permissions};
+    let mut desk = Desk::empty();
+    desk.get_models();
+    desk.start();
+    let model = |desk: &Desk| desk.world().tab_settings.as_ref().expect("Tab runs").model.clone();
+    for is_quiet in [false, true] {
+        let (microphone, app_sound, control) = (Microphone::Allowed, AppSound::Allowed, Control::Everywhere);
+        let now = Permissions { microphone, app_sound, control, is_quiet };
+        desk.send(Input::Permissions(now));
+        assert_eq!(desk.state().granted.contains(&Permission::QuietMac), is_quiet);
+    }
+    assert_eq!((desk.state().status(Mode::Tab), model(&desk)), ("Turned Off", None));
+
+    desk.act(Action::Set(Switch::Mode(Mode::Tab), true));
+    assert_eq!(desk.world().downloads.last().unwrap().1, Package::Tab);
+    desk.send(Input::Tab(tab::Update::Doing(Now::NoModel)));
+    desk.downloads(Progress::Bytes(1));
+    assert_eq!(desk.state().status(Mode::Tab), "Downloading Model");
+    desk.get(Package::Tab);
+    desk.downloads(Progress::Done);
+    assert!(model(&desk).is_some_and(|file| file.exists()));
+
+    let doing = [(Now::Ready, "Ready"), (Now::StenoTab, "Quit StenoTab First"), (Now::Paused, "Paused, Little Memory")];
+    for (now, status) in doing {
+        desk.send(Input::Tab(tab::Update::Doing(now)));
+        assert_eq!(desk.state().status(Mode::Tab), status);
+    }
+    desk.send(Input::Call(Some(crate::demo::call_now())));
+    assert_eq!(desk.state().status(Mode::Tab), "Paused During the Call");
+    desk.send(Input::CallNeedsMemory(true));
+    assert!(matches!(desk.world().tabs.last(), Some(tab::Input::CallNeedsMemory(true))));
+
+    // The menu offers the switch for the app in front.
+    let id = "com.example.new".to_owned();
+    let app = AppRule { id: id.clone(), name: "New".into(), path: String::new(), set: BTreeMap::new() };
+    desk.send(Input::Tab(tab::Update::Front(app)));
+    assert_eq!(desk.state().front.as_ref(), Some(&id));
+    desk.act(Action::SetApp(id.clone(), AppSwitch::Suggest, false));
+    assert!(!desk.world().tab_settings.as_ref().unwrap().rules.allow(&id));
+}
+
+#[test]
+fn what_tab_learned_goes_after_its_days_or_at_once() {
+    let mut desk = Desk::new();
+    let store = Store::open(&desk.store, &*desk.keys).unwrap();
+    for days in [100, 40, 1_u64] {
+        store.add_learned(SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60), &days).unwrap();
+    }
+    let kept = || store.learned::<u64>().unwrap().into_iter().map(|(_, days)| days).collect::<Vec<_>>();
+    for (days, left) in [(0, vec![100, 40, 1]), (90, vec![40, 1]), (30, vec![1])] {
+        desk.play().tabs.clear();
+        desk.act(Action::Keep(crate::state::Kept::Writing, days));
+        desk.wait(1_000);
+        assert_eq!(kept(), left, "after {days} days");
+        // Tab has them in memory too.
+        assert!(desk.world().tabs.iter().any(|input| matches!(input, tab::Input::Cleared)));
+    }
+    // Something else that was slow says nothing about that.
+    desk.play().tabs.clear();
+    desk.send(Input::Stored { bytes: 0, trouble: None, is_cleared: false });
+    assert!(desk.world().tabs.is_empty());
+    for action in [Action::ForgetWriting, Action::DeleteEverything] {
+        desk.play().tabs.clear();
+        desk.act(action);
+        assert!(desk.world().tabs.iter().any(|input| matches!(input, tab::Input::Forget)));
+    }
+    desk.send(Input::Tab(tab::Update::Learned(3)));
+    assert_eq!((desk.state().learned, desk.state().trouble), (3, None));
+    desk.send(Input::Tab(tab::Update::NotDeleted(steno_store::Error::DiskFull)));
+    assert!(desk.state().trouble.is_some());
 }

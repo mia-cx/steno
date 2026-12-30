@@ -28,6 +28,14 @@ const NOTICES: [&str; 9] = [
 /// How often it looks which app is in front, and whether it should stop.
 const STEP: Duration = Duration::from_millis(100);
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// After this many steps without a notice, only every fifth one still looks at a suggestion that shows.
+const QUICK: u32 = 30;
+
+/// Whether to look at the place of a suggestion now. A field that scrolls takes it along, and nobody reads one for long
+/// that they don't take.
+fn looks(quiet: u32) -> bool {
+    quiet < QUICK || quiet.is_multiple_of(5)
+}
 
 /// Calls back when the text, the cursor, the field or the app may have changed. Look with
 /// [`Destination::at_cursor`](crate::Destination::at_cursor) then. It stops when dropped.
@@ -38,7 +46,10 @@ pub struct FieldWatch {
 
 impl FieldWatch {
     /// The callback runs on a thread of its own, where it may take its time. What changes meanwhile gives one more call.
-    pub fn new(on_change: impl FnMut() + Send + 'static) -> Self {
+    ///
+    /// An app that it may not hear is never asked for anything, and coming to the front is the only change there that
+    /// counts.
+    pub fn new(may_hear: impl Fn(&App) -> bool + Send + 'static, on_change: impl FnMut() + Send + 'static) -> Self {
         // Its name is only looked up when it is another one, because this asks ten times a second.
         let last = std::cell::RefCell::new(None::<App>);
         let front_app = move || {
@@ -48,20 +59,21 @@ impl FieldWatch {
             }
             last.clone()
         };
-        Self::with_front_app(front_app, on_change)
+        Self::with_front_app(front_app, may_hear, on_change)
     }
 
     #[doc(hidden)]
     pub fn with_front_app(
         front_app: impl Fn() -> Option<App> + Send + 'static,
+        may_hear: impl Fn(&App) -> bool + Send + 'static,
         mut on_change: impl FnMut() + Send + 'static,
     ) -> Self {
         let (is_on, is_shown) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
         let watch = Self { is_on: is_on.clone(), is_shown: is_shown.clone() };
         std::thread::spawn(move || {
-            let (mut app, mut listener, mut tried) = (None, None, Instant::now());
+            let (mut app, mut listener, mut tried, mut quiet) = (None, None, Instant::now(), 0);
             while is_on.load(Ordering::Relaxed) {
-                let now = front_app();
+                let now = front_app().map(|app| (may_hear(&app), app));
                 let is_new = now != app;
                 app = now;
                 if is_new {
@@ -70,10 +82,12 @@ impl FieldWatch {
                 // An app that just started doesn't answer yet, so this tries again until it does.
                 if listener.is_none() && (is_new || tried.elapsed() > TRY_AGAIN) {
                     tried = Instant::now();
-                    listener = app.as_ref().and_then(|app| Listener::new(app.pid).ok());
+                    let heard = app.as_ref().filter(|(may_hear, _)| *may_hear);
+                    listener = heard.and_then(|(_, app)| Listener::new(app.pid).ok());
                 }
                 let has_heard = listener.as_ref().is_some_and(|listener| listener.wait(STEP));
-                if is_new || has_heard || is_shown.load(Ordering::Relaxed) {
+                quiet = if is_new || has_heard { 0 } else { quiet + 1 };
+                if quiet == 0 || is_shown.load(Ordering::Relaxed) && looks(quiet) {
                     on_change();
                 }
                 if listener.is_none() {
@@ -84,7 +98,7 @@ impl FieldWatch {
         watch
     }
 
-    /// While a suggestion shows, this also calls back ten times a second, because no app gives notice when it scrolls.
+    /// While a suggestion shows, this also calls back a few times a second, because no app gives notice when it scrolls.
     pub fn set_shown(&self, is_shown: bool) {
         self.is_shown.store(is_shown, Ordering::Relaxed);
     }
@@ -151,5 +165,35 @@ impl Drop for Listener {
         if let Some(current) = CFRunLoop::current() {
             current.remove_source(Some(&source), mode);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Mutex, mpsc};
+
+    /// The menu offers to turn Tab on in the app in front, so it has to know which one that is.
+    #[test]
+    fn going_from_one_app_to_the_next_counts_when_neither_may_be_heard() {
+        let front = Arc::new(Mutex::new("one"));
+        let (say, said) = mpsc::channel();
+        let now = {
+            let front = front.clone();
+            move || Some(App { pid: 1, id: (*front.lock().unwrap()).into() })
+        };
+        let _watch = FieldWatch::with_front_app(now, |_| false, move || say.send(()).unwrap());
+        for app in ["two", "one", "two"] {
+            said.recv_timeout(Duration::from_secs(2)).expect("it says so");
+            *front.lock().unwrap() = app;
+        }
+        said.recv_timeout(Duration::from_secs(2)).expect("it says so");
+        assert!(said.recv_timeout(Duration::from_millis(300)).is_err(), "nothing changed any more");
+    }
+
+    #[test]
+    fn a_suggestion_that_nobody_takes_is_looked_at_less_often() {
+        let looks = |steps: std::ops::Range<u32>| steps.filter(|quiet| looks(*quiet)).count();
+        assert_eq!((looks(0..30), looks(30..90)), (30, 12));
     }
 }

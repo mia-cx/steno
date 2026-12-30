@@ -5,6 +5,7 @@
 //! every moment, so a crash, a quit and a newer Call that needs its place are all the same: it goes on later from there.
 #[cfg(test)]
 mod borders;
+mod copies;
 mod gate;
 mod live;
 pub mod mac;
@@ -27,6 +28,7 @@ use crate::{
     engine::Log,
     state::{Entry, Kind},
 };
+use copies::Copies;
 use jiff::tz::TimeZone;
 use live::Live;
 use papers::Papers;
@@ -51,6 +53,8 @@ use steno_store::{Call, CallId, CallState, Error, Gap, NoteLine, NotesText, Spea
 const OVER: Duration = Duration::from_secs(15 * 60);
 /// How long Steno waits for the last sound when it quits.
 const LEAVING: Duration = Duration::from_secs(2);
+/// How long the file of a Call that changed just now gets when Steno quits. The Call itself is stored already.
+const LAST_FILE: Duration = Duration::from_secs(1);
 /// What the disk refused is tried again after this long.
 const RETRY: Duration = Duration::from_secs(1);
 /// A Call that can't go on now gets another try after this long.
@@ -126,6 +130,7 @@ struct Desk<P> {
     store: Store,
     settings: Settings,
     log: Log,
+    copies: Arc<Copies>,
     gate: Arc<Gate>,
     sure: Sure,
     /// Those that somebody still needs. [`Calls::tidy`] decides that, and nobody else.
@@ -148,14 +153,8 @@ struct Late {
     write: Write,
 }
 
-/// A Markdown file is a copy of what the store has, and can go to another disk. So nothing waits for it.
+/// Stands for the Markdown file of a Call in `what`.
 const FILE: &str = "file";
-
-impl Late {
-    fn is_copy(&self) -> bool {
-        self.what == FILE
-    }
-}
 
 type Write = Box<dyn FnMut(&mut Store) -> steno_store::Result<()> + Send>;
 
@@ -163,11 +162,14 @@ impl<P: Parts> Calls<P> {
     pub fn new(parts: P, store: Store, settings: Settings, log: Log, gate: Arc<Gate>) -> Self {
         let (redactor, sure) = (settings.redactor(), store.sure());
         gate.doubts(sure.clone());
+        let copies = Arc::new(Copies::new(log.clone()));
+        copies.use_folder(&store, settings.folder.clone());
         let desk = Desk {
             parts,
             store,
             settings,
             log,
+            copies,
             gate,
             sure,
             pages: HashMap::new(),
@@ -257,7 +259,7 @@ impl<P: Parts> Calls<P> {
             live.let_go(desk);
         }
         let unsaved = live.as_ref().filter(|live| live.has_unsaved_sound()).map(|live| live.id);
-        let late = desk.late.iter().find(|late| !late.is_copy()).map(|late| late.call);
+        let late = desk.late.front().map(|late| late.call);
         let Some(call) = unsaved.or(late).filter(|_| !leaves.loses) else {
             return true;
         };
@@ -273,6 +275,7 @@ impl<P: Parts> Calls<P> {
             live.let_go(&mut self.desk);
         }
         self.desk.save_late();
+        self.desk.copies.finish(LAST_FILE);
         self.desk.parts.show(Update::Left);
     }
 
@@ -285,6 +288,10 @@ impl<P: Parts> Calls<P> {
                 if (&old.hides, &old.countries) != (&new.hides, &new.countries) {
                     self.desk.redactor = new.redactor();
                     self.desk.sessions.clear();
+                }
+                if old.folder != new.folder {
+                    self.desk.copies.use_folder(&self.desk.store, new.folder.clone());
+                    self.desk.late.retain(|late| late.what != FILE);
                 }
                 if old.notes != new.notes {
                     self.find_calls_without_notes();
@@ -354,6 +361,8 @@ impl<P: Parts> Calls<P> {
         let current = self.live.as_ref().filter(|live| live.phase() == Phase::Recording);
         let current = current.and_then(|live| live.now(&self.desk));
         self.desk.parts.show(Update::Now(current));
+        let needs_memory = self.live.as_ref().is_some_and(|live| live.needs_memory(&self.desk));
+        self.desk.parts.show(Update::NeedsMemory(needs_memory));
         if self.saves_at <= now && !self.desk.save_late() {
             self.saves_at = now + RETRY;
         }
@@ -446,6 +455,7 @@ impl<P: Parts> Calls<P> {
         self.papers.forget(call, &mut self.desk);
         self.desk.shown.remove(&call);
         self.desk.late.retain(|late| late.call != call);
+        self.desk.copies.forget(call);
         self.desk.pages.remove(&call);
     }
 }
@@ -468,23 +478,21 @@ impl<P: Parts> Desk<P> {
         // The new one goes to the end, because the file has to come after everything that is in it.
         self.late.retain(|there| late.what.is_empty() || (there.call, &there.what) != (call, &late.what));
         self.late.push_back(late);
-        // When something is in front of it, the disk refused that a moment ago.
-        if self.late.iter().rev().skip(1).all(Late::is_copy) {
+        // With more than this one, the disk refused something a moment ago.
+        if self.late.len() == 1 {
             self.save_late();
         }
     }
 
     /// Tries everything that isn't stored yet, in order. Says whether nothing is left.
     fn save_late(&mut self) -> bool {
-        let mut at = 0;
-        while let Some(late) = self.late.get_mut(at) {
+        while let Some(late) = self.late.front_mut() {
             let result = (late.write)(&mut self.store);
-            let is_copy = late.is_copy();
             let (call, was_late) = (late.call, self.pages.get(&late.call).is_some_and(|page| page.is_late));
             let error = match result {
                 Err(error @ (Error::DiskFull | Error::Database(_))) => error,
                 result => {
-                    self.late.remove(at);
+                    self.late.pop_front();
                     if let Err(error) = result {
                         self.log.write(&format!("a change in a Call isn't saved: {error}"));
                     }
@@ -498,12 +506,9 @@ impl<P: Parts> Desk<P> {
                 self.log.write(&format!("a change in a Call is saved later: {error}"));
                 self.change(call, Change::Late(true));
             }
-            if !is_copy {
-                return false;
-            }
-            at += 1;
+            return false;
         }
-        self.late.is_empty()
+        true
     }
 
     fn is_late(&self, call: CallId) -> bool {
@@ -613,8 +618,13 @@ impl<P: Parts> Desk<P> {
 
     fn save_notes(&mut self, call: CallId, notes: Notes) {
         let (text, kept) = (notes_text(&notes), notes.clone());
+        // Late words can give the Notes another title. The Call follows, unless the owner wrote its title.
+        let is_from_notes = |page: &Page| page.title == page.notes.title && page.title != notes.title;
+        let title = Some(notes.title.clone()).filter(|title| !title.is_empty());
+        let title = title.filter(|_| self.pages.get(&call).is_some_and(is_from_notes));
         self.keep(call, "Notes".into(), move |store| store.save_notes(call, &kept, &text));
         self.change(call, Change::Notes(Box::new(notes)));
+        title.into_iter().for_each(|title| self.rename(call, title));
     }
 
     /// Nothing is left to do for the Call itself. Its title comes from the Notes, unless the owner gave one.
@@ -637,10 +647,13 @@ impl<P: Parts> Desk<P> {
         self.parts.show(Update::Saved(call));
     }
 
+    /// The file comes after everything that is in it, so it waits in the same queue for its turn.
     fn write_file(&mut self, call: CallId) {
-        if let Some(folder) = self.settings.folder.clone() {
-            self.keep(call, FILE.into(), move |store| store.write_markdown(call, &folder).map(drop));
-        }
+        let copies = self.copies.clone();
+        self.keep(call, FILE.into(), move |_| {
+            copies.add(call);
+            Ok(())
+        });
     }
 
     /// Hides private details from a model that isn't on this Mac, and gives the way back. Somebody whom the owner named is

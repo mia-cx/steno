@@ -1,6 +1,13 @@
 mod common;
 
-use std::{fs, path::Path, thread, time::Duration};
+use std::{
+    cell::Cell,
+    fs,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
+};
 
 use common::{Keys, SECOND, day, files, turn};
 use steno_core::transcript::{SpeakerId, TurnId};
@@ -36,7 +43,7 @@ fn example(folder: &Path) -> (Store, CallId) {
 fn a_call_becomes_a_readable_file() {
     let folder = tempfile::tempdir().unwrap();
     let (store, call) = example(folder.path());
-    let path = store.write_markdown(call, &folder.path().join("vault")).unwrap();
+    let path = store.write_markdown(call, &folder.path().join("vault"), || true).unwrap().unwrap();
     let name = path.file_name().unwrap().to_str().unwrap();
     assert!(name.starts_with("20") && name.ends_with(" Budget Q1 Q2.md"), "{name}");
     let text = fs::read_to_string(&path).unwrap();
@@ -53,15 +60,15 @@ fn the_file_only_changes_when_the_call_does() {
     let folder = tempfile::tempdir().unwrap();
     let (store, call) = example(folder.path());
     let vault = folder.path().join("vault");
-    let path = store.write_markdown(call, &vault).unwrap();
+    let path = store.write_markdown(call, &vault, || true).unwrap().unwrap();
     let written = fs::metadata(&path).unwrap().modified().unwrap();
     thread::sleep(Duration::from_millis(20));
-    assert_eq!(store.write_markdown(call, &vault).unwrap(), path);
+    assert_eq!(store.write_markdown(call, &vault, || true).unwrap().unwrap(), path);
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), written);
 
     // A new title changes the text and not the name, so links to it keep working.
     store.rename_call(call, "Costs").unwrap();
-    assert_eq!(store.write_markdown(call, &vault).unwrap(), path);
+    assert_eq!(store.write_markdown(call, &vault, || true).unwrap().unwrap(), path);
     assert!(fs::read_to_string(&path).unwrap().contains("# Costs"));
     assert_eq!(files(&vault).len(), 1);
 }
@@ -72,15 +79,17 @@ fn a_file_that_steno_did_not_write_stays() {
     let (store, call) = example(folder.path());
     let vault = folder.path().join("vault");
     // The owner changes Steno's file, and it becomes theirs.
-    let path = store.write_markdown(call, &vault).unwrap();
+    let path = store.write_markdown(call, &vault, || true).unwrap().unwrap();
     let changed = fs::read_to_string(&path).unwrap() + "\nMy own thoughts\n";
     fs::write(&path, &changed).unwrap();
-    let second = store.write_markdown(call, &vault).unwrap();
+    // The owner turned it off while the folder took its time.
+    assert_eq!(store.write_markdown(call, &vault, || false).unwrap(), None);
+    let second = store.write_markdown(call, &vault, || true).unwrap().unwrap();
     assert_ne!(second, path);
     assert_eq!(fs::read_to_string(&path).unwrap(), changed);
     // Later changes go to the second one.
     store.rename_call(call, "Costs").unwrap();
-    assert_eq!(store.write_markdown(call, &vault).unwrap(), second);
+    assert_eq!(store.write_markdown(call, &vault, || true).unwrap().unwrap(), second);
     assert_eq!(files(&vault).len(), 2);
 
     // The file of another Call with the same title and time isn't this one's either.
@@ -88,7 +97,49 @@ fn a_file_that_steno_did_not_write_stays() {
     let twin = store.start_call("Costs", day(0)).unwrap();
     store.stop_call(twin, day(0)).unwrap();
     let last = store.start_call("Costs", day(0)).unwrap();
-    let paths = [twin, last].map(|call| store.write_markdown(call, &vault).unwrap());
+    let paths = [twin, last].map(|call| store.write_markdown(call, &vault, || true).unwrap().unwrap());
     assert_ne!(paths[0], paths[1]);
     assert_eq!(files(&vault).len(), 4);
+}
+
+/// Every connection that opens looks for files that nobody finished. One that is being written isn't one of those.
+#[test]
+fn a_file_is_written_while_other_connections_open() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, call) = example(folder.path());
+    let vault = folder.path().join("vault");
+    let is_over = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        for _ in 0..3 {
+            threads.spawn(|| {
+                while !is_over.load(Ordering::Relaxed) {
+                    Store::open(&folder.path().join("store"), &Keys(folder.path().join("keys"))).unwrap();
+                }
+            });
+        }
+        for number in 0..200 {
+            store.rename_call(call, &format!("Plan {number}")).unwrap();
+            let written = store.write_markdown(call, &vault, || true);
+            is_over.store(written.is_err() || number == 199, Ordering::Relaxed);
+            let text = fs::read_to_string(written.unwrap().unwrap()).unwrap();
+            assert!(text.contains(&format!("# Plan {number}\n")));
+        }
+    });
+    assert_eq!(files(&vault).len(), 1);
+}
+
+/// The Call can be deleted, or the folder be another one, while its file is written.
+#[test]
+fn a_file_that_nobody_wants_any_more_gets_no_name() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, call) = example(folder.path());
+    let vault = folder.path().join("vault");
+    let asks = Cell::new(0);
+    let is_wanted = || {
+        asks.set(asks.get() + 1);
+        // The last question comes when only the name is missing.
+        files(&vault).values().all(|text| text.is_empty())
+    };
+    assert_eq!(store.write_markdown(call, &vault, is_wanted).unwrap(), None);
+    assert!(asks.get() > 1 && files(&vault).is_empty());
 }

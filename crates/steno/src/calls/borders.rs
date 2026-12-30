@@ -370,14 +370,6 @@ impl World {
 
     fn start(&mut self, restores: Option<(u64, Act)>) {
         let store = self.store();
-        let is_free = (0..500).any(|_| {
-            let is_free = store.resume_calls().is_ok();
-            is_free || {
-                std::thread::sleep(Duration::from_millis(10));
-                false
-            }
-        });
-        assert!(is_free, "the last Steno still runs");
         let clock = self.clock.clone();
         self.gate = Arc::new(Gate::new(move || now(&clock)));
         self.recording = Arc::default();
