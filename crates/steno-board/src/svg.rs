@@ -74,10 +74,11 @@ impl Drawing {
             ),
             Kind::Diamond => writeln!(svg, "<path d=\"{} Z\" {look}/>", path(&rect.diamond().points)),
             Kind::Stroke => {
+                let clear = thing.number_of("opacity") / 100.;
                 if inside(thing) != "none" {
                     _ = writeln!(
                         svg,
-                        "<path d=\"{}\" fill=\"{}\"/>",
+                        "<path d=\"{}\" fill=\"{}\" opacity=\"{clear}\"/>",
                         path(&thing.outline().points),
                         escape(inside(thing))
                     );
@@ -86,8 +87,7 @@ impl Drawing {
                     round(thing.ink()).map(|[a, to]| format!(" Q{:.1},{:.1} {:.1},{:.1}", a[0], a[1], to[0], to[1]));
                 let steps: String = steps.collect();
                 let start = path(thing.ink().get(..1).unwrap_or_default());
-                let [color, clear] =
-                    [escape(color(thing, "strokeColor")), (thing.number_of("opacity") / 100.).to_string()];
+                let color = escape(color(thing, "strokeColor"));
                 writeln!(svg, "<path d=\"{start}{steps} Z\" fill=\"{color}\" opacity=\"{clear}\"/>")
             }
             Kind::Arrow | Kind::Line => {

@@ -89,7 +89,9 @@ impl Drawing {
         };
         let (scale, anchor) = size(by);
         let at = to((scale, anchor), grip);
-        let pulled = [0, 1].map(|axis| if sides[axis] == 0 { Vec::new() } else { vec![at[axis]] });
+        // A side that isn't pulled stays, and so does what has no width or no height.
+        let is_pulled = |axis: usize| sides[axis] != 0 && grip[axis] != anchor[axis];
+        let pulled = [0, 1].map(|axis| if is_pulled(axis) { vec![at[axis]] } else { Vec::new() });
         let mut found = self.nearest(pulled, ids, in_view, near);
         let by = if keys.keeps_shape {
             let far = |axis: usize| found[axis].map_or(f64::INFINITY, |(off, _)| off.abs());
@@ -97,11 +99,17 @@ impl Drawing {
             found[1 - axis] = None;
             let Some((_, edge)) = found[axis] else { return none };
             // The other side goes as far as the shape wants it.
-            let same = ((edge.at - anchor[axis]) / (grip[axis] - anchor[axis])).abs();
-            [0, 1].map(|axis| (grip[axis] - anchor[axis]) * (same.copysign(scale[axis]) - 1.))
+            let same = (edge.at - anchor[axis]) / (grip[axis] - anchor[axis]);
+            let part = |other: usize| if other == axis { same } else { same.abs().copysign(scale[other]) };
+            [0, 1].map(|axis| (grip[axis] - anchor[axis]) * (part(axis) - 1.))
         } else {
             moved(by, found)
         };
+        // Nothing gets so small that it is gone, so it can stop before it is there.
+        let end = to(size(by), grip);
+        if (0..2).any(|axis| found[axis].is_some_and(|(_, edge)| (edge.at - end[axis]).abs() > 1e-6)) {
+            return none;
+        }
         let corners = [[rect.x, rect.y], [rect.right, rect.bottom]].map(|corner| to(size(by), corner));
         Snap { by, lines: lines(found, Rect::around(corners).unwrap_or_default()) }
     }

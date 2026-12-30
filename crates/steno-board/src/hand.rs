@@ -3,13 +3,14 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    f64::consts::FRAC_PI_4,
+    f64::consts::{FRAC_PI_4, TAU},
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
+    corners,
     drawing::{Drawing, new_text},
     ink::{self, Nib},
     shape::{Point, Rect, turn},
@@ -63,6 +64,15 @@ impl Thing {
     fn stop_aiming(&mut self) {
         if Drawing::aims(self) {
             self.fields_mut()["customData"]["steno"]["aims"] = false.into();
+        }
+    }
+
+    /// Puts one of its points somewhere else. Where it has corners, the one next to an end goes along.
+    fn put_end(&self, points: &mut [Point], at: usize, to: Point) {
+        if self.has_corners() && points.len() > 3 {
+            corners::put_end(points, at, to);
+        } else {
+            points[at] = to;
         }
     }
 
@@ -336,16 +346,15 @@ impl Drawing {
                 let mut points = arrow.points().to_vec();
                 let last = points.len().saturating_sub(1);
                 for (at, end) in [0, last].into_iter().zip(arrow.ends()) {
-                    if let Some(point) = points.get_mut(at).filter(|_| end.is_none()) {
-                        *point = [point[0] + by[0], point[1] + by[1]];
-                    }
+                    let Some(point) = points.get(at).copied().filter(|_| end.is_none()) else { continue };
+                    arrow.put_end(&mut points, at, [point[0] + by[0], point[1] + by[1]]);
                 }
                 arrow.set_points(&points);
             });
             self.lead(id);
         }
         for id in &all {
-            if self.thing(id).and_then(Thing::group).is_none_or(|group| !ways.contains_key(group)) {
+            if self.thing(id).and_then(Thing::group).is_none_or(|group| ways.get(group) != ways.get(id)) {
                 self.join(id);
             }
         }
@@ -432,7 +441,8 @@ impl Drawing {
 
     /// Turns things around their middle, clockwise. The frame of a group stays upright.
     pub fn turn(&mut self, ids: &[String], angle: f64) {
-        let Some(middle) = self.bounds(ids).map(Rect::middle) else { return };
+        let Some(middle) = self.bounds(ids).map(Rect::middle).filter(|_| angle % TAU != 0.) else { return };
+        let mut loose = Vec::new();
         for id in ids {
             let Some(thing) =
                 self.thing(id).filter(|thing| thing.kind() != Kind::Group && thing.needs().next().is_none())
@@ -451,11 +461,11 @@ impl Drawing {
                     thing.set("fixedSegments", Value::Null);
                 }
             });
-            if self.thing(id).is_some_and(Thing::has_corners) {
-                self.lead(id);
-            }
+            loose.extend(Some(id).filter(|id| self.thing(id).is_some_and(Thing::has_corners)));
         }
         ids.iter().for_each(|id| self.settle(id));
+        // Only now everything is where it has to go around.
+        loose.into_iter().for_each(|id| self.lead(id));
     }
 
     /// One thing gets another size along its own sides, also when it is turned. The other side stays where it is.
@@ -548,7 +558,7 @@ impl Drawing {
             return;
         }
         points.iter_mut().for_each(|point| *point = turn(*point, angle, middle));
-        points[at] = to;
+        thing.put_end(&mut points, at, to);
         let field = [(0, "startBinding"), (last, "endBinding")].into_iter().find(|(end, _)| *end == at && is_arrow);
         let other = thing.ends()[usize::from(at == 0)].map(str::to_owned);
         let under = field.and_then(|_| self.shape_at(to)).filter(|under| Some(under.id()) != other.as_deref());
