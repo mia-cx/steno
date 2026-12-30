@@ -63,9 +63,10 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 
 ## Whiteboards
 
-- The owner and a model change the same board, and neither waits for the other. So a change never travels as a whole board. It only says which boxes, groups and arrows are different, with how they were. Undo gives way to whatever is newer.
-- Every letter is saved at once, but a text only counts as changed when the owner is done with it. Until then a model sees the text from before.
-- The `.canvas` file is a copy, as the Markdown file of a Call is. Steno never reads the board from it, and leaves a file alone for good once somebody changed it.
+- The owner and a model change the same board, and neither waits for the other. So a change never travels as a whole board. It only says which things are different, with how they were. Undo gives way to whatever is newer.
+- Every letter is saved at once, but a text only counts as changed when the owner is done with it. Until then a model and an agent see the text from before. The same goes for a document while its editor is open, and no model works on it then.
+- What the owner holds with the mouse is theirs until they let go. The window tells the Engine, and puts what the hand does on top of every board that comes from there.
+- The `.excalidraw` file is a copy, as the Markdown file of a Call is. Steno never reads the board from it, and leaves a file alone for good once somebody changed it.
 
 ## Agents
 

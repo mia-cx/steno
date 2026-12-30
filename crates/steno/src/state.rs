@@ -276,7 +276,7 @@ pub enum Kept {
     Writing,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Action {
     Set(Switch, bool),
     SetApp(String, AppSwitch, bool),

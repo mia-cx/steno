@@ -1,0 +1,571 @@
+//! Uses a board with the mouse and the keyboard, while a model and an agent change it too.
+use super::*;
+use crate::{Running, demo, look, made_up::Hands, state::Shown};
+use core::prelude::v1::test;
+use gpui_kit::test::TestWindowExt;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use steno_board::{Agent, Board, BoxChange, Color, Thing};
+use steno_notes::Sketch;
+
+/// A window with only the board, and an Engine that gets to what the owner did when the test says so.
+struct Table {
+    hands: Hands,
+    pane: Entity<BoardPane>,
+    page: Entity<Page>,
+    engine: Rc<RefCell<Engine>>,
+}
+
+#[derive(Default)]
+struct Engine {
+    board: Board,
+    steps: u64,
+    waiting: VecDeque<Wish>,
+}
+
+impl Engine {
+    /// Does the first thing that waits.
+    fn go_on(&mut self) -> bool {
+        match self.waiting.pop_front() {
+            Some(Wish::EditBoard(_, _, step)) => {
+                self.board.edit(&step);
+                self.steps += 1;
+            }
+            Some(Wish::HoldBoard(_, _, ids)) => self.board.hold(&ids),
+            Some(other) => panic!("{other:?}"),
+            None => return false,
+        }
+        true
+    }
+}
+
+const PUMP: &str = "Pump";
+const TAP: &str = "Tap";
+
+/// Two boxes with an arrow, and a third one in a group.
+fn garden() -> Drawing {
+    let mut drawing = Drawing::default();
+    for (id, text, [x, y]) in [("tap", TAP, [0., 0.]), ("pump", PUMP, [0., 200.]), ("herbs", "Herbs", [400., 230.])] {
+        drawing.draw(id, Kind::Box, Rect::new([x, y], [200., 60.]));
+        drawing.write(id, text);
+    }
+    drawing.connect("pipe", ["tap", "pump"]);
+    drawing.write("pipe", "when dry");
+    drawing.draw("garden", Kind::Group, Rect::new([370., 180.], [260., 150.]));
+    drawing.shift(&["herbs".into()], [0., 0.]);
+    drawing.write("garden", "Garden");
+    drawing
+}
+
+fn table(drawing: Drawing, cx: &mut TestAppContext) -> Table {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        look::apply(cx);
+        crate::call_window::bind_keys(cx);
+    });
+    let engine = Rc::new(RefCell::new(Engine { board: Board::new(drawing), ..Engine::default() }));
+    let (state, shown) = (cx.new(|_| demo::state()), cx.new(|_| Shown::default()));
+    let waits = engine.clone();
+    let steno = Steno::new(state, shown, move |action, _: &mut App| match action {
+        Asked::Call(wish) => waits.borrow_mut().waiting.push_back(wish),
+        other => panic!("{other:?}"),
+    });
+    cx.update(|cx| cx.set_global(Running { steno: steno.clone(), window: None, calls: HashMap::new() }));
+    let page = cx.new(|_| demo::calls::page_with_board());
+    let name = cx.read(|cx| page.read(cx).papers[0].name.clone());
+    let table_page = page.clone();
+    let mut pane = None;
+    let window = cx.add_window(|_, cx| {
+        let board = cx.new(|cx| BoardPane::new(steno, table_page, name, cx));
+        pane = Some(board.clone());
+        Around(board)
+    });
+    let this = Table { hands: Hands(window.into()), pane: pane.expect("just made"), page, engine };
+    this.tell(cx);
+    this.hands.step(cx, |window, cx| {
+        let focus = this.pane.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    // One point on the screen is one on the board, and 100 to the right and down.
+    this.pane.update(cx, |pane, _| pane.looks = Looks::Here(View { corner: [-100., -100.], scale: 1. }));
+    this.hands.step(cx, |_, _| {});
+    this
+}
+
+struct Around(Entity<BoardPane>);
+
+impl Render for Around {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+impl Table {
+    /// The window hears how the board is in the Engine.
+    fn tell(&self, cx: &mut TestAppContext) {
+        let engine = self.engine.borrow();
+        let (board, steps) = (engine.board.clone(), engine.steps);
+        drop(engine);
+        self.page.update(cx, |page, cx| {
+            let sheet = Sheet::Board(Box::new(Sketch::on("the garden", board)));
+            let change = Change::Paper(Paper { sheet, steps, ..page.papers[0].clone() });
+            page.apply(change.clone());
+            cx.emit(change);
+        });
+        cx.run_until_parked();
+    }
+
+    /// The Engine does everything that waits, and both have the same board after that.
+    fn settle(&self, cx: &mut TestAppContext) {
+        while self.engine.borrow_mut().go_on() {
+            self.tell(cx);
+        }
+        let engine = self.engine.borrow().board.drawing().clone();
+        self.pane.read_with(cx, |pane, _| {
+            assert!(pane.drawing.is_like(&engine), "{}\n{}", pane.drawing.file(), engine.file());
+            assert!(pane.on_the_way.is_empty());
+        });
+    }
+
+    fn see<T>(&self, cx: &TestAppContext, look: impl FnOnce(&BoardPane) -> T) -> T {
+        self.pane.read_with(cx, |pane, _| look(pane))
+    }
+
+    fn rect(&self, id: &str, cx: &TestAppContext) -> Rect {
+        self.see(cx, |pane| pane.shown.thing(id).unwrap_or_else(|| panic!("no {id}")).rect())
+    }
+
+    fn count(&self, cx: &TestAppContext) -> usize {
+        self.see(cx, |pane| pane.shown.things().count())
+    }
+
+    fn selected(&self, cx: &TestAppContext) -> Vec<String> {
+        self.see(cx, |pane| pane.selected.clone())
+    }
+
+    /// Where a place on the board is in the window.
+    fn at(&self, spot: Spot, cx: &TestAppContext) -> Point<Pixels> {
+        self.see(cx, |pane| {
+            let [x, y] = pane.now().to_screen(spot);
+            pane.bounds.origin + point(px(x as f32), px(y as f32))
+        })
+    }
+
+    fn press(&self, spot: Spot, modifiers: Modifiers, click_count: usize, cx: &mut TestAppContext) {
+        let position = self.at(spot, cx);
+        let down = MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count, first_mouse: false };
+        self.hands.step(cx, |window, cx| window.dispatch_event(PlatformInput::MouseDown(down), cx));
+    }
+
+    fn pull(&self, spot: Spot, modifiers: Modifiers, cx: &mut TestAppContext) {
+        let (position, pressed_button) = (self.at(spot, cx), Some(MouseButton::Left));
+        let event = MouseMoveEvent { position, pressed_button, modifiers };
+        self.hands.step(cx, |window, cx| window.dispatch_event(PlatformInput::MouseMove(event), cx));
+    }
+
+    fn let_go(&self, spot: Spot, cx: &mut TestAppContext) {
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: self.at(spot, cx),
+            modifiers: Modifiers::none(),
+            click_count: 1,
+        };
+        self.hands.step(cx, |window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx));
+    }
+
+    /// Presses, moves in a few steps and lets go.
+    fn drag_with(&self, [from, to]: [Spot; 2], modifiers: Modifiers, cx: &mut TestAppContext) {
+        self.press(from, modifiers, 1, cx);
+        for part in [0.3, 0.7, 1.] {
+            self.pull([0, 1].map(|way| from[way] + (to[way] - from[way]) * part), modifiers, cx);
+        }
+        self.let_go(to, cx);
+    }
+
+    fn drag(&self, from: Spot, to: Spot, cx: &mut TestAppContext) {
+        self.drag_with([from, to], Modifiers::none(), cx);
+    }
+
+    fn click(&self, spot: Spot, cx: &mut TestAppContext) {
+        self.drag(spot, spot, cx);
+    }
+
+    fn keys(&self, keys: &[&str], cx: &mut TestAppContext) {
+        keys.iter().for_each(|key| self.hands.press(key, cx));
+    }
+
+    fn write(&self, text: &str, cx: &mut TestAppContext) {
+        self.hands.step(cx, |window, cx| window.input(text, cx));
+    }
+}
+
+fn is_near(one: Spot, other: Spot) -> bool {
+    (0..2).all(|way| (one[way] - other[way]).abs() < 1.)
+}
+
+/// No line of another thing is near enough to snap to.
+fn plain() -> Modifiers {
+    Modifiers { platform: true, ..Modifiers::none() }
+}
+
+#[gpui_kit::test]
+fn every_tool_draws_and_the_next_thing_gets_the_last_look(cx: &mut TestAppContext) {
+    let table = table(Drawing::default(), cx);
+    let kinds = [
+        ("r", Kind::Box),
+        ("2", Kind::Box),
+        ("d", Kind::Diamond),
+        ("3", Kind::Diamond),
+        ("o", Kind::Ellipse),
+        ("4", Kind::Ellipse),
+        ("a", Kind::Arrow),
+        ("5", Kind::Arrow),
+        ("l", Kind::Line),
+        ("6", Kind::Line),
+        ("p", Kind::Stroke),
+        ("7", Kind::Stroke),
+        ("f", Kind::Group),
+    ];
+    for (row, (key, kind)) in kinds.into_iter().enumerate() {
+        let y = row as f64 * 40.;
+        table.keys(&[key], cx);
+        table.drag_with([[0., y], [60., y + 20.]], plain(), cx);
+        let (last, rect, tool) = table.see(cx, |pane| {
+            let last = pane.shown.things().next_back().unwrap();
+            (last.kind(), last.bounds(), pane.tool)
+        });
+        assert_eq!(last, kind, "{key}");
+        assert!(is_near([rect.x, rect.y], [0., y]) && is_near([rect.right, rect.bottom], [60., y + 20.]), "{rect:?}");
+        assert_eq!(tool, if kind == Kind::Stroke { Tool::Pen } else { Tool::Select }, "a pen stays in the hand");
+    }
+    assert_eq!(table.count(cx), kinds.len());
+    table.settle(cx);
+
+    // What was chosen for one thing is there for the next.
+    table.keys(&["v"], cx);
+    table.click([0., 10.], cx);
+    table.pane.update(cx, |pane, cx| {
+        let color = Some(Color::Red);
+        pane.set_look(steno_board::Look { color, ..Default::default() }, cx);
+    });
+    table.keys(&["o"], cx);
+    table.drag_with([[200., 0.], [260., 50.]], plain(), cx);
+    let color = table.see(cx, |pane| Color::of(pane.shown.things().next_back().unwrap()));
+    assert_eq!(color, Some(Color::Red));
+    table.keys(&["cmd-z", "cmd-z"], cx);
+    assert!(table.see(cx, |pane| pane.shown.things().all(|thing| Color::of(thing) != Some(Color::Red))));
+    table.settle(cx);
+}
+
+#[gpui_kit::test]
+fn shift_keeps_the_shape_and_option_begins_in_the_middle(cx: &mut TestAppContext) {
+    let table = table(Drawing::default(), cx);
+    let last = |cx: &TestAppContext| table.see(cx, |pane| pane.shown.things().next_back().unwrap().bounds());
+    let shift = Modifiers { shift: true, ..plain() };
+    let option = Modifiers { alt: true, ..plain() };
+    table.keys(&["r"], cx);
+    table.drag_with([[0., 0.], [100., 40.]], shift, cx);
+    assert!(is_near(last(cx).size(), [100., 100.]), "{:?}", last(cx));
+    table.keys(&["r"], cx);
+    table.drag_with([[300., 100.], [350., 120.]], option, cx);
+    assert!(is_near([last(cx).x, last(cx).y], [250., 80.]) && is_near(last(cx).size(), [100., 40.]), "{:?}", last(cx));
+    table.keys(&["l"], cx);
+    table.drag_with([[0., 300.], [200., 310.]], shift, cx);
+    assert!(last(cx).size()[1] < 0.5, "a line is straight");
+    // A thing only goes one way with Shift, and its copy goes with Option.
+    table.click([0., 25.], cx);
+    let first = table.selected(cx)[0].clone();
+    table.press([0., 25.], plain(), 1, cx);
+    table.pull([90., 45.], shift, cx);
+    table.let_go([90., 45.], cx);
+    assert!(is_near([table.rect(&first, cx).x, table.rect(&first, cx).y], [90., 0.]));
+    let count = table.count(cx);
+    table.drag_with([[90., 25.], [90., 225.]], option, cx);
+    assert_eq!(table.count(cx), count + 1);
+    assert_ne!(table.selected(cx), [first.clone()]);
+    assert!(is_near([table.rect(&first, cx).x, table.rect(&first, cx).y], [90., 0.]), "the first one stays");
+    // The key counts at once, also when the hand is still.
+    table.press([90., 25.], plain(), 1, cx);
+    table.pull([150., 65.], plain(), cx);
+    table.hands.step(cx, |window, cx| {
+        let event = ModifiersChangedEvent { modifiers: shift, capslock: Capslock::default() };
+        window.dispatch_event(PlatformInput::ModifiersChanged(event), cx);
+    });
+    assert!(is_near([table.rect(&first, cx).x, table.rect(&first, cx).y], [150., 0.]));
+    table.let_go([150., 65.], cx);
+    table.settle(cx);
+}
+
+#[gpui_kit::test]
+fn things_are_selected_moved_resized_turned_and_erased(cx: &mut TestAppContext) {
+    let table = table(garden(), cx);
+    // The middle of a box with a text is a part of it.
+    table.click([20., 30.], cx);
+    assert_eq!(table.selected(cx), ["tap"]);
+    table.drag_with([[20., 30.], [60., 50.]], plain(), cx);
+    let tap = table.rect("tap", cx);
+    assert!(is_near([tap.x, tap.y], [40., 20.]));
+    // A corner, and then the side of it.
+    table.drag_with([[tap.right, tap.bottom], [tap.right + 50., tap.bottom + 30.]], plain(), cx);
+    let larger = table.rect("tap", cx);
+    assert!(is_near(larger.size(), [250., 90.]), "{larger:?}");
+    table.drag_with([[larger.right, larger.middle()[1]], [larger.right - 50., larger.middle()[1] + 20.]], plain(), cx);
+    assert!(is_near(table.rect("tap", cx).size(), [200., 90.]));
+    let top = table.rect("tap", cx);
+    table.drag_with([[top.middle()[0], top.y - TURN], [top.right + 200., top.middle()[1]]], plain(), cx);
+    let angle = table.see(cx, |pane| pane.shown.thing("tap").unwrap().angle());
+    assert!((angle - std::f64::consts::FRAC_PI_2).abs() < 0.02, "{angle}");
+    ["cmd-z"; 4].iter().for_each(|key| table.keys(&[key], cx));
+    assert!(table.see(cx, |pane| pane.drawing.is_like(&garden())));
+
+    // A box around things selects them, and a click on one of them only that.
+    table.drag([-50., -50.], [260., 300.], cx);
+    let mut all = table.selected(cx);
+    all.sort();
+    assert_eq!(all, ["pipe", "pump", "tap"]);
+    table.click([20., 30.], cx);
+    assert_eq!(table.selected(cx), ["tap"]);
+    table.drag_with([[20., 230.], [20., 230.]], Modifiers { shift: true, ..Modifiers::none() }, cx);
+    assert_eq!(table.selected(cx).len(), 2);
+    table.click([300., 100.], cx);
+    assert_eq!(table.selected(cx).len(), 0, "the empty board");
+
+    // The eraser takes all that it touches as one thing.
+    let count = table.count(cx);
+    table.keys(&["e"], cx);
+    table.drag([-20., 30.], [20., 240.], cx);
+    assert!(table.count(cx) < count - 3);
+    table.keys(&["cmd-z"], cx);
+    assert_eq!(table.count(cx), count);
+    table.settle(cx);
+}
+
+#[gpui_kit::test]
+fn an_arrow_goes_from_one_thing_to_another_and_stays_there(cx: &mut TestAppContext) {
+    let table = table(garden(), cx);
+    table.keys(&["a"], cx);
+    table.drag_with([[190., 230.], [410., 250.]], plain(), cx);
+    let arrow = table.selected(cx)[0].clone();
+    let ends = |cx: &TestAppContext| {
+        table.see(cx, |pane| pane.shown.thing(&arrow).unwrap().ends().map(|end| end.map(str::to_owned)))
+    };
+    assert_eq!(ends(cx), [Some("pump".into()), Some("herbs".into())]);
+    let start = |cx: &TestAppContext| table.see(cx, |pane| pane.shown.thing(&arrow).unwrap().points()[0]);
+    let before = start(cx);
+    table.keys(&["escape"], cx);
+    table.click([20., 230.], cx);
+    table.keys(&["shift-down", "shift-down"], cx);
+    assert!(start(cx)[1] > before[1] + 10., "it goes along");
+    table.settle(cx);
+}
+
+#[gpui_kit::test]
+fn the_owner_writes_wherever_a_text_can_be(cx: &mut TestAppContext) {
+    let table = table(garden(), cx);
+    let words = |id: &str, cx: &TestAppContext| table.see(cx, |pane| pane.shown.words(id).to_owned());
+    // A double click on a box, an arrow and the name of a group.
+    for (id, spot) in [("tap", [100., 30.]), ("pipe", [100., 130.]), ("garden", [370., 250.])] {
+        table.press(spot, Modifiers::none(), 2, cx);
+        table.let_go(spot, cx);
+        table.keys(&["cmd-a"], cx);
+        table.write("v", cx);
+        table.write("ery new", cx);
+        table.keys(&["escape"], cx);
+        assert_eq!(words(id, cx), "very new", "{id}: letters are no tools while they write");
+        table.keys(&["cmd-z"], cx);
+        assert_ne!(words(id, cx), "very new", "all letters are one thing to undo");
+    }
+    // On the empty board, and nothing is left of one without a text.
+    let count = table.count(cx);
+    for (text, more) in [("", 0), ("  ", 0), ("Rake", 1)] {
+        table.keys(&["t"], cx);
+        table.press([300., 60.], Modifiers::none(), 1, cx);
+        table.let_go([300., 60.], cx);
+        table.write(text, cx);
+        table.keys(&["escape"], cx);
+        assert_eq!(table.count(cx), count + more, "{text:?}");
+    }
+    table.keys(&["cmd-z"], cx);
+    assert_eq!(table.count(cx), count);
+    // A click with a tool makes one of a good size, and the owner writes in it.
+    table.keys(&["r"], cx);
+    table.click([300., 400.], cx);
+    table.write("Shed", cx);
+    table.keys(&["escape"], cx);
+    assert!(table.see(cx, |pane| pane.shown.find("Shed").is_some()));
+    table.keys(&["cmd-z"], cx);
+    assert_eq!(table.count(cx), count, "the box and its text are one thing");
+    table.settle(cx);
+}
+
+#[gpui_kit::test]
+fn the_keyboard_alone_can_do_everything(cx: &mut TestAppContext) {
+    let table = table(garden(), cx);
+    // As somebody reads, and no text or arrow is left out.
+    let mut order = Vec::new();
+    for _ in 0..5 {
+        table.keys(&["tab"], cx);
+        order.extend(table.selected(cx));
+    }
+    assert_eq!(order, ["tap", "pipe", "garden", "pump", "herbs"]);
+    table.keys(&["shift-tab", "shift-tab", "shift-tab", "shift-tab"], cx);
+    assert_eq!(table.selected(cx), ["tap"]);
+    table.keys(&["right", "shift-right", "down", "shift-down", "left", "up"], cx);
+    let rect = table.rect("tap", cx);
+    assert!(is_near([rect.x, rect.y], [10., 10.]), "{rect:?}");
+    ["cmd-z"; 6].iter().for_each(|key| table.keys(&[key], cx));
+    assert!(table.see(cx, |pane| pane.drawing.is_like(&garden())));
+    table.keys(&["shift-cmd-z"], cx);
+    assert!(is_near([table.rect("tap", cx).x, 0.], [1., 0.]));
+    table.keys(&["cmd-z", "enter", "cmd-a"], cx);
+    table.write("Snow", cx);
+    table.keys(&["escape", "cmd-d"], cx);
+    assert_eq!(table.see(cx, |pane| pane.shown.things().filter(|it| pane.shown.words(it.id()) == "Snow").count()), 4);
+    table.keys(&["cmd-z", "cmd-a", "cmd-g"], cx);
+    table.keys(&["escape"], cx);
+    table.click([20., 30.], cx);
+    assert!(table.selected(cx).len() > 1, "they go together now");
+    table.keys(&["shift-cmd-g"], cx);
+    table.keys(&["escape"], cx);
+    table.click([20., 30.], cx);
+    assert_eq!(table.selected(cx), ["tap"]);
+    let count = table.count(cx);
+    table.keys(&["backspace"], cx);
+    assert_eq!(table.count(cx), count - 4, "with its text, its arrow and what is on that");
+    // Something new without the mouse.
+    table.keys(&["d", "enter"], cx);
+    table.write("Rain?", cx);
+    table.keys(&["escape"], cx);
+    assert_eq!(table.see(cx, |pane| pane.shown.find("Rain?").map(Thing::kind)), Some(Kind::Diamond));
+    table.settle(cx);
+}
+
+#[gpui_kit::test]
+fn the_board_moves_and_zooms_under_the_hand(cx: &mut TestAppContext) {
+    let table = table(garden(), cx);
+    let view = |cx: &TestAppContext| table.see(cx, BoardPane::now);
+    let before = view(cx);
+    table.hands.step(cx, |window, cx| window.scroll("board", ScrollDelta::Pixels(point(px(-40.), px(-60.))), cx));
+    assert!(is_near(view(cx).corner, [before.corner[0] + 40., before.corner[1] + 60.]));
+    let space = |window: &mut Window, cx: &mut App, is_down: bool| {
+        let keystroke = Keystroke::parse("space").unwrap();
+        let event = match is_down {
+            true => PlatformInput::KeyDown(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }),
+            false => PlatformInput::KeyUp(KeyUpEvent { keystroke }),
+        };
+        window.dispatch_event(event, cx);
+    };
+    // Space pulls the board, also from the middle of a thing.
+    table.hands.step(cx, |window, cx| space(window, cx, true));
+    let (start, there) = (view(cx), table.at([100., 30.], cx));
+    table.press([100., 30.], Modifiers::none(), 1, cx);
+    let to = there + point(px(50.), px(20.));
+    let event = MouseMoveEvent { position: to, pressed_button: Some(MouseButton::Left), modifiers: Modifiers::none() };
+    table.hands.step(cx, |window, cx| window.dispatch_event(PlatformInput::MouseMove(event), cx));
+    table.let_go([100., 30.], cx);
+    table.hands.step(cx, |window, cx| space(window, cx, false));
+    assert!(is_near(view(cx).corner, [start.corner[0] - 50., start.corner[1] - 20.]));
+    assert!(table.see(cx, |pane| pane.drawing.is_like(&garden())), "nothing on it moved");
+    table.keys(&["cmd-="], cx);
+    assert!((view(cx).scale - 1.25).abs() < 0.001);
+    table.keys(&["cmd-0"], cx);
+    assert!((view(cx).scale - 1.).abs() < 0.001);
+    table.keys(&["shift-1"], cx);
+    let seen = view(cx).shows(table.see(cx, BoardPane::room));
+    assert!(table.see(cx, |pane| pane.shown.things().all(|thing| seen.contains(thing.bounds()))));
+}
+
+/// The owner, a model that draws by itself and an agent that somebody asked all work on one board, and the Engine is behind.
+/// What the owner holds never moves by itself, and in the end the window and the Engine have the same board.
+#[gpui_kit::test]
+fn nothing_jumps_under_the_hand_whatever_others_do(cx: &mut TestAppContext) {
+    let mut seed = 7_u64;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let table = table(garden(), cx);
+    let mut held: Option<(String, Spot, Spot)> = None;
+    let mut moved = 0;
+    for round in 0..600_u64 {
+        let spot = [random(700) as f64 - 50., random(450) as f64 - 50.];
+        let before = held.as_ref().map(|(id, ..)| (id.clone(), table.rect(id, cx)));
+        let is_other = match random(10) {
+            0..=2 => {
+                match held.take() {
+                    None => {
+                        let all = table.see(cx, |pane| {
+                            let boxes = pane.shown.things().filter(|thing| thing.kind() == Kind::Box);
+                            boxes.map(|thing| (thing.id().to_owned(), thing.bounds())).collect::<Vec<_>>()
+                        });
+                        if let Some((_, rect)) = (!all.is_empty()).then(|| &all[random(all.len() as u64) as usize]) {
+                            let from = [rect.x + 4., rect.y + 1.];
+                            table.keys(&["escape"], cx);
+                            table.press(from, plain(), 1, cx);
+                            if let [id] = &*table.selected(cx)
+                                && table.see(cx, |pane| {
+                                    pane.pull.as_ref().is_some_and(|it| matches!(it.what, What::Things))
+                                })
+                            {
+                                held = Some((id.clone(), from, from));
+                            } else {
+                                table.let_go(from, cx);
+                            }
+                        }
+                    }
+                    Some((_, _, at)) => table.let_go(at, cx),
+                }
+                false
+            }
+            3 | 4 => {
+                if let Some((_, _, at)) = &mut held {
+                    *at = spot;
+                    table.pull(spot, plain(), cx);
+                } else {
+                    let key = ["cmd-z", "shift-cmd-z", "backspace", "cmd-d", "shift-right"][random(5) as usize];
+                    table.keys(&[key], cx);
+                }
+                false
+            }
+            // The Engine gets to one thing that the owner did.
+            5 | 6 => {
+                table.engine.borrow_mut().go_on();
+                table.tell(cx);
+                true
+            }
+            who => {
+                let id = |at: u64| ["tap", "pump", "herbs"][at as usize].to_owned();
+                let one = BoxChange {
+                    id: if random(2) == 0 { id(random(3)) } else { format!("new{round}") },
+                    text: Some(format!("Text {round}")),
+                    x: (random(2) == 0).then_some(spot[0]),
+                    y: Some(spot[1]),
+                    ..BoxChange::default()
+                };
+                let remove = if random(4) == 0 { vec![id(random(3))] } else { Vec::new() };
+                let change = steno_board::Change { boxes: vec![one], remove, ..Default::default() };
+                let agent = if who == 7 { Agent::Asked } else { Agent::ByItself };
+                table.engine.borrow_mut().board.change(agent, change);
+                table.tell(cx);
+                true
+            }
+        };
+        if let Some((id, rect)) = before.filter(|_| is_other) {
+            let is_there = table.see(cx, |pane| pane.shown.thing(&id).is_some());
+            assert!(is_there, "round {round}: {id} went away in the hand");
+            assert!(is_near([rect.x, rect.y], [table.rect(&id, cx).x, table.rect(&id, cx).y]), "round {round}: {id}");
+            moved += 1;
+        }
+    }
+    assert!(moved > 50, "the others did something while the owner held something: {moved}");
+    if let Some((_, _, at)) = held {
+        table.let_go(at, cx);
+    }
+    table.settle(cx);
+    // All that the owner did can be taken back, and both still have the same board.
+    for _ in 0..200 {
+        table.keys(&["cmd-z"], cx);
+    }
+    table.settle(cx);
+}

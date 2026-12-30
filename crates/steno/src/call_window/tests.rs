@@ -5,14 +5,13 @@ use super::{
 };
 use crate::{
     OpenCall, Running,
-    calls::{Sheet, Work, step},
+    calls::Work,
     demo, look,
     made_up::{Hands, has_focus, is_control},
     state::Shown as BarShown,
 };
 use core::prelude::v1::test;
 use gpui_kit::test::{TestEventExt, TestWindowExt};
-use serde_json::json;
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
@@ -354,44 +353,6 @@ fn a_draft_is_asked_for_in_one_line_and_can_be_edited(cx: &mut TestAppContext) {
     assert_eq!(shown.page(cx).papers[0].sheet.text().trim(), "Bring gloves.");
 }
 
-/// The boxes, groups and arrows as the Engine has them: the words, and where they are.
-fn on_board(shown: &Screen, cx: &TestAppContext) -> Vec<(String, Option<[i64; 2]>)> {
-    let page = shown.page(cx);
-    let file = step::file(page.papers[0].sheet.board().expect("a whiteboard"));
-    let words = |thing: &serde_json::Map<String, serde_json::Value>| {
-        ["text", "label"].map(|field| step::text(thing, field)).concat()
-    };
-    let place = |thing: &serde_json::Map<_, serde_json::Value>| Some([thing["x"].as_i64()?, thing["y"].as_i64()?]);
-    let nodes = step::things(&file, "nodes").map(|node| (words(node), place(node)));
-    nodes.chain(step::things(&file, "edges").map(|edge| (words(edge), None))).collect()
-}
-
-fn place(shown: &Screen, words: &str, cx: &TestAppContext) -> Option<[i64; 2]> {
-    on_board(shown, cx).into_iter().find(|(there, _)| there == words).and_then(|(_, place)| place)
-}
-
-fn bounds(shown: &Screen, label: &str, cx: &mut TestAppContext) -> Bounds<Pixels> {
-    let all = shown.elements(cx);
-    all.iter().find(|it| it.label() == Some(label)).unwrap_or_else(|| panic!("no {label}")).bounds()
-}
-
-fn show_all(shown: &Screen, cx: &mut TestAppContext) {
-    shown.tab_to("Show All", cx);
-    shown.press("enter", cx);
-}
-
-const RAIN: &str = "Rain on the shed roof";
-const TAP: &str = "Tap in the kitchen";
-
-/// A Call with a whiteboard, which is behind the Notes at first.
-fn board(cx: &mut TestAppContext) -> Screen {
-    let shown = screen("call-board", cx);
-    shown.press("ctrl-tab", cx);
-    shown.press("ctrl-tab", cx);
-    shown.step(cx, |_, _| {});
-    shown
-}
-
 #[gpui_kit::test]
 fn a_whiteboard_is_asked_for_in_the_same_line(cx: &mut TestAppContext) {
     let shown = screen("call-done", cx);
@@ -401,89 +362,15 @@ fn a_whiteboard_is_asked_for_in_the_same_line(cx: &mut TestAppContext) {
     shown.tab_to("Whiteboard", cx);
     shown.press("enter", cx);
     assert!(shown.has("how the water runs", cx), "its pane is in front");
-    assert!(shown.has(RAIN, cx) && shown.has("Shed", cx));
-    assert!(shown.has("Arrow from Rain on the shed roof to Two barrels, 200 litres each: gutter", cx));
+    assert!(shown.has("Box: Tap in the kitchen, arrow to Two barrels, 200 litres each", cx));
 }
 
+/// Whoever closes the window is done writing and lets go, or no model would ever touch that again.
 #[gpui_kit::test]
-fn the_keyboard_changes_a_whiteboard_and_takes_it_back(cx: &mut TestAppContext) {
-    let shown = board(cx);
-    let before = on_board(&shown, cx);
-    let [x, y] = place(&shown, RAIN, cx).unwrap();
-    shown.tab_to(RAIN, cx);
-    ["right", "right", "shift-down"].into_iter().for_each(|key| shown.press(key, cx));
-    assert_eq!(place(&shown, RAIN, cx), Some([x + 20, y + 100]));
-    ["cmd-z", "cmd-z", "cmd-z"].into_iter().for_each(|key| shown.press(key, cx));
-    assert_eq!(on_board(&shown, cx), before);
-    shown.press("shift-cmd-z", cx);
-    assert_eq!(place(&shown, RAIN, cx), Some([x + 10, y]));
-    shown.press("cmd-z", cx);
-
-    // All letters together are one thing.
-    shown.press("enter", cx);
-    shown.press("cmd-a", cx);
-    shown.step(cx, |window, cx| window.input("Snow on the roof", cx));
-    shown.press("escape", cx);
-    assert!(place(&shown, "Snow on the roof", cx).is_some() && place(&shown, RAIN, cx).is_none());
-    shown.press("cmd-z", cx);
-    assert_eq!(on_board(&shown, cx), before);
-
-    // A box takes its arrows along, and brings them back.
-    shown.tab_to(RAIN, cx);
-    shown.press("backspace", cx);
-    assert_eq!(on_board(&shown, cx).len(), before.len() - 2);
-    shown.press("cmd-z", cx);
-    assert_eq!(on_board(&shown, cx).len(), before.len());
-
-    // A group moves with everything in it.
-    let [barrels, tap] = ["Two barrels, 200 litres each", TAP].map(|name| place(&shown, name, cx).unwrap());
-    shown.tab_to("Shed", cx);
-    shown.press("shift-left", cx);
-    assert_eq!(place(&shown, "Two barrels, 200 litres each", cx), Some([barrels[0] - 100, barrels[1]]));
-    assert_eq!(place(&shown, TAP, cx), Some(tap));
-
-    let count = on_board(&shown, cx).len();
-    shown.tab_to("Add Box", cx);
-    shown.press("enter", cx);
-    shown.step(cx, |window, cx| window.input("Rake", cx));
-    shown.press("escape", cx);
-    assert!(place(&shown, "Rake", cx).is_some());
-    // One that stays empty was a mistake, and nothing of it is left to undo.
-    for text in ["", "  "] {
-        shown.tab_to("Add Box", cx);
-        shown.press("enter", cx);
-        shown.step(cx, |window, cx| window.input(text, cx));
-        shown.press("escape", cx);
-        assert_eq!(on_board(&shown, cx).len(), count + 1, "{text:?}");
-    }
-    shown.press("cmd-z", cx);
-    assert!(place(&shown, "Rake", cx).is_none() && on_board(&shown, cx).len() == count + 1);
-}
-
-/// Every letter is saved at once, and a model only ever hears of the text from before and the one from after.
-#[gpui_kit::test]
-fn letters_on_the_way_are_no_changes_of_a_whiteboard(cx: &mut TestAppContext) {
-    let shown = board(cx);
-    let kept = |cx: &TestAppContext| serde_json::to_value(shown.page(cx).papers[0].sheet.board().unwrap()).unwrap();
-    let write = |cx: &mut TestAppContext| {
-        shown.tab_to(RAIN, cx);
-        shown.press("enter", cx);
-        shown.press("cmd-a", cx);
-        for letter in ["S", "n", "o", "w"] {
-            shown.step(cx, |window, cx| window.input(letter, cx));
-        }
-    };
-    let before = on_board(&shown, cx);
-    write(cx);
-    assert!(place(&shown, "Snow", cx).is_some());
-    assert_eq!((&kept(cx)["removed"], &kept(cx)["typing"][1]), (&json!([]), &json!(RAIN)));
-    shown.press("escape", cx);
-    assert_eq!((&kept(cx)["removed"], &kept(cx)["typing"]), (&json!([RAIN]), &json!(null)));
-    shown.press("cmd-z", cx);
-    assert_eq!(on_board(&shown, cx), before);
-
-    // Whoever closes the window is done too.
-    write(cx);
+fn closing_the_window_ends_what_the_owner_did_on_a_whiteboard(cx: &mut TestAppContext) {
+    let shown = screen("call-board", cx);
+    ["ctrl-tab", "ctrl-tab", "tab", "enter"].into_iter().for_each(|key| shown.press(key, cx));
+    shown.step(cx, |window, cx| window.input("S", cx));
     HELD.set(Some(Vec::new()));
     let Screen { hands, view, .. } = shown;
     drop(view);
@@ -491,139 +378,8 @@ fn letters_on_the_way_are_no_changes_of_a_whiteboard(cx: &mut TestAppContext) {
     cx.update_window(hands.0, |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
     let held = HELD.take().unwrap();
-    let is_end = |action: &Action| matches!(action, Action::Call(Wish::EditBoard(_, _, step)) if **step == step::Step::default());
-    assert!(held.iter().any(is_end));
-}
-
-#[gpui_kit::test]
-fn the_mouse_moves_boxes_and_draws_arrows(cx: &mut TestAppContext) {
-    let shown = board(cx);
-    show_all(&shown, cx);
-    let start = place(&shown, TAP, cx).unwrap();
-    let there = bounds(&shown, TAP, cx);
-    let to = there.center() + point(px(30.), px(24.));
-    shown.step(cx, |window, cx| window.drag(there.center(), to, cx));
-    let now = place(&shown, TAP, cx).unwrap();
-    assert!(now[0] > start[0] && now[1] > start[1], "{start:?} {now:?}");
-    let seen = bounds(&shown, TAP, cx);
-    assert!((f32::from(seen.origin.x - there.origin.x) - 30.).abs() < 2., "it goes along with the mouse");
-    // A click moves nothing.
-    shown.step(cx, |window, cx| window.drag(seen.center(), seen.center() + point(px(1.), px(1.)), cx));
-    assert_eq!(place(&shown, TAP, cx), Some(now));
-
-    // A group takes along what was in it, and nothing that it comes across.
-    let (shed, rain) = (bounds(&shown, "Shed", cx).center(), place(&shown, RAIN, cx).unwrap());
-    shown.step(cx, |window, cx| window.drag(shed, seen.center() - point(px(20.), px(20.)), cx));
-    assert_ne!(place(&shown, RAIN, cx), Some(rain));
-    assert_eq!(place(&shown, TAP, cx), Some(now));
-    shown.press("cmd-z", cx);
-    assert_eq!(place(&shown, RAIN, cx), Some(rain));
-
-    let count = on_board(&shown, cx).len();
-    let pond = bounds(&shown, "Pond waits until next year", cx);
-    let handle = point(seen.center().x, seen.bottom() + px(4.));
-    shown.step(cx, |window, cx| window.drag(handle, pond.center(), cx));
-    assert_eq!(on_board(&shown, cx).len(), count + 1);
-    assert!(shown.has("Arrow from Tap in the kitchen to Pond waits until next year", cx));
-    // A new box that stays blank goes, also when they drew an arrow somewhere else meanwhile.
-    shown.press("cmd-z", cx);
-    assert_eq!(on_board(&shown, cx).len(), count);
-    shown.tab_to("Add Box", cx);
-    shown.press("enter", cx);
-    shown.step(cx, |window, cx| window.input("  ", cx));
-    shown.step(cx, |window, cx| window.drag(handle, pond.center(), cx));
-    assert_eq!(on_board(&shown, cx).len(), count + 2);
-    shown.press("escape", cx);
-    assert!(shown.has("Arrow from Tap in the kitchen to Pond waits until next year", cx));
-    assert_eq!(on_board(&shown, cx).len(), count + 1);
-    // Beside every box, nothing comes of it.
-    let far = shown.step(cx, |window, _| window.find("board").bounds()).origin + point(px(3.), px(3.));
-    shown.step(cx, |window, cx| window.drag(handle, far, cx));
-    assert_eq!(on_board(&shown, cx).len(), count + 1);
-}
-
-#[gpui_kit::test]
-fn all_of_a_whiteboard_can_be_seen_at_once(cx: &mut TestAppContext) {
-    let shown = board(cx);
-    let far = "Pond waits until next year";
-    let is_in_sight = |label: &str, cx: &mut TestAppContext| {
-        let board = shown.step(cx, |window, _| window.find("board").bounds());
-        let thing = bounds(&shown, label, cx);
-        board.contains(&thing.origin) && board.contains(&(thing.origin + point(thing.size.width, thing.size.height)))
-    };
-    // It begins where it can be read, and the pane is narrow.
-    assert!(!is_in_sight(far, cx));
-    let there = bounds(&shown, RAIN, cx);
-    let by = point(px(-40.), px(-60.));
-    shown.step(cx, |window, cx| window.scroll("board", ScrollDelta::Pixels(by), cx));
-    assert_eq!(bounds(&shown, RAIN, cx).origin, there.origin + by);
-    // The keyboard takes what it reaches into sight.
-    shown.tab_to(far, cx);
-    assert!(is_in_sight(far, cx));
-    show_all(&shown, cx);
-    let page = shown.page(cx);
-    let file = step::file(page.papers[0].sheet.board().unwrap());
-    let boxes = step::things(&file, "nodes").filter(|node| step::text(node, "type") == "text");
-    for text in boxes.map(|node| step::text(node, "text")) {
-        assert!(is_in_sight(text, cx), "{text}");
-    }
-}
-
-/// The Engine answers a moment later, and a model changes the board meanwhile.
-#[gpui_kit::test]
-fn an_older_board_from_the_engine_takes_nothing_back(cx: &mut TestAppContext) {
-    let shown = board(cx);
-    show_all(&shown, cx);
-    shown.tab_to(TAP, cx);
-    HELD.set(Some(Vec::new()));
-    let there = bounds(&shown, TAP, cx);
-    shown.press("shift-right", cx);
-    shown.press("shift-right", cx);
-    let moved = bounds(&shown, TAP, cx);
-    assert!(moved.origin.x > there.origin.x);
-    // The model gave another box a new text, on the board from before.
-    let mut paper = shown.page(cx).papers[0].clone();
-    let Sheet::Board(whiteboard) = &mut paper.sheet else { panic!("a whiteboard") };
-    let file = step::file(whiteboard);
-    let rain = step::things(&file, "nodes").find(|node| step::text(node, "text") == RAIN).unwrap();
-    let snow = step::owner::writes(&file, step::text(rain, "id"), "Snow");
-    step::Step::between(&file, &snow).apply_to(whiteboard).unwrap();
-    shown.change(Change::Paper(paper), cx);
-    assert!(shown.has("Snow", cx));
-    assert_eq!(bounds(&shown, TAP, cx), moved);
-    // Now it gets to what the owner did, one after the other.
-    let start = place(&shown, TAP, cx).unwrap();
-    for action in HELD.take().unwrap() {
-        shown.step(cx, |_, cx| cx.global::<Running>().steno.clone().send(action, cx));
-        assert_eq!(bounds(&shown, TAP, cx), moved);
-    }
-    assert_eq!(place(&shown, TAP, cx), Some([start[0] + 200, start[1]]));
-}
-
-/// Whoever works with the keyboard goes on beside a box that a model or they themselves took away.
-#[gpui_kit::test]
-fn the_keyboard_goes_to_the_nearest_box_when_its_own_is_gone(cx: &mut TestAppContext) {
-    let shown = board(cx);
-    let focused = |cx: &mut TestAppContext| {
-        let all = shown.elements(cx);
-        all.iter()
-            .filter(|it| has_focus(it) && is_control(it))
-            .filter_map(|it| it.label().map(str::to_owned))
-            .next_back()
-    };
-    shown.tab_to(RAIN, cx);
-    let mut paper = shown.page(cx).papers[0].clone();
-    let Sheet::Board(whiteboard) = &mut paper.sheet else { panic!("a whiteboard") };
-    let file = step::file(whiteboard);
-    let rain = step::things(&file, "nodes").find(|node| step::text(node, "text") == RAIN).unwrap();
-    let gone = step::owner::deletes(&file, step::text(rain, "id"));
-    step::Step::between(&file, &gone).apply_to(whiteboard).unwrap();
-    shown.change(Change::Paper(paper), cx);
-    shown.step(cx, |_, _| {});
-    assert_eq!(focused(cx).as_deref(), Some("Two barrels, 200 litres each"));
-    shown.press("backspace", cx);
-    shown.step(cx, |_, _| {});
-    assert_eq!(focused(cx).as_deref(), Some("Pump on a timer"));
+    let is_end = |action: &Action| matches!(action, Action::Call(Wish::EditBoard(_, _, step)) if step.is_empty());
+    assert!(held.iter().any(is_end), "{held:?}");
 }
 
 #[gpui_kit::test]

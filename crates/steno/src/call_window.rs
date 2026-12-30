@@ -2,7 +2,6 @@
 //!
 //! It draws from a [`Page`] of its own, which the Engine keeps up to date with every [`Change`].
 mod board;
-mod drawing;
 mod notes;
 mod paper;
 #[cfg(test)]

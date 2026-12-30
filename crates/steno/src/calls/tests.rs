@@ -4,6 +4,7 @@ use crate::made_up::Disk;
 use core::prelude::v1::test;
 use serde_json::json;
 use std::fs;
+use steno_board::{Step, Typing};
 use steno_core::{
     call::{Lost, MutedBy, Trouble},
     transcript::SourceId,
@@ -366,8 +367,8 @@ fn a_document_hides_names_from_a_service_and_keeps_what_the_owner_wrote() {
 
 /// The words on the first whiteboard, as this shows it.
 fn on_board(page: &Page) -> Vec<String> {
-    let board = page.papers.iter().find_map(|paper| paper.sheet.board()).expect("a whiteboard");
-    step::things(&step::file(board), "nodes").map(|node| step::text(node, "text").to_owned()).collect()
+    let board = page.papers[0].sheet.board().expect("a whiteboard").board();
+    board.boxes().map(|thing| board.drawing().words(thing.id()).to_owned()).collect()
 }
 
 #[test]
@@ -386,14 +387,15 @@ fn a_whiteboard_grows_during_the_call_and_hides_names_from_a_service() {
     let seen = |room: &Room| on_board(room.seen.as_ref().unwrap());
     // The model only knows a stand-in, and the owner sees who it is.
     assert_eq!(seen(&room), ["Friday", "Pieter Jansen"]);
-    assert_eq!(room.seen.as_ref().unwrap().papers[0].name, "who does what.canvas");
+    assert_eq!(room.seen.as_ref().unwrap().papers[0].name, "who does what.excalidraw");
 
     // The owner makes one of the boxes theirs, and the model goes on around it.
     let board = room.seen.as_ref().unwrap().papers[0].sheet.board().unwrap().clone();
-    let before = step::file(&board);
-    let id = step::text(step::things(&before, "nodes").next().unwrap(), "id").to_owned();
-    let after = step::owner::writes(&before, &id, "Friday at ten");
-    room.wish(Wish::EditBoard(call, "who does what.canvas".into(), step::Step::between(&before, &after).into()));
+    let before = board.board().drawing().clone();
+    let id = before.find("Friday").unwrap().id().to_owned();
+    let mut after = before.clone();
+    after.write(&id, "Friday at ten");
+    room.wish(Wish::EditBoard(call, "who does what.excalidraw".into(), Step::between(&before, &after).into()));
     room.talk("", "and then lunch on friday with the team ... ... ...", "");
     room.wait(seconds(60));
     room.talk("at ten on friday ... ... ...", "", "");
@@ -422,16 +424,16 @@ fn a_card_number_that_the_owner_types_on_a_whiteboard_goes_to_no_service() {
     room.wish(Wish::Open(call));
     room.talk("", "we meet on friday ... ... ...", "");
     room.wish(Wish::Board(call, "who does what".into()));
-    let shown = |room: &Room| step::file(room.seen.as_ref().unwrap().papers[0].sheet.board().unwrap());
-    let id = step::text(step::things(&shown(&room), "nodes").next().unwrap(), "id").to_owned();
+    let shown = |room: &Room| room.seen.as_ref().unwrap().papers[0].sheet.board().unwrap().board().drawing().clone();
+    let id = shown(&room).find("Friday").unwrap().id().to_owned();
     let asked = |room: &mut Room| -> Vec<String> {
         room.fake().asked.iter().filter(|text| text.contains("who does what")).cloned().collect()
     };
     let before = asked(&mut room).len();
-    let mut typing = step::Typing::new(&id, "Friday");
+    let mut typing = Typing::new(&id, "Friday");
     for end in 1..=CARD.len() {
         let step = typing.types(&shown(&room), &CARD[..end]);
-        room.wish(Wish::EditBoard(call, "who does what.canvas".into(), step.into()));
+        room.wish(Wish::EditBoard(call, "who does what.excalidraw".into(), step.into()));
         // The model goes on during that.
         if end % 5 == 0 {
             room.talk("", "and then lunch on friday with the team ... ... ...", "");
@@ -439,7 +441,7 @@ fn a_card_number_that_the_owner_types_on_a_whiteboard_goes_to_no_service() {
         }
     }
     assert!(asked(&mut room).len() > before);
-    room.wish(Wish::EditBoard(call, "who does what.canvas".into(), Box::default()));
+    room.wish(Wish::EditBoard(call, "who does what.excalidraw".into(), Box::default()));
     room.talk("at ten on friday ... ... ...", "", "");
     room.wish(Wish::Stop);
     room.wait(seconds(10));
@@ -468,15 +470,16 @@ fn a_whiteboard_gets_a_file_once_its_call_is_over() {
     room.write_files();
     let canvas = || {
         let all = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().path());
-        let path = all.into_iter().find(|path| path.extension().is_some_and(|end| end == "canvas"));
+        let path = all.into_iter().find(|path| path.extension().is_some_and(|end| end == "excalidraw"));
         fs::read_to_string(path.expect("a canvas")).unwrap()
     };
     assert!(canvas().contains("Friday"));
     // The owner goes on with it afterwards.
-    let board = step::file(room.page(call).papers[0].sheet.board().unwrap());
-    let id = step::text(step::things(&board, "nodes").next().unwrap(), "id").to_owned();
-    let after = step::owner::writes(&board, &id, "Saturday");
-    room.wish(Wish::EditBoard(call, "the plan.canvas".into(), step::Step::between(&board, &after).into()));
+    let board = room.page(call).papers[0].sheet.board().unwrap().board().drawing().clone();
+    let id = board.find("Friday").unwrap().id().to_owned();
+    let mut after = board.clone();
+    after.write(&id, "Saturday");
+    room.wish(Wish::EditBoard(call, "the plan.excalidraw".into(), Step::between(&board, &after).into()));
     room.write_files();
     assert!(canvas().contains("Saturday"));
 }
@@ -565,6 +568,26 @@ fn a_card_number_that_the_owner_types_in_a_document_goes_nowhere() {
     for all in [out, asked] {
         assert!(!all.contains("41") && !all.contains("4 1") && !all.contains("with 4"), "{all}");
     }
+}
+
+/// The version that the owner had before kept whiteboards in another way.
+#[test]
+fn an_old_whiteboard_opens_as_a_board() {
+    let mut old = steno_notes::Whiteboard::new("the plan");
+    let node = |id: &str, y: i64| json!({ "id": id, "type": "text", "text": id, "x": 0, "y": y, "width": 260, "height": 60 });
+    let edge = json!({ "id": "e", "fromNode": "Tap", "toNode": "Beds", "label": "at six" });
+    let file = json!({ "nodes": [node("Tap", 0), node("Beds", 200)], "edges": [edge] });
+    old.edit(&file.to_string(), None).unwrap();
+    let kept = json!({ "board": old, "hidden": [["Name", "Will"]] });
+    let paper = serde_json::from_value::<papers::Kept>(kept).unwrap().paper("the plan.canvas".into()).unwrap();
+    let board = paper.sheet.board().unwrap().board();
+    assert!(board.read().contains("Tap| Tap") && board.read().contains("Tap>Beds| at six"), "{}", board.read());
+    assert_eq!(paper.hidden.len(), 1);
+    // From then on it is kept as a board.
+    let kept = serde_json::to_value(papers::Kept::new(&paper)).unwrap();
+    assert!(kept.get("board").is_none() && kept.get("sketch").is_some());
+    let again = serde_json::from_value::<papers::Kept>(kept).unwrap().paper("the plan.canvas".into()).unwrap();
+    assert_eq!(again.sheet, paper.sheet);
 }
 
 /// Sends a document as an agent does.

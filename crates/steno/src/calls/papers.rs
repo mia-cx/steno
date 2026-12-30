@@ -1,8 +1,9 @@
 //! The documents and whiteboards that the owner asks for, in a Call or afterwards. A model works on one at a time.
-use super::{Answer, Change, Desk, Failure, Paper, Parts, Question, Sheet, Work, Written, restore, step::Step};
+use super::{Answer, Change, Desk, Failure, Paper, Parts, Question, Sheet, Work, Written, restore};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use steno_notes::{Draft, Request, Whiteboard};
+use steno_board::Step;
+use steno_notes::{Draft, Request, Sketch, Whiteboard};
 use steno_redact::{Kind, Session};
 use steno_store::{Artifact, CallId};
 
@@ -31,12 +32,15 @@ struct Running {
     way_back: Option<Session>,
 }
 
-/// What the store keeps of a paper. It has one of the two.
+/// What the store keeps of a paper. It has one of the three.
 #[derive(Serialize, Deserialize)]
 pub struct Kept {
     #[serde(skip_serializing_if = "Option::is_none")]
     draft: Option<Draft>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    sketch: Option<Sketch>,
+    /// From before there was a drawing board.
+    #[serde(default, skip_serializing)]
     board: Option<Whiteboard>,
     hidden: Vec<(Kind, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,16 +48,16 @@ pub struct Kept {
 }
 
 impl Kept {
-    fn new(paper: &Paper) -> Self {
-        let (draft, board) = match paper.sheet.clone() {
+    pub fn new(paper: &Paper) -> Self {
+        let (draft, sketch) = match paper.sheet.clone() {
             Sheet::Document(draft) => (Some(draft), None),
             Sheet::Board(board) => (None, Some(*board)),
         };
-        Self { draft, board, hidden: paper.hidden.clone(), written: paper.written.clone() }
+        Self { draft, sketch, board: None, hidden: paper.hidden.clone(), written: paper.written.clone() }
     }
 
     pub fn paper(self, name: String) -> Option<Paper> {
-        let board = || Some(Sheet::Board(Box::new(self.board?)));
+        let board = || Some(Sheet::Board(Box::new(self.sketch.or(self.board.map(Sketch::from))?)));
         let sheet = self.draft.map(Sheet::Document).or_else(board)?;
         Some(Paper { name, sheet, hidden: self.hidden, work: Work::Done, steps: 0, written: self.written })
     }
@@ -67,7 +71,7 @@ impl Papers {
 
     /// Starts a whiteboard, such as "how the servers are connected".
     pub fn draw<P: Parts>(&mut self, call: CallId, asked: &str, desk: &mut Desk<P>) {
-        self.add(call, asked, Sheet::Board(Box::new(Whiteboard::new(asked.trim()))), ".canvas", desk);
+        self.add(call, asked, Sheet::Board(Box::new(Sketch::new(asked.trim()))), ".excalidraw", desk);
     }
 
     fn add<P: Parts>(&mut self, call: CallId, asked: &str, sheet: Sheet, end: &str, desk: &mut Desk<P>) {
@@ -98,11 +102,18 @@ impl Papers {
     pub fn change<P: Parts>(&mut self, call: CallId, name: &str, step: &Step, desk: &mut Desk<P>) {
         let Some(mut paper) = desk.paper(call, name) else { return };
         let Sheet::Board(board) = &mut paper.sheet else { return };
-        if let Err(error) = step.apply_to(board) {
-            desk.log.write(&format!("a change of a whiteboard is of no use: {error}"));
-        }
+        board.edit(step);
         paper.steps += 1;
         desk.save_paper(call, paper);
+    }
+
+    /// What the owner holds with the mouse on a board, until this gets an empty list. No model moves it meanwhile.
+    pub fn hold<P: Parts>(&mut self, call: CallId, name: &str, ids: &[String], desk: &mut Desk<P>) {
+        let page = desk.pages.get_mut(&call);
+        let paper = page.and_then(|page| page.papers.iter_mut().find(|paper| paper.name == name));
+        if let Some(Paper { sheet: Sheet::Board(board), .. }) = paper {
+            board.hold(ids);
+        }
     }
 
     pub fn again<P: Parts>(&mut self, call: CallId, name: &str, desk: &mut Desk<P>) {

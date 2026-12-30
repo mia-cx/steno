@@ -17,7 +17,6 @@ mod parts;
 #[cfg(test)]
 mod real;
 mod sound;
-pub mod step;
 #[cfg(test)]
 mod tests;
 
@@ -434,6 +433,7 @@ impl<P: Parts> Calls<P> {
             Wish::Draft(call, asked) => self.papers.write(call, &asked, &mut self.desk),
             Wish::Board(call, asked) => self.papers.draw(call, &asked, &mut self.desk),
             Wish::EditBoard(call, name, step) => self.papers.change(call, &name, &step, &mut self.desk),
+            Wish::HoldBoard(call, name, ids) => self.papers.hold(call, &name, &ids, &mut self.desk),
             Wish::EditDraft(call, name, text) => self.papers.edit(call, &name, text.as_deref(), &mut self.desk),
             Wish::DraftAgain(call, name) => self.papers.again(call, &name, &mut self.desk),
             Wish::DeleteDraft(call, name) => self.papers.delete(call, &name, &mut self.desk),

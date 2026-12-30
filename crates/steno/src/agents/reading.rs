@@ -131,7 +131,9 @@ impl Reading {
             Some(Paper { sheet: Sheet::Document(draft), hidden, .. }) => {
                 calls::hide_all(session, &draft.settled(), hidden)
             }
-            Some(Paper { sheet: Sheet::Board(board), hidden, .. }) => calls::hide_all(session, &board.text(), hidden),
+            Some(Paper { sheet: Sheet::Board(board), hidden, .. }) => {
+                calls::hide_all(session, &board.board().read(), hidden)
+            }
             None => return Err(format!("Call {} has nothing with that name. list_calls gives the names.", call.0)),
         };
         self.keep(call)?;

@@ -10,9 +10,10 @@ use std::{
     sync::mpsc::{Receiver, channel},
     time::SystemTime,
 };
+use steno_board::{Board, Drawing, Rect, Step, Typing};
 use steno_core::transcript::{Checkpoint, SourceId, SpeakerId, Turn, TurnChange, TurnId, Update};
 use steno_mcp::{Ask, NOT_THERE, ask};
-use steno_notes::{Draft, Notes, Whiteboard};
+use steno_notes::{Draft, Notes, Sketch};
 use steno_store::{Artifact, NewSource, NotesText};
 use tempfile::TempDir;
 
@@ -214,16 +215,15 @@ fn an_agent_gets_no_more_than_a_cloud_model() {
     let document = draft("Dear Pieter Jansen,\n\nWill pays.");
     let details = serde_json::json!({ "draft": document, "hidden": [["Name", "Zwolle Gardens"]] });
     mac.keep(call, "a mail to Pieter Jansen.md", details);
-    let mut board = Whiteboard::new("who pays");
-    let file = serde_json::json!({
-        "nodes": [
-            { "id": "a", "type": "text", "text": "Fenna de Wit", "x": 0, "y": 0, "width": 260, "height": 60 },
-            { "id": "b", "type": "text", "text": "Zwolle Gardens", "x": 0, "y": 200, "width": 260, "height": 60 },
-        ],
-        "edges": [{ "id": "c", "fromNode": "a", "toNode": "b", "label": CARD }],
-    });
-    board.edit(&file.to_string(), None).unwrap();
-    mac.keep(call, "who pays.canvas", serde_json::json!({ "board": board, "hidden": [] }));
+    let mut drawing = Drawing::default();
+    for (id, text, y) in [("a", "Fenna de Wit", 0.), ("b", "Zwolle Gardens", 200.)] {
+        drawing.draw(id, steno_board::Kind::Box, Rect::new([0., y], [260., 60.]));
+        drawing.write(id, text);
+    }
+    drawing.connect("c", ["a", "b"]);
+    drawing.write("c", CARD);
+    let board = Sketch::on("who pays", Board::new(drawing));
+    mac.keep(call, "who pays.excalidraw", serde_json::json!({ "sketch": board, "hidden": [] }));
     mac.end_call(call);
 
     // Every byte that goes out, from every tool.
@@ -239,7 +239,7 @@ fn an_agent_gets_no_more_than_a_cloud_model() {
     raw(Ask::ListCalls { from: None });
     let listed = mac.list()[0].clone();
     let name = listed["documents"][0].as_str().unwrap().to_owned();
-    for what in ["transcript", "notes", &name, "who pays.canvas", "nothing"] {
+    for what in ["transcript", "notes", &name, "who pays.excalidraw", "nothing"] {
         raw(Ask::Read { call: call.0, what: what.into(), from: None });
     }
     for secret in ["Pieter", "Jansen", "Fenna", "Will", "4111", "1111", "12345678", "Zwolle"] {
@@ -252,7 +252,7 @@ fn an_agent_gets_no_more_than_a_cloud_model() {
     assert_eq!(name, format!("a mail to {person}.md"));
     assert!(mac.read(call, "transcript", None)[0].contains(&format!("You: So did {person} call you?")));
     assert!(mac.read(call, &name, None)[0].starts_with(&format!("Dear {person},")));
-    assert!(mac.read(call, "who pays.canvas", None)[0].contains("Arrows:\n1>2| [payment card 1]"));
+    assert!(mac.read(call, "who pays.excalidraw", None)[0].contains("a>b| [payment card 1]"));
     assert!(mac.read(call, "notes", None)[0].starts_with("To-dos\n- Mail [person "));
 
     // Nobody hears that a real name is there by trying it.
@@ -381,23 +381,22 @@ fn nobody_hears_a_stand_in_that_could_not_be_kept() {
 fn an_agent_gets_the_text_from_before_the_owner_typed() {
     let mac = Mac::new(Some("key"));
     let call = mac.start_call("Plan");
-    let file = |text: &str| {
-        let node =
-            serde_json::json!({ "id": "a", "type": "text", "text": text, "x": 0, "y": 0, "width": 260, "height": 60 });
-        serde_json::json!({ "nodes": [node], "edges": [] }).to_string()
-    };
-    let mut board = Whiteboard::new("who pays");
-    board.edit(&file("Friday"), None).unwrap();
-    let read = |board: &Whiteboard| {
-        mac.keep(call, "who pays.canvas", serde_json::json!({ "board": board, "hidden": [] }));
-        mac.read(call, "who pays.canvas", None).remove(0)
+    let mut drawing = Drawing::default();
+    drawing.draw("a", steno_board::Kind::Box, Rect::new([0., 0.], [260., 60.]));
+    drawing.write("a", "Friday");
+    let mut board = Sketch::on("who pays", Board::new(drawing));
+    let mut typing = Typing::new("a", "Friday");
+    let read = |board: &Sketch| {
+        mac.keep(call, "who pays.excalidraw", serde_json::json!({ "sketch": board, "hidden": [] }));
+        mac.read(call, "who pays.excalidraw", None).remove(0)
     };
     for end in 1..=CARD.len() {
-        board.edit(&file(&CARD[..end]), Some(["a".into(), "Friday".into()])).unwrap();
+        let step = typing.types(board.board().drawing(), &CARD[..end]);
+        board.edit(&step);
         let text = read(&board);
         assert!(text.contains("Friday") && !text.contains('4'), "{text}");
     }
-    board.edit(&file(CARD), None).unwrap();
+    board.edit(&Step::default());
     assert!(read(&board).contains("[payment card 1]"));
 }
 

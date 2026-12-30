@@ -18,7 +18,7 @@ use steno_core::{
     call::{Lost, MutedBy, Phase, Room, Status, Trouble},
     transcript::{Checkpoint, SourceId, SpeakerId, Turn, TurnChange, TurnId, Update},
 };
-use steno_notes::{Draft, Kind, Notes, Said, Whiteboard};
+use steno_notes::{Draft, Kind, Notes, Said, Sketch};
 use steno_store::{CallId, Gap, Source, Speakers};
 
 const OWNER: u32 = 0;
@@ -194,7 +194,7 @@ fn paper(text: &str, work: Work) -> Paper {
 
 /// A whiteboard as a model draws it, with everything in the place that the real one gets.
 fn board(work: Work) -> Paper {
-    let mut board = Whiteboard::new("how the water gets to the beds");
+    let mut board = Sketch::new("how the water gets to the beds");
     let said = Said { turn: TurnId { source: SourceId(OWNER), number: 0 }, start: 0, speaker: "You", text: "Water." };
     let lists = WordLists::default();
     let call = steno_notes::Call { turns: &[said], lists: &lists, language: None, room: 4_096 };
@@ -221,11 +221,19 @@ fn board(work: Work) -> Paper {
     let answer = json!({ "boxes": boxes, "arrows": arrows, "remove": [] }).to_string();
     let request = board.next(&call, &Notes::default()).expect("something was said");
     board.take(&request, &answer).expect("a good answer");
-    let name = "how the water gets to the beds.canvas".into();
+    let name = "how the water gets to the beds.excalidraw".into();
     Paper { name, sheet: Sheet::Board(Box::new(board)), hidden: Vec::new(), work, steps: 0, written: None }
 }
 
 const MAIL: &str = "# The garden\n\nHi Sam,\n\nThis is what we decided:\n\n- The beds go **along the wall**, so the path stays free.\n- I order larch for three beds before Friday.\n- The pond waits until next year.\n\nCould you keep track of the sun in that corner every weekend?\n";
+
+/// One with a whiteboard and nothing else to do.
+#[cfg(test)]
+pub fn page_with_board() -> Page {
+    let mut page = garden(CallId(1), "Garden plans");
+    page.papers = vec![board(Work::Done)];
+    page
+}
 
 /// The Call with this number, as Home opens it.
 fn page(id: CallId) -> Page {
@@ -435,7 +443,7 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             .detach();
         }
         Wish::Board(call, asked) => {
-            let new = Paper { name: format!("{asked}.canvas"), ..board(Work::Done) };
+            let new = Paper { name: format!("{asked}.excalidraw"), ..board(Work::Done) };
             change_call(call, Change::Paper(new), cx);
         }
         Wish::EditDraft(call, name, text) => edit_paper(call, &name, |paper| paper.type_in(text.as_deref()), cx),
@@ -444,8 +452,18 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             &name,
             |paper| {
                 if let Sheet::Board(board) = &mut paper.sheet {
-                    let _ = step.apply_to(board);
+                    board.edit(&step);
                     paper.steps += 1;
+                }
+            },
+            cx,
+        ),
+        Wish::HoldBoard(call, name, ids) => edit_paper(
+            call,
+            &name,
+            |paper| {
+                if let Sheet::Board(board) = &mut paper.sheet {
+                    board.hold(&ids);
                 }
             },
             cx,

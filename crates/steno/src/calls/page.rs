@@ -1,12 +1,12 @@
 //! A Call as its window shows it. The Engine and the window each have one, and both change it with the same [`Change`]s.
-use super::step::Step;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::SystemTime};
+use steno_board::Step;
 use steno_core::{
     call::Status,
     transcript::{SourceId, SpeakerId, Transcript, Turn, TurnChange, TurnId, Update},
 };
-use steno_notes::{Call, Draft, Notes, Request, Whiteboard};
+use steno_notes::{Call, Draft, Notes, Request, Sketch};
 use steno_redact::Kind;
 use steno_store::{CallId, Gap, Source, Speakers};
 
@@ -62,7 +62,10 @@ impl Paper {
     pub fn end_typing(&mut self) {
         match &mut self.sheet {
             Sheet::Document(_) => self.type_in(None),
-            Sheet::Board(board) => drop(Step::default().apply_to(board)),
+            Sheet::Board(board) => {
+                board.edit(&Step::default());
+                board.hold(&[]);
+            }
         }
     }
 }
@@ -80,7 +83,7 @@ pub struct Written {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sheet {
     Document(Draft),
-    Board(Box<Whiteboard>),
+    Board(Box<Sketch>),
 }
 
 impl Sheet {
@@ -88,11 +91,11 @@ impl Sheet {
     pub fn text(&self) -> String {
         match self {
             Self::Document(draft) => draft.text(),
-            Self::Board(board) => board.canvas(),
+            Self::Board(board) => board.board().drawing().file(),
         }
     }
 
-    pub fn board(&self) -> Option<&Whiteboard> {
+    pub fn board(&self) -> Option<&Sketch> {
         match self {
             Self::Document(_) => None,
             Self::Board(board) => Some(board),
@@ -116,7 +119,7 @@ impl Sheet {
     pub fn take(&mut self, request: &Request, answer: &str, is_cut_off: bool) -> steno_notes::Result<()> {
         match self {
             Self::Document(draft) => draft.take(request, answer, is_cut_off),
-            Self::Board(board) => board.take(request, answer),
+            Self::Board(board) => board.take(request, answer).map(drop),
         }
     }
 }
