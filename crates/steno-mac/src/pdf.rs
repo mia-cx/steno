@@ -11,12 +11,22 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// Around the text, in points.
-const MARGIN: f64 = 56.;
+/// Around the text, in points. It leaves about 80 letters on a line.
+const MARGIN: f64 = 72.;
+/// Longer ones would stop every window for seconds, because AppKit only does this on the main thread.
+const LONGEST: usize = 500_000;
+/// The font of the window, because macOS takes Times when nobody says anything.
+const STYLE: &str = "body { font-family: -apple-system; font-size: 12px; line-height: 1.4 }
+    h1 { font-size: 20px } h2 { font-size: 16px } h3, h4, h5, h6 { font-size: 13px }
+    code, pre { font-family: Menlo; font-size: 11px } td, th { border: 1px solid #999; padding: 4px }";
 
-/// Writes this HTML to a file, over what is there. Says whether that worked. It lets the event loop go on meanwhile, so
-/// don't call it while something is borrowed. The HTML may have nothing in it that has to be loaded.
+/// Writes this HTML, without a head, to a file, over what is there. Says whether that worked. It lets the event loop go on
+/// meanwhile, so don't call it while something is borrowed. The HTML may have nothing in it that has to be loaded.
 pub fn save(html: &str, path: &Path, mtm: MainThreadMarker) -> bool {
+    if html.len() > LONGEST {
+        return false;
+    }
+    let html = format!("<meta charset='utf-8'><style>{STYLE}</style>{html}");
     let data = NSData::with_bytes(html.as_bytes());
     // SAFETY: nobody wants the attributes of the document.
     let text = unsafe { NSAttributedString::initWithHTML_documentAttributes(NSAttributedString::alloc(), &data, None) };

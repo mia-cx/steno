@@ -1259,11 +1259,21 @@ fn pages(path: &std::path::Path) -> Vec<String> {
 fn pdf() {
     start_app();
     let path = std::env::temp_dir().join(format!("steno-test-{}.pdf", std::process::id()));
-    let long: String = (1..=120).map(|number| format!("<li>Bed {number} is für die Tulpen 🌷</li>")).collect();
-    let html = format!("<meta charset='utf-8'><h1>The garden</h1><p><b>Hi</b> Sam,</p><ul>{long}</ul>");
+    let list = |count: usize| -> String {
+        (1..=count).map(|number| format!("<li>Bed {number} is für die Tulpen 🌷</li>")).collect()
+    };
+    let html = format!("<h1>The garden</h1><p><b>Hi</b> Sam,</p><ul>{}</ul>", list(120));
     let is_saved = steno_mac::pdf::save(&html, &path, main_thread());
     let text = pages(&path);
     check("a document becomes a file of several pages", is_saved && text.len() > 1, text.len());
+    let file = std::fs::read(&path).unwrap_or_default();
+    let fonts: Vec<_> = String::from_utf8_lossy(&file)
+        .split("/BaseFont /")
+        .skip(1)
+        .filter_map(|rest| Some(rest.split_whitespace().next()?.to_owned()))
+        .collect();
+    let is_ours = fonts.iter().any(|font| font.contains("SFNS")) && fonts.iter().all(|font| !font.contains("Times"));
+    check("in the font of the window", is_ours, fonts);
     let (first, last) = (text.first().cloned().unwrap_or_default(), text.last().cloned().unwrap_or_default());
     check(
         "with the first words on the first page",
@@ -1271,6 +1281,8 @@ fn pdf() {
         first.len(),
     );
     check("and the last ones on the last", last.contains("Bed 120 is für die Tulpen"), last.len());
+    let is_saved = steno_mac::pdf::save(&list(20_000), &path, main_thread());
+    check("one that would take seconds is refused", !is_saved, is_saved);
     let is_saved = steno_mac::pdf::save(&html, std::path::Path::new("/nowhere/at/all.pdf"), main_thread());
     check("a place that isn't there says so", !is_saved, is_saved);
     if std::env::var_os("STENO_KEEP_PDF").is_none() {
