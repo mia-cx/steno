@@ -4,13 +4,39 @@
 //! Engine of Calls can be busy with the disk just then. But it looks in here before it lets sound through, and sound only
 //! comes after it was made. So nothing slips by between a click and the moment when the Engine gets to it.
 use super::Wish;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+};
 use steno_store::{CallId, Sure};
 
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
 
+/// Where it is written that the store knows what the owner wants. This is [`Sure`], and a slower one in tests.
+pub trait Mark: Send + Sync {
+    fn vouch(&self, call: CallId, is_still: &dyn Fn() -> bool) -> steno_store::Result<()>;
+    fn doubt(&self) -> steno_store::Result<()>;
+}
+
+impl Mark for Sure {
+    fn vouch(&self, call: CallId, is_still: &dyn Fn() -> bool) -> steno_store::Result<()> {
+        self.vouch(call, is_still)
+    }
+
+    fn doubt(&self) -> steno_store::Result<()> {
+        self.doubt()
+    }
+}
+
 pub struct Gate {
     clock: Clock,
+    /// How many changes may have a time already, and aren't in the list yet.
+    coming: AtomicUsize,
+    /// Never held while the disk works, because a click can't wait for that.
     inside: Mutex<Inside>,
 }
 
@@ -20,9 +46,9 @@ struct Inside {
     first: Allowed,
     /// When something changed, and how it was from then on. In order.
     changes: Vec<(u64, Change)>,
-    /// The key to talk went down, and Talk hasn't said yet whether a dictation comes of it.
-    key: Option<u64>,
-    sure: Option<Sure>,
+    /// When the key to talk went down, for every time that Talk hasn't said yet whether a dictation comes of it.
+    keys: VecDeque<u64>,
+    mark: Option<Arc<dyn Mark>>,
 }
 
 /// What may be heard at some moment.
@@ -73,18 +99,20 @@ impl Default for Gate {
 
 impl Gate {
     pub fn new(clock: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
-        Self { clock: Box::new(clock), inside: Mutex::default() }
+        Self { clock: Box::new(clock), coming: AtomicUsize::new(0), inside: Mutex::default() }
     }
 
     fn inside(&self) -> MutexGuard<'_, Inside> {
         self.inside.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Changes something now. The clock is read inside, so that everybody who looks later sees every earlier change.
+    /// Changes something now. It counts from before any wait. Whoever looks later sees every earlier change all the same,
+    /// because this says that it comes before it has a time, and [`since`](Self::since) waits for it.
     fn change(&self, change: impl FnOnce(&mut Inside, u64)) {
-        let mut inside = self.inside();
+        self.coming.fetch_add(1, Ordering::SeqCst);
         let now = (self.clock)();
-        change(&mut inside, now);
+        change(&mut self.inside(), now);
+        self.coming.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// Hears what the owner wants of the Call, right where they click.
@@ -92,11 +120,13 @@ impl Gate {
         match wish {
             Wish::Start(_) => self.begin(false),
             Wish::Stop => self.end(),
-            Wish::Mute(is_muted) => self.change(|inside, now| {
-                // A crash before this is stored may not end the mute.
-                inside.doubt_if(*is_muted);
-                inside.add(now, Change::Mutes(*is_muted));
-            }),
+            Wish::Mute(is_muted) => {
+                self.change(|inside, now| inside.add(now, Change::Mutes(*is_muted)));
+                if *is_muted {
+                    // A crash before this is stored may not end the mute.
+                    self.doubt_for_now();
+                }
+            }
             _ => {}
         }
     }
@@ -122,31 +152,30 @@ impl Gate {
     }
 
     pub fn end(&self) {
-        self.change(|inside, now| {
-            inside.doubt_if(true);
-            inside.add(now, Change::Ends);
-        });
+        self.change(|inside, now| inside.add(now, Change::Ends));
+        self.doubt_for_now();
     }
 
-    /// The key to talk went down. Until [`key_is_known`](Self::key_is_known), the voice of the owner has to wait.
+    /// The key to talk went down. Until [`key_is_known`](Self::key_is_known), the voice of the owner has to wait. It can go
+    /// down again before Talk got to the last time, so each of them waits for its own answer.
     pub fn key_down(&self) {
-        self.change(|inside, now| {
-            if !inside.now().dictates {
-                inside.key.get_or_insert(now);
-            }
-        });
+        self.change(|inside, now| inside.keys.push_back(now));
     }
 
-    /// Talk heard the key. When it records because of that, it said so before this.
+    /// Talk heard the key, for the first time that it doesn't know yet. When it records because of that, it said so before
+    /// this.
     pub fn key_is_known(&self) {
-        self.inside().key = None;
+        self.inside().keys.pop_front();
     }
 
     /// Talk records from now on, or since the key went down, or it stopped that.
     pub fn dictates(&self, dictates: bool) {
         self.change(|inside, now| {
-            let since = inside.key.take().filter(|_| dictates).unwrap_or(now);
-            inside.add(since, Change::Dictates(dictates));
+            let since = inside.keys.front().copied().filter(|_| dictates).unwrap_or(now);
+            // The key can have gone down before Talk heard that the last dictation is over.
+            let is_dictation = |(_, change): &&(u64, Change)| matches!(change, Change::Dictates(_));
+            let last = inside.changes.iter().rfind(is_dictation).map_or(0, |(at, _)| *at);
+            inside.add(since.max(last), Change::Dictates(dictates));
         });
     }
 
@@ -154,23 +183,42 @@ impl Gate {
         self.inside().now()
     }
 
+    /// Sound that came before this call is safe to judge by it: whatever isn't in here yet happens later.
     pub fn since(&self, moment: u64) -> View {
+        while self.coming.load(Ordering::SeqCst) > 0 {
+            thread::yield_now();
+        }
         self.inside().since(moment)
     }
 
     /// Where it is written that the store knows what the owner wants.
-    pub fn doubts(&self, sure: Sure) {
-        self.inside().sure = Some(sure);
+    pub fn doubts(&self, mark: impl Mark + 'static) {
+        self.inside().mark = Some(Arc::new(mark));
+    }
+
+    fn mark(&self) -> Option<Arc<dyn Mark>> {
+        self.inside().mark.clone()
     }
 
     /// Says that the store knows what the owner wants of this Call, which records since `began`. Not when they changed it
-    /// again meanwhile.
+    /// again meanwhile. Every change is in the list before it [doubts](Self::doubt), so one of both always notices.
     pub fn vouch(&self, call: CallId, began: u64, is_muted: bool) -> steno_store::Result<()> {
-        let inside = self.inside();
-        let View { first, changes, .. } = inside.since(began);
-        let goes_on = first.is_on && changes.iter().all(|(_, then)| then.is_on);
-        let is_known = goes_on && inside.now().is_muted == is_muted;
-        inside.sure.as_ref().filter(|_| is_known).map_or(Ok(()), |sure| sure.vouch(call))
+        let is_known = || {
+            let inside = self.inside();
+            let View { first, changes, .. } = inside.since(began);
+            first.is_on && changes.iter().all(|(_, then)| then.is_on) && inside.now().is_muted == is_muted
+        };
+        self.mark().filter(|_| is_known()).map_or(Ok(()), |mark| mark.vouch(call, &is_known))
+    }
+
+    /// From now on, a crash leaves the microphone off.
+    pub fn doubt(&self) -> steno_store::Result<()> {
+        self.mark().map_or(Ok(()), |mark| mark.doubt())
+    }
+
+    /// When even this fails, the Engine tries it again until the change is stored.
+    fn doubt_for_now(&self) {
+        let _ = self.doubt();
     }
 
     pub fn time(&self) -> u64 {
@@ -197,18 +245,13 @@ impl Inside {
                 changes.push((*at, state));
             }
         }
-        View { first, changes, unknown_from: self.key }
+        View { first, changes, unknown_from: self.keys.front().copied() }
     }
 
-    /// Only the start of a dictation can be earlier than the last change.
+    /// Changes don't always come in order: a dictation begins when its key went down, and a click can wait for this list.
     fn add(&mut self, at: u64, change: Change) {
         let place = self.changes.partition_point(|(there, _)| *there <= at);
         self.changes.insert(place, (at, change));
-    }
-
-    fn doubt_if(&self, is_so: bool) {
-        // When even this fails, the Engine tries it again until the change is stored.
-        let _ = self.sure.as_ref().filter(|_| is_so).map(Sure::doubt);
     }
 }
 
@@ -255,5 +298,107 @@ mod tests {
                 (70, true, false, false)
             ]
         );
+    }
+
+    /// A mark on a slow disk: something happens while it is written.
+    struct Slow<F>(Arc<std::sync::Mutex<Option<CallId>>>, F);
+
+    impl<F: Fn() + Send + Sync> Mark for Slow<F> {
+        fn vouch(&self, call: CallId, is_still: &dyn Fn() -> bool) -> steno_store::Result<()> {
+            (self.1)();
+            if is_still() {
+                *self.0.lock().unwrap() = Some(call);
+            }
+            Ok(())
+        }
+
+        fn doubt(&self) -> steno_store::Result<()> {
+            *self.0.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_click_counts_from_its_own_moment_while_the_disk_is_busy() {
+        for click in [Wish::Mute(true), Wish::Stop] {
+            let (time, mark) = (Arc::new(AtomicU64::new(10)), Arc::default());
+            let clock = time.clone();
+            let gate = Arc::new(Gate::new(move || clock.load(Ordering::SeqCst)));
+            gate.begin(false);
+            time.store(20, Ordering::SeqCst);
+            let (clicks, (clicked, is_done)) = (Arc::downgrade(&gate), std::sync::mpsc::channel());
+            let (clicked, for_disk) = (std::sync::Mutex::new(clicked), time.clone());
+            let is_done = std::sync::Mutex::new(is_done);
+            let while_busy = move || {
+                let (gate, click, clicked) =
+                    (clicks.upgrade().unwrap(), click.clone(), clicked.lock().unwrap().clone());
+                std::thread::spawn(move || {
+                    gate.hear(&click);
+                    let _ = clicked.send(());
+                });
+                let _ = is_done.lock().unwrap().recv_timeout(std::time::Duration::from_millis(300));
+                for_disk.store(90, Ordering::SeqCst);
+            };
+            gate.doubts(Slow(Arc::clone(&mark), while_busy));
+            gate.vouch(CallId(1), 10, false).unwrap();
+            while gate.since(10).changes.is_empty() {
+                std::thread::yield_now();
+            }
+            assert_eq!(gate.since(10).changes[0].0, 20, "it counts from when the disk was done");
+            assert_eq!(*mark.lock().unwrap(), None, "the mark came back after the click");
+        }
+    }
+
+    #[test]
+    fn nobody_looks_past_a_click_that_is_on_its_way() {
+        let (time, reads) = (Arc::new(AtomicU64::new(10)), Arc::new(std::sync::Barrier::new(2)));
+        let (clock, is_read) = (time.clone(), reads.clone());
+        let gate = Arc::new(Gate::new(move || {
+            let now = clock.load(Ordering::SeqCst);
+            if now == 20 {
+                // The click has its time, and then its thread has to wait.
+                is_read.wait();
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            now
+        }));
+        gate.begin(false);
+        time.store(20, Ordering::SeqCst);
+        let clicks = gate.clone();
+        let click = std::thread::spawn(move || clicks.end());
+        reads.wait();
+        assert_eq!(gate.since(10).changes.len(), 1);
+        click.join().unwrap();
+    }
+
+    #[test]
+    fn a_second_press_waits_until_its_own_dictation_is_known() {
+        let time = Arc::new(AtomicU64::new(0));
+        let clock = time.clone();
+        let gate = Gate::new(move || clock.load(Ordering::Relaxed));
+        let at = |now: u64, act: &dyn Fn(&Gate)| {
+            time.store(now, Ordering::Relaxed);
+            act(&gate);
+        };
+        let dictates = |moment| gate.since(moment).first.dictates;
+        at(0, &|gate| gate.begin(false));
+        at(10, &Gate::key_down);
+        at(11, &|gate| gate.dictates(true));
+        at(12, &Gate::key_is_known);
+        // Up at 20 and down again at 25, and Talk gets to neither before 30.
+        at(25, &Gate::key_down);
+        at(30, &|gate| gate.dictates(false));
+        assert_eq!(gate.since(5).unknown_from, Some(25));
+        // And up and down once more.
+        at(33, &Gate::key_down);
+        at(35, &|gate| gate.dictates(true));
+        at(35, &Gate::key_is_known);
+        assert_eq!(gate.since(5).unknown_from, Some(33));
+        assert!([10, 25, 29, 30, 31, 34, 40].into_iter().all(dictates));
+        at(45, &|gate| gate.dictates(false));
+        // This one was nothing.
+        at(50, &Gate::key_is_known);
+        assert_eq!(gate.since(5).unknown_from, None);
+        assert!(!dictates(45) && !dictates(60));
     }
 }

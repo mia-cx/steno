@@ -154,14 +154,18 @@ impl Live {
             desk.change(id, Change::Heard(source.id, update));
         }
         let is_only_notes = matches!(stored.state, CallState::Complete(_));
-        let (mut sources, uncleaned) =
+        let ((mut sources, damaged), uncleaned) =
             desk.write("a Call can't go on", |store| Ok((store.recorded(id)?, store.uncleaned(id)?)))?;
         if is_only_notes {
             // All of it is text already.
             sources.iter_mut().for_each(|source| source.sound.clear());
+        } else {
+            damaged.into_iter().for_each(|gap| desk.miss(id, gap));
         }
-        // When the last click may be missing in the store, the microphone stays off.
-        let is_running = stored.state == CallState::Running && (is_new || desk.sure.is_sure(id));
+        // When the last click may be missing in the store, the microphone stays off. Also when Steno was gone for too long,
+        // whether the store knows that or not.
+        let is_running =
+            stored.state == CallState::Running && (is_new || desk.sure.is_sure(id) && !desk.is_over(&stored));
         let end = sources.iter().filter_map(|source| Some(source.sound.last()?.end)).max().unwrap_or(0);
         let place = |at: SystemTime| samples(at.duration_since(stored.started_at).unwrap_or_default());
         let is_known = |gap: &Gap| gap.source.is_none() && gap.gap.start + u64::from(SAMPLE_RATE) > end;
@@ -251,11 +255,6 @@ impl Live {
         self.status.phase
     }
 
-    #[cfg(test)]
-    pub fn epoch(&self) -> u64 {
-        self.epoch
-    }
-
     /// Whether its Notes still have to be made some other time.
     pub fn wants_notes(&self) -> bool {
         self.lacks_notes || self.rules.status().trouble.contains(&Trouble::NotesUnfinished)
@@ -268,7 +267,11 @@ impl Live {
 
     /// Whether another Call can take its place without a loss.
     pub fn can_wait(&self) -> bool {
-        !self.is_recording() && self.unsaved.is_empty() && self.sounds.values().all(|sound| !sound.is_unsaved())
+        !self.is_recording() && self.unsaved.is_empty() && !self.has_unsaved_sound()
+    }
+
+    pub fn has_unsaved_sound(&self) -> bool {
+        self.sounds.values().any(Sound::is_unsaved)
     }
 
     pub fn is_over(&self) -> bool {
@@ -298,6 +301,7 @@ impl Live {
         if std::mem::take(&mut self.is_recording) {
             desk.parts.stop_recording(desk.gate.time());
         }
+        self.is_draining = false;
         self.save_sound(desk).unwrap_or_else(|error| {
             desk.log.write(&format!("the end of the sound of a Call isn't kept: {error}"));
         });
@@ -372,10 +376,10 @@ impl Live {
 
     fn stream_ended(&mut self, stream: u64, is_whole: bool) {
         let Some(number) = self.untag(stream).map(|stream| stream as u32) else { return };
-        let Some(Stream { source, heard_until }) = self.streams.remove(&number) else { return };
+        let Some(Stream { source, .. }) = self.streams.remove(&number) else { return };
         if !is_whole {
             // As after a crash: what is certain stays, and the rest is heard again from there.
-            let safe = self.turns.remove(&source).map(Turns::finish);
+            let safe = self.turns.remove(&source).map(Turns::break_off);
             let from = safe.as_ref().map(|update| update.resume_from);
             self.unsaved.extend(safe.map(|update| (source, update)));
             self.ended.push((number, source, from));
@@ -383,9 +387,7 @@ impl Live {
         }
         if let Some(turns) = self.turns.get_mut(&source) {
             // No word follows on the last one, so its turn is over. The next stream starts afresh.
-            let until = heard_until.max(self.sounds[&source].end) + 5 * u64::from(SAMPLE_RATE);
-            let updates = [turns.hear_words(&[], until), turns.hear_voices(&[], until)];
-            self.unsaved.extend(updates.map(|update| (source, update)));
+            self.unsaved.push_back((source, turns.finish()));
         }
         self.ended.push((number, source, None));
     }
@@ -529,7 +531,7 @@ impl Live {
         }
         self.kept = None;
         // As long as this mark is gone, a restart leaves the microphone off.
-        let doubted = desk.sure.doubt();
+        let doubted = desk.gate.doubt();
         desk.store.set_muted_by(self.id, muted_by)?;
         if is_stopped {
             desk.store.stop_call(self.id, self.stopped_at.unwrap_or_else(|| desk.parts.time()))?;
@@ -567,14 +569,15 @@ impl Live {
             let piece = at..range.end.min(at + PIECE);
             at = piece.end;
             let found = self.sounds.get(&source).and_then(|sound| sound.clear.read(&piece));
-            let samples = found.unwrap_or_else(|| {
+            let (samples, damaged) = found.map(|samples| (samples, Vec::new())).unwrap_or_else(|| {
                 let clear = |microphone: &[f32], app: &[f32]| desk.parts.clear_again(microphone, app);
                 let read = read(&desk.store, self.id, source, &piece, clear);
                 let read = read.inspect_err(|error| {
                     desk.log.write(&format!("the sound of a Call can't be read: {error}"));
                 });
-                read.unwrap_or_else(|_| vec![0.; (piece.end - piece.start) as usize])
+                read.unwrap_or_else(|_| (vec![0.; (piece.end - piece.start) as usize], vec![piece.clone()]))
             });
+            damaged.into_iter().for_each(|gap| desk.miss(self.id, Gap { source: Some(source), gap }));
             desk.parts.hear(self.tag(stream.into()), &samples);
         }
     }
@@ -786,7 +789,7 @@ impl Live {
         desk: &mut Desk<P>,
     ) -> Noted {
         let text = match answer {
-            Ok(answer) => super::restore(way_back, &answer.text),
+            Ok(answer) => super::restore(way_back, &answer.text).0,
             // An empty answer makes the next question shorter.
             Err(Failure::TooLong) => String::new(),
             Err(Failure::Other) => return Noted::Failed,

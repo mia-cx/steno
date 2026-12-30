@@ -43,6 +43,10 @@ pub struct Fake {
     pub is_stuck: bool,
     /// Every stream breaks off as soon as it gets sound.
     pub is_broken: bool,
+    /// The next one gives this much of a word before it does.
+    pub half: Option<&'static str>,
+    /// What the text model answers, instead of what it would find.
+    pub says: Option<fn(&Question) -> Option<String>>,
 
     pub app: Option<String>,
     pub is_recording: bool,
@@ -106,7 +110,8 @@ impl Stream {
 
 impl Fake {
     fn think(&mut self, ask: u64, question: &Question) {
-        let answer = Answer { text: think(question), is_cut_off: false };
+        let said = self.says.and_then(|says| says(question));
+        let answer = Answer { text: said.unwrap_or_else(|| think(question)), is_cut_off: false };
         self.answers.push_back(Input::Answered { ask, answer: Ok(answer) });
     }
 }
@@ -153,7 +158,24 @@ impl Parts for Fake {
     }
 
     fn hear(&mut self, stream: u64, samples: &[f32]) {
-        if self.is_broken && self.streams.remove(&stream).is_some() {
+        if self.is_broken
+            && let Some(there) = self.streams.remove(&stream)
+        {
+            if let Some(half) = self.half.take() {
+                let start = there.from + there.sound.len() as u64;
+                let word = Token { text: format!(" {half}"), start, end: start + samples.len() as u64 };
+                let until = start + samples.len() as u64;
+                let heard = Heard {
+                    source: there.source,
+                    words: vec![Words::Heard(vec![word])],
+                    words_until: until,
+                    voices_from: None,
+                    activity: Vec::new(),
+                    voices_until: until,
+                    heard_until: until,
+                };
+                self.answers.push_back(Input::Heard { stream, heard });
+            }
             return self.answers.push_back(Input::Ended { stream, is_whole: false });
         }
         let Some(there) = self.streams.get_mut(&stream) else { return };
@@ -254,8 +276,15 @@ pub struct Room {
     clock: Arc<AtomicU64>,
     /// The app dies after hearing this many more things.
     pub dies_after: Option<usize>,
+    /// What happens at the next start, once the store is open.
+    pub before_start: Option<Box<dyn FnOnce()>>,
     /// A Call couldn't start.
     pub has_failed: bool,
+    /// Somebody else sits at the microphone.
+    pub is_other: bool,
+    /// Steno is gone, or it asked whether it may go without what isn't saved of this Call.
+    pub has_left: bool,
+    pub asks: Option<CallId>,
     /// What the window shows of the Call that is open.
     pub seen: Option<Page>,
 }
@@ -285,7 +314,11 @@ impl Room {
             settings,
             clock: Arc::default(),
             dies_after: None,
+            before_start: None,
             has_failed: false,
+            is_other: false,
+            has_left: false,
+            asks: None,
             seen: None,
         };
         room.start();
@@ -309,6 +342,8 @@ impl Room {
             waiting: Vec::new(),
             is_stuck: false,
             is_broken: false,
+            half: None,
+            says: None,
             app: None,
             is_recording: false,
             recording: (0, 0),
@@ -332,6 +367,7 @@ impl Room {
         let gate = Arc::new(Gate::new(move || clock.load(Ordering::Relaxed)));
         let mut calls = Calls::new(fake, store, self.settings.clone(), log, gate);
         self.seen = None;
+        self.before_start.take().into_iter().for_each(|happens| happens());
         calls.start(self.now);
         self.calls = Some(calls);
         self.answer();
@@ -378,10 +414,12 @@ impl Room {
         {
             calls.desk.parts.time = time;
             calls.hear(input, self.now);
+            self.has_left = calls.has_left(self.now);
             for update in std::mem::take(&mut calls.desk.parts.updates) {
                 match (update, &mut self.seen) {
                     (Update::Page(_, Change::Opened(page)), seen) => *seen = Some(*page),
                     (Update::NotStarted(_), _) => self.has_failed = true,
+                    (Update::Unsaved(call), _) => self.asks = Some(call),
                     (Update::Page(call, change), Some(seen)) if seen.id == call => seen.apply(change),
                     _ => {}
                 }
@@ -406,7 +444,9 @@ impl Room {
 
     pub fn wait(&mut self, time: Duration) {
         let until = self.now + time;
-        while let Some(wake_at) = self.calls.as_ref().and_then(Calls::wake_at).filter(|wake_at| *wake_at <= until) {
+        while let Some(wake_at) = self.calls.as_ref().and_then(Calls::wake_at).filter(|wake_at| *wake_at <= until)
+            && !self.has_left
+        {
             self.now = self.now.max(wake_at);
             self.send(Input::Tick);
         }
@@ -418,6 +458,7 @@ impl Room {
         let mut app = say(one);
         app.extend(say(two).into_iter().map(|sample| sample * LOUDER));
         let mut own = say(microphone);
+        own.iter_mut().filter(|_| self.is_other).for_each(|sample| *sample *= LOUDER);
         let length = own.len().max(app.len()).next_multiple_of(STEP);
         own.resize(length, 0.);
         app.resize(length, 0.);

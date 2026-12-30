@@ -169,39 +169,54 @@ impl Sound {
     }
 }
 
-/// This part of a recording for the models, with silence where there is none. On the disk is the microphone as it was, so
-/// beside an app `clear` takes the echo out once more, as [`call::clear_again`] does.
+/// This part of a recording for the models, with silence where there is none, and which of that is damaged. On the disk is
+/// the microphone as it was, so beside an app `clear` takes the echo out once more, as [`call::clear_again`] does.
 pub fn read(
     store: &Store,
     id: CallId,
     source: SourceId,
     range: &Range<u64>,
     clear: impl FnOnce(&[f32], &[f32]) -> Vec<f32>,
-) -> steno_store::Result<Vec<f32>> {
+) -> steno_store::Result<(Vec<f32>, Vec<Range<u64>>)> {
     let sources = store.call(id)?.sources;
     let is_owner = sources.iter().any(|there| there.id == source && there.is_owner);
     let app = sources.iter().find(|there| is_owner && !there.is_owner && there.is_steady);
     let Some(app) = app else { return read_raw(store, id, source, range) };
     let start = range.start.saturating_sub(call::LEARNS);
-    let microphone = read_raw(store, id, source, &(start..range.end))?;
+    let (microphone, mut damaged) = read_raw(store, id, source, &(start..range.end))?;
+    damaged.iter_mut().for_each(|gap| gap.start = gap.start.max(range.start));
+    damaged.retain(|gap| !gap.is_empty());
     if microphone[(range.start - start) as usize..].iter().all(|sample| *sample == 0.) {
-        return Ok(vec![0.; (range.end - range.start) as usize]);
+        return Ok((vec![0.; (range.end - range.start) as usize], damaged));
     }
-    let app = read_raw(store, id, app.id, &(start..range.end))?;
-    Ok(clear(&microphone, &app).split_off((range.start - start) as usize))
+    let (app, _) = read_raw(store, id, app.id, &(start..range.end))?;
+    Ok((clear(&microphone, &app).split_off((range.start - start) as usize), damaged))
 }
 
-fn read_raw(store: &Store, id: CallId, source: SourceId, range: &Range<u64>) -> steno_store::Result<Vec<f32>> {
-    let mut samples = vec![0.; (range.end - range.start) as usize];
+fn read_raw(
+    store: &Store,
+    id: CallId,
+    source: SourceId,
+    range: &Range<u64>,
+) -> steno_store::Result<(Vec<f32>, Vec<Range<u64>>)> {
+    let (mut samples, mut damaged) = (vec![0.; (range.end - range.start) as usize], Vec::new());
     if let Some(mut listener) = store.listen(Audio::Call(id, source))? {
         // A damaged second doesn't hide the others.
-        for piece in listener.pieces_from(range.start).flatten().take_while(|piece| piece.start < range.end) {
+        for piece in listener.sound_from(range.start) {
+            let piece = match piece {
+                Ok(piece) if piece.start < range.end => piece,
+                Err(gap) if gap.start < range.end => {
+                    damaged.push(gap.start..gap.end.min(range.end));
+                    continue;
+                }
+                _ => break,
+            };
             let at = (piece.start - range.start) as usize;
             let count = piece.samples.len().min(samples.len() - at);
             samples[at..at + count].copy_from_slice(&piece.samples[..count]);
         }
     }
-    Ok(samples)
+    Ok((samples, damaged))
 }
 
 #[cfg(test)]

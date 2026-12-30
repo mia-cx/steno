@@ -120,6 +120,9 @@ pub enum Update {
     Saved(CallId),
     /// The owner wanted a Call, and there is none.
     NotStarted(steno_store::Error),
+    /// The owner quit, and the disk doesn't take the last of this Call. Steno goes once it does, or when the owner gives
+    /// that up.
+    Unsaved(CallId),
     /// Everything is finished, so the app can go.
     Left,
 }

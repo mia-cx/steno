@@ -22,7 +22,7 @@ use steno_mac::{
     call::{Recording, clear_again},
 };
 use steno_speech::{Client, Company, Delay, Event, JobId, ModelFile, Settings};
-use steno_store::{Audio, CallId, Store};
+use steno_store::{Audio, CallId, Gap, Store};
 use steno_text::{Harness, Message, Prompt, RUNNING, Request, Role, Task};
 use tokio::task::AbortHandle;
 
@@ -76,8 +76,8 @@ impl Mac {
     }
 }
 
-/// Reads what the speech client doesn't have any more. Only a Call keeps its sound for that.
-pub fn read_older(older: &Older, source: SourceId, range: &Range<u64>) -> io::Result<Vec<f32>> {
+/// Reads what the speech client doesn't have any more. Only a Call keeps its sound for that, and hears what is damaged.
+pub fn read_older(older: &Older, source: SourceId, range: &Range<u64>, calls: &Sender<Input>) -> io::Result<Vec<f32>> {
     /// Ten seconds.
     const PIECE: u64 = 10 * SAMPLE_RATE as u64;
     let mut older = older.lock().expect("no panic inside");
@@ -93,7 +93,10 @@ pub fn read_older(older: &Older, source: SourceId, range: &Range<u64>) -> io::Re
     }
     let recorded = store.listen(Audio::Call(*call, source)).map_err(io::Error::other)?.map_or(0, |sound| sound.end());
     let end = (range.start + PIECE).min(recorded).max(range.end);
-    let samples = read(store, *call, source, &(range.start..end), clear_again).map_err(io::Error::other)?;
+    let (samples, damaged) = read(store, *call, source, &(range.start..end), clear_again).map_err(io::Error::other)?;
+    for gap in damaged {
+        let _ = calls.send(Input::Damaged(*call, Gap { source: Some(source), gap }));
+    }
     let wanted = samples[..(range.end - range.start) as usize].to_vec();
     *again = Some((*call, source, range.start, samples));
     Ok(wanted)
@@ -243,6 +246,7 @@ impl Parts for Mac {
             }
             Update::Saved(call) => drop(self.engine.send(engine::Input::CallSaved(call))),
             Update::NotStarted(error) => drop(self.engine.send(engine::Input::CallNotStarted(error))),
+            Update::Unsaved(call) => drop(self.engine.send(engine::Input::CallUnsaved(call))),
             Update::Left => drop(self.engine.send(engine::Input::CallsLeft)),
         }
     }

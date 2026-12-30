@@ -187,10 +187,10 @@ fn a_real_call_from_two_recordings() {
     let (window, mut shown) = unbounded();
     let older = Older::default();
     *older.lock().unwrap() = store.share().ok().map(|store| (store, CallId(0), None));
-    let (for_events, for_older) = (inbox.clone(), older.clone());
+    let (for_events, for_older, for_damage) = (inbox.clone(), older.clone(), inbox.clone());
     let speech = Client::start(
         Helper::new(from("STENO_HELPER").into()),
-        move |_, source, range| read_older(&for_older, source, &range),
+        move |_, source, range| read_older(&for_older, source, &range, &for_damage),
         move |event| drop(for_events.send(Input::Speech(event))),
     );
     let log = folder.join("steno.log");
@@ -281,7 +281,7 @@ fn a_real_call_from_two_recordings() {
     }
     let page = page.unwrap();
     let ending = stopped.unwrap().elapsed();
-    inbox.send(Input::Quit).unwrap();
+    inbox.send(Input::Quit { loses: false }).unwrap();
     runs.join().unwrap();
 
     delays.sort_unstable();

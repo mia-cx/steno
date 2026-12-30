@@ -84,10 +84,15 @@ pub enum Input {
         ask: u64,
         answer: Result<Answer, Failure>,
     },
+    /// This sound can't be read any more.
+    Damaged(CallId, Gap),
     /// These Calls were deleted.
     Deleted(Vec<CallId>),
     Tick,
-    Quit,
+    /// `loses` when what isn't on the disk by now may go.
+    Quit {
+        loses: bool,
+    },
 }
 
 pub struct Calls<P> {
@@ -102,8 +107,17 @@ pub struct Calls<P> {
     /// The owner started this one, and the last sound of the one before is still on its way.
     next: Option<Option<(String, String)>>,
     papers: Papers,
-    leaves_by: Option<Duration>,
+    /// The owner quit.
+    leaves: Option<Leaves>,
     saves_at: Duration,
+}
+
+struct Leaves {
+    /// Nobody waits for the end of the recording after this. When the disk doesn't take it by then, the owner hears that.
+    by: Duration,
+    /// What isn't on the disk may go.
+    loses: bool,
+    has_asked: bool,
 }
 
 /// What all Calls share.
@@ -162,7 +176,7 @@ impl<P: Parts> Calls<P> {
             goes_on_at: Duration::ZERO,
             next: None,
             papers: Papers::default(),
-            leaves_by: None,
+            leaves: None,
             saves_at: Duration::ZERO,
         }
     }
@@ -174,9 +188,8 @@ impl<P: Parts> Calls<P> {
             Err(error) => return self.desk.log.write(&format!("no Call goes on: {error}")),
         };
         for call in calls {
-            let end = self.desk.heard_until(&call);
-            let is_over = self.desk.parts.time().duration_since(end).is_ok_and(|gone| gone > OVER);
-            if call.state == CallState::Running && is_over {
+            if call.state == CallState::Running && self.desk.is_over(&call) {
+                let end = self.desk.heard_until(&call);
                 self.desk.write("a Call that is over isn't stopped", |store| store.stop_call(call.id, end));
             }
             self.unfinished.push_back(call.id);
@@ -216,13 +229,28 @@ impl<P: Parts> Calls<P> {
     pub fn wake_at(&self) -> Option<Duration> {
         let saves_at = (!self.desk.late.is_empty()).then_some(self.saves_at);
         let goes_on_at = (self.live.is_none() && !self.unfinished.is_empty()).then_some(self.goes_on_at);
-        [self.live.as_ref().map(Live::wake_at), self.leaves_by, saves_at, goes_on_at].into_iter().flatten().min()
+        let asks_at = self.leaves.as_ref().filter(|leaves| !leaves.has_asked).map(|leaves| leaves.by);
+        [self.live.as_ref().map(Live::wake_at), asks_at, saves_at, goes_on_at].into_iter().flatten().min()
     }
 
-    /// Whether the last sound is on the disk after the owner quit, or that takes too long.
-    fn has_left(&self, now: Duration) -> bool {
-        let is_recording = self.live.as_ref().is_some_and(Live::is_recording);
-        self.leaves_by.is_some_and(|by| !is_recording || by <= now)
+    /// Whether everything is on the disk after the owner quit. A recording that doesn't end can't hold Steno up. What the
+    /// disk doesn't take does, until it is there or the owner says that it may go.
+    fn has_left(&mut self, now: Duration) -> bool {
+        let Self { desk, live, leaves: Some(leaves), .. } = self else { return false };
+        if let Some(live) = live.as_mut().filter(|live| live.is_recording()) {
+            if now < leaves.by {
+                return false;
+            }
+            live.let_go(desk);
+        }
+        let unsaved = live.as_ref().filter(|live| live.has_unsaved_sound()).map(|live| live.id);
+        let Some(call) = unsaved.or(desk.late.front().map(|late| late.call)).filter(|_| !leaves.loses) else {
+            return true;
+        };
+        if leaves.by <= now && !std::mem::replace(&mut leaves.has_asked, true) {
+            desk.parts.show(Update::Unsaved(call));
+        }
+        false
     }
 
     /// Everything else is in the store already.
@@ -253,9 +281,14 @@ impl<P: Parts> Calls<P> {
                     self.tell(input, now);
                 }
             }
+            Input::Damaged(call, gap) => {
+                if self.desk.open(call) {
+                    self.desk.miss(call, gap);
+                }
+            }
             Input::Deleted(calls) => calls.into_iter().for_each(|call| self.deleted(call)),
-            Input::Quit => {
-                self.leaves_by = Some(now + LEAVING);
+            Input::Quit { loses } => {
+                self.leaves = Some(Leaves { by: now + LEAVING, loses, has_asked: false });
                 self.next = None;
                 // The next start makes the rest of it.
                 self.desk.gate.end();
@@ -289,7 +322,7 @@ impl<P: Parts> Calls<P> {
         {
             self.start_call(app, now);
         }
-        while self.live.is_none() && self.leaves_by.is_none() && self.goes_on_at <= now {
+        while self.live.is_none() && self.leaves.is_none() && self.goes_on_at <= now {
             // Notes of an older Call never hold up what is new.
             let Some(next) = self.unfinished.pop_front().or_else(|| self.without_notes.pop_front()) else { break };
             self.live = Live::go_on(next, &mut self.desk, now);
@@ -331,6 +364,7 @@ impl<P: Parts> Calls<P> {
 
     fn wish(&mut self, wish: Wish, now: Duration) {
         match wish {
+            Wish::Start(_) if self.leaves.is_some() => self.desk.gate.end(),
             Wish::Start(app) => self.start_call(app, now),
             Wish::Stop => {
                 self.next.take_if(|_| !self.desk.gate.now().is_on);
@@ -457,8 +491,14 @@ impl<P: Parts> Desk<P> {
         self.late.iter().any(|late| late.call == call)
     }
 
-    /// Keeps and shows that something wasn't recorded.
+    /// Keeps and shows that something wasn't recorded, or can't be read any more. It can come up once more.
     fn miss(&mut self, call: CallId, gap: Gap) {
+        let is_in = |there: &Gap| {
+            there.source == gap.source && there.gap.start <= gap.gap.start && gap.gap.end <= there.gap.end
+        };
+        if self.pages.get(&call).is_some_and(|page| page.gaps.iter().any(is_in)) {
+            return;
+        }
         let kept = gap.clone();
         self.keep(call, format!("{gap:?}"), move |store| store.add_gap(call, &kept));
         self.change(call, Change::Gap(gap));
@@ -483,10 +523,17 @@ impl<P: Parts> Desk<P> {
         self.pages.contains_key(&call)
     }
 
+    /// Steno was gone for so long that nobody expects this Call to go on.
+    fn is_over(&mut self, call: &Call) -> bool {
+        let end = self.heard_until(call);
+        self.parts.time().duration_since(end).is_ok_and(|gone| gone > OVER)
+    }
+
     /// When the last sound of this Call was recorded.
     fn heard_until(&mut self, call: &Call) -> SystemTime {
         let recorded = self.write("the sound of a Call can't be found", |store| store.recorded(call.id));
-        let ends = recorded.iter().flatten().filter_map(|source| Some(source.sound.last()?.end));
+        let sources = recorded.iter().flat_map(|(sources, _)| sources);
+        let ends = sources.filter_map(|source| Some(source.sound.last()?.end));
         call.started_at + time(ends.max().unwrap_or(0))
     }
 
@@ -599,25 +646,32 @@ impl<P: Parts> Desk<P> {
     }
 }
 
-/// Puts the private details back that this question hid.
-fn restore(way_back: Option<&Session>, answer: &str) -> String {
-    let Some(session) = way_back else { return answer.into() };
+/// Puts the private details back that this question hid, and gives those that it put back.
+fn restore(way_back: Option<&Session>, answer: &str) -> (String, Vec<(Detail, String)>) {
+    let Some(session) = way_back else { return (answer.into(), Vec::new()) };
+    let mut details = Vec::new();
+    // Both read the same text, so nothing comes back that isn't told.
+    let mut put_back = |text: &str| {
+        details.extend(session.details_in(text));
+        session.restore(text)
+    };
     // A quote in a detail would break the JSON around it.
-    match serde_json::from_str::<serde_json::Value>(answer) {
+    let text = match serde_json::from_str::<serde_json::Value>(answer) {
         Ok(mut value) => {
-            restore_in(&mut value, session);
+            restore_in(&mut value, &mut put_back);
             value.to_string()
         }
-        Err(_) => session.restore(answer),
-    }
+        Err(_) => put_back(answer),
+    };
+    (text, details)
 }
 
-fn restore_in(value: &mut serde_json::Value, session: &Session) {
+fn restore_in(value: &mut serde_json::Value, put_back: &mut impl FnMut(&str) -> String) {
     use serde_json::Value::*;
     match value {
-        String(text) => *text = session.restore(text),
-        Array(values) => values.iter_mut().for_each(|value| restore_in(value, session)),
-        Object(fields) => fields.values_mut().for_each(|value| restore_in(value, session)),
+        String(text) => *text = put_back(text),
+        Array(values) => values.iter_mut().for_each(|value| restore_in(value, put_back)),
+        Object(fields) => fields.values_mut().for_each(|value| restore_in(value, put_back)),
         Null | Bool(_) | Number(_) => {}
     }
 }

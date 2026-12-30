@@ -86,6 +86,8 @@ pub enum Update {
     Call(CallId, calls::Change),
     /// This Call was deleted.
     NoCall(CallId),
+    /// The owner quit, and the disk doesn't take the last of this Call.
+    Unsaved(CallId),
     /// Everything is finished, so the app can go.
     Left,
     /// Which keys Steno takes from other apps.

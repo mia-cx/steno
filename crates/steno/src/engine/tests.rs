@@ -53,6 +53,9 @@ struct Fake {
     /// What the Engine of Calls was told, and began with.
     calls: Vec<calls::Input>,
     calls_settings: Option<calls::Settings>,
+    /// The disk doesn't take the last of this Call, and the question about that.
+    unsaved: Option<CallId>,
+    asks: Option<CallId>,
     /// How often it was said what the key to talk meant, and whether a dictation was recorded by then.
     known_keys: Vec<bool>,
     /// Steno would open again after a crash.
@@ -211,8 +214,11 @@ impl World for Fake {
     }
 
     fn tell_calls(&mut self, input: calls::Input) {
-        if matches!(input, calls::Input::Quit) {
-            self.answers.push_back(Input::CallsLeft);
+        if let calls::Input::Quit { loses } = input {
+            self.answers.push_back(match self.unsaved.filter(|_| !loses) {
+                Some(call) => Input::CallUnsaved(call),
+                None => Input::CallsLeft,
+            });
         }
         self.calls.push(input);
     }
@@ -243,6 +249,7 @@ impl World for Fake {
             Update::Bar(bar, _) => self.bars.push(bar),
             Update::Level(level) => assert!((0. ..=1.).contains(&level)),
             Update::Keys { talk, escape } => self.keys = (talk, escape),
+            Update::Unsaved(call) => self.asks = Some(call),
             Update::Call(..) | Update::NoCall(_) | Update::Left => {}
         }
     }
@@ -311,6 +318,8 @@ impl Desk {
             asked_for: Vec::new(),
             calls: Vec::new(),
             calls_settings: None,
+            unsaved: None,
+            asks: None,
             known_keys: Vec::new(),
             is_guarded: false,
             state: State::default(),
@@ -1163,7 +1172,7 @@ fn quitting_keeps_the_last_words_and_a_text_on_its_way_lands() {
     desk.press();
     desk.talk("we meet");
     let id = desk.world().recording.unwrap();
-    desk.send(Input::Quit);
+    desk.send(Input::Quit { loses: false });
     assert!(!desk.engine.as_ref().unwrap().has_left(desk.now), "the last sound still comes");
     desk.send(Input::Sound(id, microphone::Event::Audio(Chunk { at: 12_800, samples: say("again") })));
     desk.send(Input::Stopped(id));
@@ -1174,7 +1183,7 @@ fn quitting_keeps_the_last_words_and_a_text_on_its_way_lands() {
 
     desk.play().writes = None;
     desk.dictate("at ten");
-    desk.send(Input::Quit);
+    desk.send(Input::Quit { loses: false });
     assert!(!desk.engine.as_ref().unwrap().has_left(desk.now), "the clipboard isn't back yet");
     desk.comes_up(Ok(()));
     assert!(desk.engine.as_ref().unwrap().has_left(desk.now));
@@ -1183,7 +1192,7 @@ fn quitting_keeps_the_last_words_and_a_text_on_its_way_lands() {
     let mut desk = Desk::new();
     desk.play().writes = None;
     desk.dictate("at ten");
-    desk.send(Input::Quit);
+    desk.send(Input::Quit { loses: false });
     assert!(desk.engine.as_ref().unwrap().has_left(desk.now + LEAVING));
 }
 
@@ -1349,8 +1358,12 @@ fn the_engine_of_calls_hears_what_changes_for_it() {
     desk.send(Input::Call(None));
     assert!(!desk.world().is_guarded);
 
-    // Steno waits for the last sound of a Call when it quits.
-    desk.send(Input::Quit);
+    // Steno waits for the last sound of a Call when it quits. When the disk doesn't take it, the owner says what happens.
+    desk.play().unsaved = Some(CallId(1));
+    desk.send(Input::Quit { loses: false });
+    assert!(!desk.engine.as_ref().unwrap().has_left(desk.now + LEAVING * 9), "it throws the sound away");
+    assert_eq!(desk.world().asks, Some(CallId(1)));
+    desk.send(Input::Quit { loses: true });
     assert!(desk.engine.as_ref().unwrap().has_left(desk.now));
 }
 

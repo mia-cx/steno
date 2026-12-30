@@ -134,6 +134,8 @@ pub enum Input {
     /// Calls as Home shows them. `None` for one that isn't there now.
     CallEntries(Vec<(CallId, Option<Entry>)>),
     CallNotStarted(Error),
+    /// The owner quit, and the disk doesn't take the last of this Call.
+    CallUnsaved(CallId),
     /// The Engine of Calls has finished.
     CallsLeft,
     /// The open apps that a Call can hear changed.
@@ -141,7 +143,10 @@ pub enum Input {
     /// With how many recordings it had to leave out, because they are damaged.
     Exported(steno_store::Result<usize>),
     Tick,
-    Quit,
+    /// `loses` when Steno may go without what it couldn't save of a Call.
+    Quit {
+        loses: bool,
+    },
 }
 
 pub enum Progress {
@@ -420,7 +425,15 @@ impl<W: World> Engine<W> {
             Input::CallEntries(entries) => self.show_calls(entries),
             // The bar shows it, because the owner can be anywhere.
             Input::CallNotStarted(error) => self.tell(self.recording_failed(&error), now),
-            Input::CallsLeft => self.has_calls = false,
+            Input::CallUnsaved(call) => {
+                // From here on, only the disk or the owner ends it.
+                self.leaves_by = Some(Duration::MAX);
+                self.world.show(Update::Unsaved(call));
+            }
+            Input::CallsLeft => {
+                self.has_calls = false;
+                self.leaves_by = self.leaves_by.map(|by| by.min(now + LEAVING));
+            }
             Input::CallApps(apps) => {
                 self.state.call_apps = apps;
                 self.is_changed = true;
@@ -433,13 +446,13 @@ impl<W: World> Engine<W> {
                 }
             }
             Input::Tick => self.tell(Event::Tick, now),
-            Input::Quit => {
+            Input::Quit { loses } => {
                 self.leaves_by = Some(now + LEAVING);
                 if self.recording.is_some() {
                     self.world.stop_recording();
                 }
                 if self.has_calls {
-                    self.world.tell_calls(calls::Input::Quit);
+                    self.world.tell_calls(calls::Input::Quit { loses });
                 }
             }
         }

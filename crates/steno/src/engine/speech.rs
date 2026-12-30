@@ -25,10 +25,11 @@ pub struct Speech {
 
 impl Speech {
     pub fn new(helper: Helper, inbox: Sender<Input>, calls: Sender<calls::Input>, older: Older) -> Self {
+        let for_older = calls.clone();
         let older = move |_, source, range| match source {
             // Live words are only for the bar, so sound that the client doesn't have any more isn't worth a look on the disk.
             MICROPHONE => Err(io::ErrorKind::NotFound.into()),
-            _ => read_older(&older, source, &range),
+            _ => read_older(&older, source, &range, &for_older),
         };
         // Both are only gone when Steno quits, and each knows its own jobs.
         let tell = move |event: Event| {
