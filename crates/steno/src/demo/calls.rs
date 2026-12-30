@@ -128,6 +128,7 @@ fn empty(id: CallId, title: &str, took: u64) -> Page {
         gaps: Vec::new(),
         notes: Notes::default(),
         papers: Vec::new(),
+        unread: Vec::new(),
         status: None,
         is_late: false,
         wants_notes: false,
@@ -508,7 +509,16 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             let new = Paper { name: format!("{asked}.excalidraw"), ..board(Work::Done) };
             change_call(call, Change::Paper(new.into()), cx);
         }
-        Wish::EditDraft(call, name, text) => edit_paper(call, &name, |paper| paper.type_in(text.as_deref()), cx),
+        Wish::EditDraft(call, name, text) => edit_paper(
+            call,
+            &name,
+            |paper| {
+                if let Sheet::Document(draft) = &mut paper.sheet {
+                    draft.type_in(&text);
+                }
+            },
+            cx,
+        ),
         Wish::EditBoard(call, name, step) => edit_paper(
             call,
             &name,
@@ -520,6 +530,8 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             },
             cx,
         ),
+        Wish::Begin(call, name, id) => edit_paper(call, &name, |paper| paper.begin(&id), cx),
+        Wish::End(call, name) => edit_paper(call, &name, Paper::end, cx),
         Wish::HoldBoard(call, name, ids) => edit_paper(
             call,
             &name,

@@ -2,7 +2,7 @@
 use super::{BoardPane, Spot, new_id};
 use crate::picture;
 use gpui_kit::*;
-use std::{collections::HashMap, fs, path::PathBuf, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, fs, path::PathBuf, rc::Rc, sync::Arc};
 use steno_board::{Drawing, Kind, Step, Thing};
 
 actions!(board, [Paste]);
@@ -15,7 +15,7 @@ const APART: f64 = 24.;
 pub struct Images {
     loaded: HashMap<String, Option<Arc<RenderImage>>>,
     /// Those that are turned or inside out, with how.
-    turned: HashMap<String, (Turned, Arc<RenderImage>)>,
+    turned: Rc<RefCell<HashMap<String, (Turned, Arc<RenderImage>)>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,12 +60,13 @@ impl Images {
         }
         let size = thing.rect().size().map(|side| (side * scale * 2.).clamp(1., MOST).round() as u32);
         let how = Turned { size, crop, flips, angle: thing.angle() };
-        let there = self.turned.get(thing.id()).filter(|(other, _)| *other == how);
+        let there =
+            self.turned.borrow().get(thing.id()).filter(|(other, _)| *other == how).map(|(_, image)| image.clone());
         let image = match there {
-            Some((_, image)) => image.clone(),
+            Some(image) => image,
             None => {
                 let new = Arc::new(how.draw(&image)?);
-                self.turned.insert(thing.id().into(), (how, new.clone()));
+                self.turned.borrow_mut().insert(thing.id().into(), (how, new.clone()));
                 new
             }
         };
@@ -131,7 +132,9 @@ impl BoardPane {
         for (file, id) in new {
             self.images.loaded.insert(file.clone(), None);
             let (drawing, svg) = (self.shown.clone(), cx.svg_renderer());
-            let load = cx.background_spawn(async move { decode(&drawing, &id, svg) });
+            let (images, call, name) = (self.steno.images.clone(), self.page.read(cx).id, file.clone());
+            let load =
+                cx.background_spawn(async move { decode(&images.put_into(call, &drawing, Some(&name)), &id, svg) });
             cx.spawn(async move |this, cx| {
                 let image = load.await;
                 let _ = this.update(cx, |this, cx| {

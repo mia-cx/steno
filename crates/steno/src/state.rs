@@ -3,7 +3,7 @@
 //! Views draw from `State` and send an `Action`. They never learn who answers: made-up data now, the Engine later.
 use crate::{
     agents::new_key,
-    calls::{self, Wish},
+    calls::{self, Images, Wish},
     models::{self, Job, Package},
 };
 use gpui_kit::{App, Entity, base::dock::PanelState};
@@ -533,12 +533,18 @@ type Send = dyn Fn(Action, &mut App);
 pub struct Steno {
     pub state: Entity<State>,
     pub shown: Entity<Shown>,
+    /// For the windows of Calls. Empty in a demo, where every board has its own.
+    pub images: Images,
     send: Rc<Send>,
 }
 
 impl Steno {
     pub fn new(state: Entity<State>, shown: Entity<Shown>, send: impl Fn(Action, &mut App) + 'static) -> Self {
-        Self { state, shown, send: Rc::new(send) }
+        Self { state, shown, images: Images::default(), send: Rc::new(send) }
+    }
+
+    pub fn with_images(self, images: Images) -> Self {
+        Self { images, ..self }
     }
 
     pub fn send(&self, action: Action, cx: &mut App) {

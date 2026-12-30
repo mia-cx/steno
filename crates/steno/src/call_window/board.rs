@@ -126,6 +126,8 @@ struct Pull {
     selected: Vec<String>,
     from: Spot,
     to: Spot,
+    /// The name for copies that this pull makes.
+    copies: String,
     /// The press in the window, and whether it surely is no click.
     start: Point<Pixels>,
     last: Point<Pixels>,
@@ -177,14 +179,7 @@ impl BoardPane {
             }
         });
         // Its Engine would wait for the end of a text or a pull for ever.
-        let gone = cx.on_release(|this, cx| {
-            if this.editor.take().is_some() {
-                this.wish(|call, name| Wish::EditBoard(call, name, Box::default()), cx);
-            }
-            if this.pull.take().is_some() {
-                this.wish(|call, name| Wish::HoldBoard(call, name, Vec::new()), cx);
-            }
-        });
+        let gone = cx.on_release(|this, cx| this.finish_all(cx));
         let mut this = Self {
             steno,
             page,
@@ -256,11 +251,36 @@ impl BoardPane {
     }
 
     fn send(&mut self, step: Step, cx: &mut Context<Self>) {
+        self.tell(step, cx);
+        self.redraw(cx);
+    }
+
+    fn tell(&mut self, step: Step, cx: &mut App) {
         step.apply(&mut self.drawing);
         self.sent += 1;
         self.on_the_way.push_back(step.clone());
-        self.redraw(cx);
         self.wish(|call, name| Wish::EditBoard(call, name, step.into()), cx);
+    }
+
+    /// The window closes. The text is done, a stroke stays as far as it got, and what the hand holds goes back to where it was.
+    pub fn finish_all(&mut self, cx: &mut App) {
+        self.end_writing(cx);
+        let Some(Pull { what, before, .. }) = self.pull.take() else { return };
+        match what {
+            What::Pen(pen, id) => {
+                let step = self.lift(pen, &id, &before);
+                self.tell(step, cx);
+            }
+            What::Things | What::Grip(_) => self.wish(|call, name| Wish::HoldBoard(call, name, Vec::new()), cx),
+            _ => {}
+        }
+    }
+
+    fn lift(&self, pen: Pen, id: &str, before: &Drawing) -> Step {
+        let mut after = before.clone();
+        pen.lift(&mut after, id);
+        after.look(&[id.to_owned()], steno_board::Look { color: self.look.color, ..Default::default() });
+        Step::between(before, &after)
     }
 
     /// Does this as one thing to undo.
@@ -451,6 +471,7 @@ impl BoardPane {
             selected,
             from: at,
             to: at,
+            copies: new_id(),
             start: event.position,
             last: event.position,
             has_moved: false,
@@ -498,7 +519,7 @@ impl BoardPane {
                 let snap = before.snap_shift(&pull.selected, by, in_view, near);
                 pull.lines = snap.lines;
                 if pull.keys.alt {
-                    self.selected = after.duplicate(&pull.selected, snap.by, &format!("{}-copy", pull.selected[0]));
+                    self.selected = after.duplicate(&pull.selected, snap.by, &pull.copies);
                 } else {
                     self.selected = pull.selected.clone();
                     after.shift(&pull.selected, snap.by);
@@ -550,13 +571,7 @@ impl BoardPane {
                 (self.selected, self.tool) = (vec![id], Tool::Select);
             }
             What::Line(_, id) if has_moved => (self.selected, self.tool) = (vec![id], Tool::Select),
-            What::Pen(pen, id) => {
-                let mut after = before.clone();
-                pen.lift(&mut after, &id);
-                let look = steno_board::Look { color: self.look.color, ..Default::default() };
-                after.look(&[id], look);
-                step = Step::between(&before, &after);
-            }
+            What::Pen(pen, id) => step = self.lift(pen, &id, &before),
             What::Eraser(eraser) => {
                 let mut after = before.clone();
                 after.delete(eraser.touched());
@@ -566,10 +581,7 @@ impl BoardPane {
         }
         match written {
             // It goes with its text as one thing to undo.
-            Some(id) => {
-                self.send(step.clone(), cx);
-                self.edit(&id, Some((before, step)), window, cx);
-            }
+            Some(id) => self.write_new(id, before, step, window, cx),
             None => self.act(step, cx),
         }
         if is_held {
@@ -586,20 +598,34 @@ impl BoardPane {
         if let Some(id) = under.map(|thing| thing.id().to_owned()).filter(|id| is_text(id)) {
             self.selected = vec![id.clone()];
             self.tool = Tool::Select;
-            return self.edit(&id, None, window, cx);
+            return self.edit(&id, window, cx);
         }
         let (id, before) = (new_id(), self.drawing.clone());
         let mut after = before.clone();
         after.draw_text(&id, "", [at[0], at[1] - steno_board::FONT_SIZE / 2.]);
         self.made(&mut after, &id, Kind::Text);
         let step = Step::between(&before, &after);
-        self.send(step.clone(), cx);
-        (self.selected, self.tool) = (vec![id.clone()], Tool::Select);
-        self.edit(&id, Some((before, step)), window, cx);
+        self.write_new(id, before, step, window, cx);
     }
 
-    fn edit(&mut self, id: &str, made: Option<(Drawing, Step)>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Puts something new on the board and writes in it. Nobody else touches it from the first moment.
+    fn write_new(&mut self, id: String, before: Drawing, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         self.finish(cx);
+        let writes_in = id.clone();
+        self.wish(|call, name| Wish::Begin(call, name, writes_in), cx);
+        self.send(step.clone(), cx);
+        (self.selected, self.tool) = (vec![id.clone()], Tool::Select);
+        self.open_field(&id, Some((before, step)), window, cx);
+    }
+
+    fn edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish(cx);
+        // From here on, nobody changes the text under the field.
+        self.wish(|call, name| Wish::Begin(call, name, id.to_owned()), cx);
+        self.open_field(id, None, window, cx);
+    }
+
+    fn open_field(&mut self, id: &str, made: Option<(Drawing, Step)>, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.drawing.words(id).to_owned();
         let last = text.lines().last().unwrap_or_default().encode_utf16().count();
         let end = Position::new(text.lines().count().saturating_sub(1) as u32, last as u32);
@@ -608,36 +634,43 @@ impl BoardPane {
             field.focus(window, cx);
             field.set_cursor_position(end, window, cx);
         });
-        let typed = cx.subscribe(&field, |this, field, event, cx| match event {
+        let typed = cx.subscribe_in(&field, window, |this, field, event, window, cx| match event {
             InputEvent::Change => {
                 let Some(editor) = &mut this.editor else { return };
                 // Every letter is kept at once, so closing the window loses nothing.
                 let step = editor.typing.types(&this.drawing, &field.read(cx).value());
                 this.send(step, cx);
             }
-            InputEvent::Blur => this.finish(cx),
+            // Whoever looks something up in another app isn't done yet.
+            InputEvent::Blur if window.is_window_active() => this.finish(cx),
             _ => {}
         });
         self.stay();
-        self.editor = Some(Editor { typing: Typing::new(id, &text), made, field, _typed: typed });
+        self.editor = Some(Editor { typing: Typing::new(id), made, field, _typed: typed });
         cx.notify();
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            self.end_writing(cx);
+            self.redraw(cx);
+        }
+    }
+
+    /// The owner is done with the text, and all of it is one thing to undo.
+    fn end_writing(&mut self, cx: &mut App) {
         let Some(Editor { typing, made, field, .. }) = self.editor.take() else { return };
         let id = typing.id.clone();
         let is_blank = field.read(cx).value().trim().is_empty();
         let all = typing.done();
-        if all.is_some() {
-            self.send(Step::default(), cx);
-        }
         let is_text = self.drawing.thing(&id).is_some_and(|thing| thing.kind() == Kind::Text);
         let all = match made {
             // Nothing was written, so it is as if it was never there.
             Some(_) if is_blank && is_text => {
                 let mut after = self.drawing.clone();
                 after.delete(&[id]);
-                return self.send(Step::between(&self.drawing, &after), cx);
+                self.tell(Step::between(&self.drawing, &after), cx);
+                None
             }
             Some((before, made)) => {
                 let mut after = before.clone();
@@ -647,11 +680,11 @@ impl BoardPane {
             }
             None => all,
         };
+        self.wish(Wish::End, cx);
         if let Some(all) = all.filter(|all| !all.is_empty()) {
             self.done.push(all);
             self.undone.clear();
         }
-        cx.notify();
     }
 
     /// Enter: writes in what is selected, or puts what the tool draws in the middle.
@@ -660,21 +693,25 @@ impl BoardPane {
         if !self.focus.is_focused(window) {
             return cx.propagate();
         }
-        if let Some(kind) = self.tool.kind().filter(|kind| kind.is_shape() || *kind == Kind::Group) {
+        if let Some(kind) = self.tool.kind().filter(|kind| can_have_text(*kind) && *kind != Kind::Arrow) {
             let (id, before) = (new_id(), self.drawing.clone());
             let middle = self.middle();
             let mut after = before.clone();
-            after.draw(&id, kind, Rect::new([middle[0] - WIDTH / 2., middle[1] - HEIGHT / 2.], [WIDTH, HEIGHT]));
+            match kind {
+                Kind::Text => after.draw_text(&id, "", middle),
+                _ => {
+                    let corner = [middle[0] - WIDTH / 2., middle[1] - HEIGHT / 2.];
+                    after.draw(&id, kind, Rect::new(corner, [WIDTH, HEIGHT]));
+                }
+            }
             self.made(&mut after, &id, kind);
             let step = Step::between(&before, &after);
-            self.send(step.clone(), cx);
-            (self.selected, self.tool) = (vec![id.clone()], Tool::Select);
-            return self.edit(&id, Some((before, step)), window, cx);
+            return self.write_new(id, before, step, window, cx);
         }
         if let [id] = &*self.selected
             && self.drawing.thing(id).is_some_and(|thing| can_have_text(thing.kind()))
         {
-            self.edit(&id.clone(), None, window, cx);
+            self.edit(&id.clone(), window, cx);
         }
     }
 
@@ -766,11 +803,13 @@ impl BoardPane {
         let (.., end) = Form::ALL.into_iter().find(|(other, ..)| *other == form).expect("all are there");
         let home = std::env::home_dir().unwrap_or_default();
         let path = cx.prompt_for_new_path(&home, Some(&format!("{}.{end}", self.heading())));
-        let drawing = self.drawing.clone();
+        let (drawing, images, call) = (self.drawing.clone(), self.steno.images.clone(), self.page.read(cx).id);
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = path.await else { return };
-            let write =
-                async move { form.write(&drawing).is_some_and(|content| super::paper::put(&path, &content).is_ok()) };
+            let write = async move {
+                form.write(&images.put_into(call, &drawing, None))
+                    .is_some_and(|content| super::paper::put(&path, &content).is_ok())
+            };
             let is_there = cx.background_spawn(write).await;
             let _ = this.update(cx, |this, cx| {
                 this.has_no_file = !is_there;

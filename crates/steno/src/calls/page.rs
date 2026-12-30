@@ -22,6 +22,8 @@ pub struct Page {
     pub gaps: Vec<Gap>,
     pub notes: Notes,
     pub papers: Vec<Paper>,
+    /// The names of those that can't be read. What the store has of them stays as it is.
+    pub unread: Vec<String>,
     /// `None` when there is nothing left to do.
     pub status: Option<Status>,
     /// Everything else is done, and the Notes come once there is a model for them.
@@ -50,25 +52,34 @@ pub struct Paper {
     pub own: BTreeMap<String, [String; 2]>,
 }
 
+/// While the owner writes in a document or on a board, nobody else touches that or sees what isn't done. It begins when the
+/// keyboard is in the text and ends when they are done, and nothing else ends it. For both kinds, that is only here.
 impl Paper {
-    /// The owner has this document in an editor, see [`Draft::type_in`].
-    pub fn type_in(&mut self, text: Option<&str>) {
-        let Sheet::Document(draft) = &mut self.sheet else { return };
-        let before = draft.settled();
-        draft.type_in(text);
-        if draft.settled() != before {
-            self.written.iter_mut().for_each(|written| written.text = None);
+    /// `id` is the thing on a board.
+    pub fn begin(&mut self, id: &str) {
+        match &mut self.sheet {
+            Sheet::Document(draft) => draft.begin(),
+            Sheet::Board(board) => board.begin(id),
         }
     }
 
-    /// Nobody is in an editor any more.
-    pub fn end_typing(&mut self) {
+    pub fn end(&mut self) {
         match &mut self.sheet {
-            Sheet::Document(_) => self.type_in(None),
-            Sheet::Board(board) => {
-                board.edit(&Step::default());
-                board.hold(&[]);
+            Sheet::Document(draft) => {
+                let before = draft.settled();
+                draft.end();
+                if draft.settled() != before {
+                    self.written.iter_mut().for_each(|written| written.text = None);
+                }
             }
+            Sheet::Board(board) => board.end(),
+        }
+    }
+
+    pub fn is_written_in(&self) -> bool {
+        match &self.sheet {
+            Sheet::Document(draft) => draft.is_written_in(),
+            Sheet::Board(board) => board.board().is_written_in(),
         }
     }
 }
@@ -90,11 +101,19 @@ pub enum Sheet {
 }
 
 impl Sheet {
-    /// The content of its file.
+    /// What the owner has now.
     pub fn text(&self) -> String {
         match self {
             Self::Document(draft) => draft.text(),
             Self::Board(board) => board.board().drawing().file(),
+        }
+    }
+
+    /// The content of its file, without what the owner is still writing.
+    pub fn settled(&self) -> String {
+        match self {
+            Self::Document(draft) => draft.settled(),
+            Self::Board(board) => board.board().settled().file(),
         }
     }
 
@@ -193,6 +212,11 @@ impl Page {
         if !speaker.is_open() && !self.people.contains(&speaker) {
             self.people.push(speaker);
         }
+    }
+
+    /// Whether a paper has this name.
+    pub fn has(&self, name: &str) -> bool {
+        self.papers.iter().map(|paper| &paper.name).chain(&self.unread).any(|there| there == name)
     }
 
     /// A turn that is finished, or still grows.

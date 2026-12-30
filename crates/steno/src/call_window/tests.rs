@@ -378,7 +378,7 @@ fn closing_the_window_ends_what_the_owner_did_on_a_whiteboard(cx: &mut TestAppCo
     cx.update_window(hands.0, |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
     let held = HELD.take().unwrap();
-    let is_end = |action: &Action| matches!(action, Action::Call(Wish::EditBoard(_, _, step)) if step.is_empty());
+    let is_end = |action: &Action| matches!(action, Action::Call(Wish::End(..)));
     assert!(held.iter().any(is_end), "{held:?}");
 }
 

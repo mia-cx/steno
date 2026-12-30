@@ -80,6 +80,7 @@ pub struct Mac {
     tabs: Sender<tab::Input>,
     tabs_inbox: Option<Receiver<tab::Input>>,
     older: Older,
+    images: calls::Images,
     agents: Option<Agents>,
     log: PathBuf,
     guard: Option<Guard>,
@@ -107,6 +108,7 @@ impl Mac {
         tabs: (Sender<tab::Input>, Receiver<tab::Input>),
         inbox: Sender<Input>,
         window: UnboundedSender<Update>,
+        images: calls::Images,
     ) -> Self {
         let (calls, calls_inbox) = channel();
         let older = Older::default();
@@ -124,6 +126,7 @@ impl Mac {
             tabs: tabs.0,
             tabs_inbox: Some(tabs.1),
             older,
+            images,
             agents: None,
             log,
             guard: None,
@@ -420,6 +423,7 @@ impl World for Mac {
         let Some(texts) = self.texts() else { return };
         let Some(inbox) = self.calls_inbox.take() else { return };
         *self.older.lock().expect("no panic inside") = store.share().ok().map(|store| (store, CallId(0), None));
+        self.images.read_from(store.share().ok());
         let links = Links {
             inbox: self.calls.clone(),
             engine: self.inbox.clone(),

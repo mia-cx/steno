@@ -166,11 +166,15 @@ pub enum Wish {
     RemoveNote(CallId, steno_notes::LineId),
     /// Makes a document, from the owner's words for it.
     Draft(CallId, String),
-    EditDraft(CallId, String, Option<String>),
+    EditDraft(CallId, String, String),
     /// Draws a whiteboard, from the owner's words for it.
     Board(CallId, String),
     /// What the owner did on the whiteboard with this name.
     EditBoard(CallId, String, Box<Step>),
+    /// They begin to write in a document, or in the thing with this id on a whiteboard.
+    Begin(CallId, String, String),
+    /// They are done with that.
+    End(CallId, String),
     /// They hold these things on it with the mouse, until this comes with nothing.
     HoldBoard(CallId, String, Vec<String>),
     /// Lets a model go on with it after a failure.

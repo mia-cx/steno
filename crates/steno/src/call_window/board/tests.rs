@@ -31,6 +31,8 @@ impl Engine {
                 self.steps += 1;
             }
             Some(Wish::HoldBoard(_, _, ids)) => self.board.hold(&ids),
+            Some(Wish::Begin(_, _, id)) => self.board.begin(&id),
+            Some(Wish::End(..)) => self.board.end(),
             Some(other) => panic!("{other:?}"),
             None => return false,
         }
@@ -752,6 +754,7 @@ fn two_thousand_things_stay_smooth(cx: &mut TestAppContext) {
                     selected: before.0.clone(),
                     from,
                     to: from,
+                    copies: "copy".into(),
                     start: to(400., 300.),
                     last: to(400., 300.),
                     has_moved: false,

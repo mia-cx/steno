@@ -1,7 +1,7 @@
 //! What an agent gets to see. For Steno it is a cloud model, so every text goes through the owner's rules on private details.
 use super::Settings;
 use crate::{
-    calls::{self, Drawn, Page, Paper, Sheet, Written},
+    calls::{self, Drawn, NotDrawn, Page, Paper, Sheet, Written},
     engine::Log,
     picture,
 };
@@ -12,6 +12,7 @@ use std::{
     collections::HashMap,
     fmt,
     sync::mpsc::{Sender, channel},
+    thread,
     time::Duration,
 };
 use steno_board::{Agent, Board};
@@ -30,6 +31,9 @@ const LONGEST_NAME: usize = 200;
 const PATIENCE: Duration = Duration::from_secs(10);
 /// Models look at no more pixels than this on the longest side.
 const LONGEST_PICTURE: f64 = 1_568.;
+/// How often a change is worked out again, and how long the board gets for that.
+const TRIES: usize = 5;
+const A_MOMENT: Duration = Duration::from_millis(20);
 const NO_BOARD: &str = "This Call has no whiteboard with that name. list_calls gives the names.";
 const NOT_OURS: &str = "Steno never gave this \"from\". Leave it out to begin at the beginning.";
 
@@ -56,7 +60,12 @@ impl Reading {
     }
 
     /// `is_still` says whether these settings still count.
-    pub fn answer(&mut self, ask: Ask, settings: &Settings, is_still: impl Fn() -> bool + Send + 'static) -> Answer {
+    pub fn answer(
+        &mut self,
+        ask: Ask,
+        settings: &Settings,
+        is_still: impl Fn() -> bool + Clone + Send + 'static,
+    ) -> Answer {
         let Settings { hides, countries, gone, .. } = settings;
         if !self.rules.as_ref().is_some_and(|(kinds, places, _)| (kinds, places) == (hides, countries)) {
             self.rules = Some((hides.clone(), countries.clone(), calls::redactor(hides, countries)));
@@ -69,7 +78,7 @@ impl Reading {
             Ask::AddDocument { call, name, text } => self.add(CallId(call), &name, &text, gone, Box::new(is_still)),
             Ask::ChangeBoard { call, board, boxes, arrows, remove } => {
                 let change = json!({ "boxes": boxes, "arrows": arrows, "remove": remove });
-                self.change(CallId(call), &board, change, gone, Box::new(is_still))
+                self.change(CallId(call), &board, change, gone, is_still)
             }
             Ask::LookAtBoard { call, board } => return self.look(CallId(call), &board, gone),
         };
@@ -212,42 +221,54 @@ impl Reading {
         name: &str,
         change: serde_json::Value,
         gone: &[CallId],
-        is_still: Box<dyn Fn() -> bool + Send>,
+        is_still: impl Fn() -> bool + Clone + Send + 'static,
     ) -> Texts {
         if change.to_string().len() > LONGEST_DOCUMENT {
             return Err(format!("One change has at most {LONGEST_DOCUMENT} bytes. Use more of them."));
         }
-        let change =
+        let change: steno_board::Change =
             serde_json::from_value(change).map_err(|error| format!("That is no change of a board: {error}."))?;
-        let (page, _) = self.open(call, gone)?;
-        let (paper, before, session) = self.board(&page, name)?;
-        // On the copy that the agent sees, so all that it hears is about its own words and about stand-ins.
-        let mut after = before.clone();
-        let outcome = after.change(Agent::Asked, change);
-        let words = |board: &Board, id: &str| board.words(id).to_owned();
-        let things =
-            after.drawing().things().filter(|thing| thing.holder().is_none()).map(|thing| thing.id().to_owned());
-        let is_new = |id: &String| before.drawing().thing(id).is_none() || words(&before, id) != words(&after, id);
-        let written = things.filter(is_new).map(|id| (words(&after, &id), id)).filter(|(own, _)| !own.is_empty());
-        let (mut own, mut hidden) = (Vec::new(), Vec::new());
-        for (text, id) in written {
-            hidden.extend(session.details_in(&text));
-            let real = session.restore(&text);
-            own.push((id, [text, real]));
+        // When somebody changed the board meanwhile, it is worked out again on the new one. So the agent hears what came of it.
+        for _ in 0..TRIES {
+            let (page, _) = self.open(call, gone)?;
+            let (paper, before, session) = self.board(&page, name)?;
+            // On the copy that the agent sees, so all that it hears is about its own words and about stand-ins.
+            let mut after = before.clone();
+            let outcome = after.change(Agent::Asked, change.clone());
+            let words = |board: &Board, id: &str| board.words(id).to_owned();
+            let things = after.drawing().things().filter(|thing| thing.holder().is_none());
+            let is_new = |id: &String| before.drawing().thing(id).is_none() || words(&before, id) != words(&after, id);
+            let written = things.map(|thing| thing.id().to_owned()).filter(is_new);
+            let written = written.map(|id| (words(&after, &id), id)).filter(|(own, _)| !own.is_empty());
+            let (mut own, mut hidden) = (Vec::new(), Vec::new());
+            for (text, id) in written {
+                hidden.extend(session.details_in(&text));
+                let real = session.restore(&text);
+                own.push((id, [text, real]));
+            }
+            self.keep(call)?;
+            if !outcome.step.is_empty() {
+                let (answer, answered) = channel();
+                let drawn = Drawn { step: outcome.step.into(), revision: before.revision(), own, hidden };
+                let (name, is_still) = (paper.name.clone(), Box::new(is_still.clone()));
+                let _ = self.calls.send(calls::Input::Drawn { call, name, drawn, is_still, answer });
+                let busy = |_| "Steno is busy. Read the board to see whether it changed.".to_owned();
+                match answered.recv_timeout(PATIENCE).map_err(busy)? {
+                    Ok(()) => {}
+                    Err(NotDrawn::Because(why)) => return Err(why),
+                    Err(NotDrawn::IsOlder) => {
+                        thread::sleep(A_MOMENT);
+                        continue;
+                    }
+                }
+            }
+            let new = outcome.names.iter().map(|[theirs, name]| format!("{theirs} is {name} now."));
+            let refused = outcome.refused.iter().map(|why| format!("Not done: {why}."));
+            let of_owner = outcome.of_owner.iter().map(|what| format!("Tell your person: {what}."));
+            let lines: Vec<_> = new.chain(refused).chain(of_owner).collect();
+            return Ok(vec![if lines.is_empty() { "Done.".into() } else { lines.join("\n") }]);
         }
-        self.keep(call)?;
-        if !outcome.step.is_empty() {
-            let (answer, answered) = channel();
-            let drawn = Drawn { step: outcome.step.into(), own, hidden };
-            let _ = self.calls.send(calls::Input::Drawn { call, name: paper.name.clone(), drawn, is_still, answer });
-            let busy = |_| "Steno is busy. Read the board to see whether it changed.".to_owned();
-            answered.recv_timeout(PATIENCE).map_err(busy)??;
-        }
-        let new = outcome.names.iter().map(|[theirs, name]| format!("{theirs} is {name} now."));
-        let refused = outcome.refused.iter().map(|why| format!("Not done: {why}."));
-        let of_owner = outcome.of_owner.iter().map(|what| format!("Tell your person: {what}."));
-        let lines: Vec<_> = new.chain(refused).chain(of_owner).collect();
-        Ok(vec![if lines.is_empty() { "Done.".into() } else { lines.join("\n") }])
+        Err("Somebody is changing this board right now, so nothing was done. Read it and try again.".into())
     }
 
     fn look(&mut self, call: CallId, name: &str, gone: &[CallId]) -> Answer {

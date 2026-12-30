@@ -430,7 +430,8 @@ fn a_card_number_that_the_owner_types_on_a_whiteboard_goes_to_no_service() {
         room.fake().asked.iter().filter(|text| text.contains("who does what")).cloned().collect()
     };
     let before = asked(&mut room).len();
-    let mut typing = Typing::new(&id, "Friday");
+    let mut typing = Typing::new(&id);
+    room.wish(Wish::Begin(call, "who does what.excalidraw".into(), id.clone()));
     for end in 1..=CARD.len() {
         let step = typing.types(&shown(&room), &CARD[..end]);
         room.wish(Wish::EditBoard(call, "who does what.excalidraw".into(), step.into()));
@@ -441,7 +442,7 @@ fn a_card_number_that_the_owner_types_on_a_whiteboard_goes_to_no_service() {
         }
     }
     assert!(asked(&mut room).len() > before);
-    room.wish(Wish::EditBoard(call, "who does what.excalidraw".into(), Box::default()));
+    room.wish(Wish::End(call, "who does what.excalidraw".into()));
     room.talk("at ten on friday ... ... ...", "", "");
     room.wish(Wish::Stop);
     room.wait(seconds(10));
@@ -495,9 +496,9 @@ fn a_document_from_before_there_were_whiteboards_still_opens() {
 
 /// Changes a document as the owner does: they open the editor, type, and are done.
 fn edit(room: &mut Room, call: CallId, name: &str, text: &str) {
-    for text in [Some(text.to_owned()), None] {
-        room.wish(Wish::EditDraft(call, name.into(), text));
-    }
+    room.wish(Wish::Begin(call, name.into(), String::new()));
+    room.wish(Wish::EditDraft(call, name.into(), text.into()));
+    room.wish(Wish::End(call, name.into()));
 }
 
 /// An agent at the real socket, with an Engine that answers it.
@@ -668,7 +669,9 @@ fn an_agent_waits_for_what_the_owner_holds_and_for_the_settings() {
     let (answer, answered) = std::sync::mpsc::channel();
     let mut after = drawing(&room);
     after.delete(&["b".into()]);
-    let drawn = Drawn { step: Step::between(&drawing(&room), &after).into(), own: Vec::new(), hidden: Vec::new() };
+    let revision = room.page(call).papers[0].sheet.board().unwrap().board().revision();
+    let step = Step::between(&drawing(&room), &after).into();
+    let drawn = Drawn { step, revision, own: Vec::new(), hidden: Vec::new() };
     room.send(Input::Drawn { call, name: name.into(), drawn, is_still: Box::new(|| false), answer });
     assert!(answered.recv().unwrap().is_err() && drawing(&room).words("b") == "Pond");
     // A picture has no more in it than the text: they come from the same copy, without images.
@@ -698,10 +701,11 @@ fn a_card_number_that_the_owner_types_in_a_document_goes_nowhere() {
     };
     let before = names.map(|name| text(&room, name));
     let mut out = String::new();
+    names.iter().for_each(|name| room.wish(Wish::Begin(call, (*name).into(), String::new())));
     for end in 0..=CARD.len() {
         for (name, before) in names.iter().zip(&before) {
             let typed = format!("{before}Pay with {}", &CARD[..end]);
-            room.wish(Wish::EditDraft(call, (*name).into(), Some(typed.clone())));
+            room.wish(Wish::EditDraft(call, (*name).into(), typed.clone()));
             assert_eq!(text(&room, name), typed, "the owner sees it");
         }
         out += &read_as_agent(&mut room, call);
@@ -713,7 +717,7 @@ fn a_card_number_that_the_owner_types_in_a_document_goes_nowhere() {
     }
     assert!(out.contains("in its words") && !out.contains("Pay with"), "an agent gets what was there before");
     for name in names {
-        room.wish(Wish::EditDraft(call, name.into(), None));
+        room.wish(Wish::End(call, name.into()));
         assert!(text(&room, name).contains(CARD));
     }
     room.talk("at ten on friday ... ... ...", "", "");
@@ -736,7 +740,8 @@ fn an_old_whiteboard_opens_as_a_board() {
     let edge = json!({ "id": "e", "fromNode": "Tap", "toNode": "Beds", "label": "at six" });
     let old = json!({
         "asked": "the plan", "canvas": { "nodes": [node("Tap", 0), node("Beds", 200)], "edges": [edge] },
-        "owned": { "Tap": null }, "put": {}, "gone": {}, "typing": null, "removed": [], "cut": [], "is_emptied": false,
+        "owned": { "Tap": null }, "put": {}, "gone": { "Pump": "Pump" }, "typing": ["Beds", "Bed"], "removed": ["Pump"],
+        "cut": [["Tap", "Pump"]], "is_emptied": false,
         "id_count": 3, "reader": { "position": {}, "round": 0, "limit": null },
     });
     let kept = json!({ "board": old, "hidden": [["Name", "Will"]] });
@@ -1951,4 +1956,44 @@ fn a_call_whose_words_come_after_a_restart_still_gets_its_notes() {
     room.send(Input::Settings(Box::new(settings)));
     room.wait(seconds(10));
     assert_eq!(room.page(call).notes.lines().len(), 1);
+}
+
+/// How long the thread of the Calls is busy with one letter on a board with three photos. It also handles the sound of the Call.
+/// Run it with `--ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn a_letter_beside_three_photos_takes_no_time() {
+    let mut room = Room::new();
+    let call = with_plan(&mut room);
+    let mut after = drawing(&room);
+    for at in 0..3_u8 {
+        // As large as a photo is, and nothing that could be packed smaller.
+        let mut seed = u32::from(at) + 1;
+        let noise = (0..3_000_000).map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        });
+        let bytes: Vec<u8> = b"\xff\xd8\xff".iter().copied().chain(noise).collect();
+        let place = [600. * f64::from(at), 900.];
+        after.draw_image(&format!("photo{at}"), "a photo", &bytes, [400., 300.], place).unwrap();
+    }
+    let name = "the plan.excalidraw";
+    room.wish(Wish::EditBoard(call, name.into(), Step::between(&drawing(&room), &after).into()));
+    let mut typing = Typing::new("b");
+    room.wish(Wish::Begin(call, name.into(), "b".into()));
+    let mut times = Vec::new();
+    for count in 1..=40 {
+        let step = typing.types(&drawing(&room), &"x".repeat(count));
+        let began = Instant::now();
+        room.wish(Wish::EditBoard(call, name.into(), step.into()));
+        times.push(began.elapsed());
+    }
+    times.sort_unstable();
+    let kept = room.calls.as_ref().unwrap().desk.store.artifacts(call).unwrap();
+    println!(
+        "a letter: half take less than {:.2?}, the longest {:.2?}, and the board has {} bytes in the store",
+        times[20],
+        times[39],
+        kept[0].content.len()
+    );
 }

@@ -10,7 +10,7 @@ use std::{
     sync::mpsc::{Receiver, channel},
     time::SystemTime,
 };
-use steno_board::{Board, Drawing, Rect, Step, Typing};
+use steno_board::{Board, Drawing, Rect, Typing};
 use steno_core::transcript::{Checkpoint, SourceId, SpeakerId, Turn, TurnChange, TurnId, Update};
 use steno_mcp::{Ask, NOT_THERE, Part};
 use steno_notes::{Draft, Notes, Sketch};
@@ -113,7 +113,7 @@ impl Mac {
     }
 
     fn keep(&self, call: CallId, name: &str, state: serde_json::Value) {
-        self.store.save_draft(call, &Artifact { name: name.into(), content: Vec::new() }, &state).unwrap();
+        self.store.save_draft(call, &Artifact { name: name.into(), content: Vec::new() }, &state, false).unwrap();
     }
 }
 
@@ -394,7 +394,8 @@ fn an_agent_gets_the_text_from_before_the_owner_typed() {
     drawing.draw("a", steno_board::Kind::Box, Rect::new([0., 0.], [260., 60.]));
     drawing.write("a", "Friday");
     let mut board = Sketch::on("who pays", Board::new(drawing));
-    let mut typing = Typing::new("a", "Friday");
+    let mut typing = Typing::new("a");
+    board.begin("a");
     let read = |board: &Sketch| {
         mac.keep(call, "who pays.excalidraw", serde_json::json!({ "sketch": board, "hidden": [] }));
         mac.read(call, "who pays.excalidraw", None).remove(0)
@@ -405,7 +406,7 @@ fn an_agent_gets_the_text_from_before_the_owner_typed() {
         let text = read(&board);
         assert!(text.contains("Friday") && !text.contains('4'), "{text}");
     }
-    board.edit(&Step::default());
+    board.end();
     assert!(read(&board).contains("[payment card 1]"));
 }
 
