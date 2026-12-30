@@ -4,11 +4,11 @@ Steno is one app for autocomplete, dictation and call transcription. The three s
 
 ## Current state
 
-Talk and Calls work on the Mac with made-up sound, and the owner tries them with a real microphone and a real call. The iPhone app is built and has not run on a phone yet. Tab can show its suggestion and still has to be joined to its model in the app.
+Talk, Calls and Tab work on the Mac with made-up sound and fields, and the owner tries them with a real microphone, a real call and real apps. The iPhone app is built and has not run on a phone yet.
 
 The parts and the rules between them are in [docs/architecture.md](docs/architecture.md), and each piece of work is an issue labelled `slice`. Product choices that the owner still has to check are in [QUESTIONS.md](QUESTIONS.md).
 
-Next come Tab in the app, and then whiteboards, PDF and automatic Speaker names. Training Tab on the owner's writing waits for a test of whether it helps ([issue 25](https://github.com/mia-cx/steno/issues/25)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
+Next come whiteboards in the Call window, PDF and automatic Speaker names. Training Tab on the owner's writing waits for a test of whether it helps ([issue 25](https://github.com/mia-cx/steno/issues/25)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
 
 ## Direction
 
