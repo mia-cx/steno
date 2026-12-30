@@ -1,0 +1,5 @@
+decision: lcd|screen|display
+decision: rubber button|buttons
+decision: cover|covers|skin|skins|case|casing|casings|casts colour|colours|color|colors|change|changeable|interchangeable|fruit|rubber
+decision: kinetic
+decision: speech|voice

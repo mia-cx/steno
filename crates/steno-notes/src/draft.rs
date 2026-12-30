@@ -78,14 +78,21 @@ impl Draft {
         }
     }
 
-    /// The document. Empty until the first answer.
+    /// The document as the model gave it. Empty until the first answer.
     pub fn text(&self) -> String {
         self.lines.iter().map(|line| format!("{}\n", line.text)).collect()
     }
 
     /// Takes over the document as the owner changed it.
     pub fn edit(&mut self, text: &str) {
-        let old = std::mem::take(&mut self.lines);
+        self.edit_shown(text, str::to_owned);
+    }
+
+    /// The same when private details are hidden from the model. `shown` gives what the owner sees of a line. Lines that they
+    /// left alone stay as the model gave them, so the real details don't get into the next request.
+    pub fn edit_shown(&mut self, text: &str, shown: impl Fn(&str) -> String) {
+        let raw = std::mem::take(&mut self.lines);
+        let old: Vec<_> = raw.iter().map(|line| Line { text: shown(&line.text), ..*line }).collect();
         let is_blank = text.trim().is_empty();
         self.is_emptied = is_blank && (self.is_emptied || self.is_written && !old.iter().all(Line::is_blank));
         let count = |text: &str| old.iter().filter(|line| line.text == text).count();
@@ -94,9 +101,14 @@ impl Draft {
         let is_from_owner = |text: &str| {
             new_count(text) > count(text) || old.iter().any(|line| line.is_from_owner && line.text == text)
         };
-        self.lines = text.lines().map(|text| Line { text: text.into(), is_from_owner: is_from_owner(text) }).collect();
-        let is_gone = |line: &&Line| !line.text.trim().is_empty() && new_count(&line.text) < count(&line.text);
-        self.removed.extend(old.iter().filter(is_gone).map(|line| line.text.clone()));
+        let line = |text: &str| match old.iter().position(|line| line.text == text) {
+            Some(place) if !is_from_owner(text) => raw[place].clone(),
+            _ => Line { text: text.into(), is_from_owner: true },
+        };
+        self.lines = text.lines().map(line).collect();
+        let is_gone = |line: &Line| !line.is_blank() && new_count(&line.text) < count(&line.text);
+        let gone = raw.into_iter().zip(&old).filter(|(_, line)| is_gone(line));
+        self.removed.extend(gone.flat_map(|(raw, line)| [raw.text, line.text.clone()]));
         // Its line numbers would be wrong now.
         self.reader.ask_again();
     }

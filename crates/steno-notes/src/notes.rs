@@ -11,8 +11,8 @@ use steno_core::{SAMPLE_RATE, transcript::TurnId};
 
 use crate::{
     Call, Error, Request, Result,
-    call::{Part, Reader, has_words_of},
-    words::{is_about_the_same, likeness, says_the_same, words},
+    call::{FRAME, NUMBER, Part, Reader, has_words_of},
+    words::words,
 };
 
 /// How long the Notes stay as they are, at least.
@@ -21,12 +21,17 @@ const PAUSE: u64 = 60 * SAMPLE_RATE as u64;
 const FEWEST_LETTERS: usize = 20;
 /// The Notes take at most one part in this many of the text in a request. The oldest lines are left out first.
 const SHARE: usize = 3;
+/// How many lines the last pass goes through in one request, so that the answer fits.
+const MOST_LINES: usize = 20;
+/// Fewer lines of a kind than this are quickly read. They stay as they are, because a small model sometimes throws away a
+/// right one.
+const FEWEST_LINES: usize = 5;
 
 const READ: &str = r#"You keep the notes of a conversation, in {language}. You get the notes so far and new lines of its transcript, made by speech recognition. Return only what the new lines add or change:
-- todos: a task that one of the speakers takes on or is given, with who and when in the words of the speakers. Leave who or when empty if nobody said it.
+- todos: a task for after the conversation that one of the speakers takes on or is given, with who and when in the words of the speakers. Leave who or when empty if nobody said it.
 - decisions: a choice that the speakers made together. What one person will do is a todo, not a decision.
-- open: what the speakers say they still have to decide or find out. A question that got an answer is not open.
-Leave out small talk, stories, opinions and plans that were dropped. Most lines need no note, and empty lists are fine.
+- open: a question that one of the speakers asked and that nobody could answer yet. Never make up a question yourself. A question that got an answer is not open.
+Leave out small talk, stories, opinions, plans that were dropped, and what only happens in the conversation itself, such as a presentation. Most lines need no note, and empty lists are fine.
 First write in outcome what the new lines lead to, in one or two sentences.
 from holds the numbers of the lines where it was said. The text is one short sentence in your own words.
 When a new line changes a note, replaces is the number of that note and the text is what holds now. Otherwise replaces is "new". Never repeat a note.
@@ -41,11 +46,8 @@ Example of new lines, in French:
 Answer:
 {"outcome in French": "La chorale chante dans l'église, et Kim demande au curé. On ne sait pas encore qui apporte les chaises.", "todos": [{"from": [3], "replaces": "new", "text in French": "Demander l'église au curé.", "who": "Kim", "when": "lundi"}], "decisions": [{"from": [2, 3], "replaces": "new", "text in French": "La chorale chante dans l'église."}], "open": [{"from": [4, 5], "replaces": "new", "text in French": "Qui apporte les chaises ?"}]}"#;
 
-const TIDY: &str = "\
-You get the notes of a conversation. Find notes that say the same thing twice, or that a later note has overtaken. Return each of those pairs. Notes about different things are not a pair, even when they are about the same subject. An empty list is often the right answer.";
-
 const SUM_UP: &str = "\
-You get the notes of a conversation, the summary so far and the next part of its transcript. Return a title of at most eight words that says what the conversation is about, and a summary of the whole conversation in two to four sentences. Use only what was said, and where the speakers ended up.";
+You get the notes of a conversation, the summary so far and what happened next. Return a title of at most eight words that says what the conversation is about, and a summary of the whole conversation in two to four sentences. Use only what is there, and where the speakers ended up.";
 
 /// The Notes of one Call, with its title and summary.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -55,9 +57,12 @@ pub struct Notes {
     /// Empty until the last pass.
     pub summary: String,
     lines: Vec<Line>,
-    /// What was in the Notes until it was settled, or until somebody changed their mind or the owner changed it. The last
-    /// pass reads the same words again, and must not bring it back.
-    past: Vec<Past>,
+    /// What each part of the transcript led to, for the summary.
+    #[serde(default)]
+    outcomes: Vec<String>,
+    /// The lines that the last pass still has to go through.
+    #[serde(default)]
+    untidy: Vec<LineId>,
     line_count: u32,
     reader: Reader,
     /// The start of the Call counts too, because a model that only gets a greeting makes something up.
@@ -74,22 +79,13 @@ pub struct Line {
     /// Who does it. Empty when nobody said so, and so is `when`.
     pub who: String,
     pub when: String,
-    /// Where it was said. When people changed their mind, it holds the turns from before too. Only the owner's own lines
-    /// can have none.
+    /// Where it was said. When people changed their mind, it holds the turns from before too. The last one is the main one,
+    /// to show the line with. Only the owner's own lines can have none.
     pub turns: Vec<TurnId>,
-    /// When the newest of those turns began.
+    /// When the main turn began.
     pub at: u64,
     /// The owner wrote or changed it, so no model does.
     pub is_from_owner: bool,
-}
-
-/// A line that isn't in the Notes any more.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Past {
-    line: Line,
-    /// When something new took its place or settled it. It can come back when somebody says it again after that. `None` when
-    /// the owner didn't want it, and then it never does.
-    until: Option<u64>,
 }
 
 /// A line keeps its identity when it changes.
@@ -123,6 +119,9 @@ struct Found {
     open: Vec<FoundLine>,
     #[serde(default)]
     settled: Vec<Settled>,
+    /// Only the outcome, whose name depends on the language.
+    #[serde(flatten)]
+    outcome: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -145,8 +144,15 @@ struct FoundLine {
 }
 
 #[derive(Deserialize)]
-struct Pairs {
-    pairs: Vec<[String; 2]>,
+struct Entries {
+    entries: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    notes: Vec<String>,
+    #[serde(default)]
+    keep: String,
 }
 
 #[derive(Deserialize)]
@@ -178,27 +184,16 @@ impl Notes {
     /// Puts the owner's version in place of the line with the same id. It is the owner's from now on, also when a model
     /// took that line away in the meantime.
     pub fn edit(&mut self, line: Line) {
-        let new = Line { is_from_owner: true, ..line };
-        match self.line(new.id) {
-            Some(old) => {
-                let old = std::mem::replace(old, new);
-                self.forget(old);
-            }
-            None => self.lines.push(new),
-        }
+        self.lines.retain(|old| old.id != line.id);
+        self.put(Line { is_from_owner: true, ..line });
+        // An answer that is on its way is about the line from before.
+        self.reader.ask_again();
     }
 
     /// Removes a line for the owner.
     pub fn remove(&mut self, id: LineId) {
-        if let Some(index) = self.lines.iter().position(|line| line.id == id) {
-            let old = self.lines.remove(index);
-            self.forget(old);
-        }
-    }
-
-    /// The owner doesn't want this, also not when somebody says it again.
-    fn forget(&mut self, line: Line) {
-        self.past.push(Past { line, until: None });
+        self.lines.retain(|line| line.id != id);
+        self.reader.ask_again();
     }
 
     /// What to ask while people talk. `None` when it's too soon, or when nothing was said that matters. `now` is the
@@ -216,19 +211,26 @@ impl Notes {
     }
 
     /// What to ask when the transcript is complete. `None` when the Notes are done.
+    ///
+    /// This reads what is left, goes through the lines once, and writes the summary. It never reads a turn again.
     pub fn after(&mut self, call: &Call) -> Option<Request> {
         loop {
-            let request = match self.step {
-                Step::During => None,
-                Step::Read => self.read(call),
-                Step::Tidy => self.tidy(call),
-                Step::SumUp => self.sum_up(call),
+            let (request, next) = match self.step {
+                Step::During => (None, Step::Read),
+                Step::Read => (self.read(call), Step::Tidy),
+                Step::Tidy => (self.tidy(call), Step::SumUp),
+                Step::SumUp => (self.sum_up(call), Step::Done),
                 Step::Done => return None,
             };
             if request.is_some() {
                 return request;
             }
-            self.go_on();
+            if next == Step::Tidy {
+                self.untidy = self.lines.iter().map(|line| line.id).collect();
+            }
+            self.step = next;
+            // An answer from the step before comes too late now.
+            self.reader.ask_again();
         }
     }
 
@@ -238,61 +240,73 @@ impl Notes {
         if self.reader.is_late(request) {
             return Err(Error::Late);
         }
-        let taken = self.apply(request, answer);
+        let taken = match self.step {
+            Step::Tidy => self.take_entries(request, answer),
+            Step::SumUp => self.take_summary(request, answer),
+            _ => self.take_lines(request, answer),
+        };
         match taken {
-            _ if self.step == Step::Tidy => self.go_on(),
             Ok(()) => self.reader.read(request),
             Err(_) => self.reader.failed(request),
         }
         taken
     }
 
-    fn apply(&mut self, request: &Request, answer: &str) -> Result<()> {
-        match self.step {
-            Step::Tidy => {
-                for [a, b] in request.parse::<Pairs>(answer)?.pairs {
-                    self.join(number(&a), number(&b));
-                }
-            }
-            Step::SumUp => {
-                let Summary { title, summary } = request.parse(answer)?;
-                (self.title, self.summary) = (request.spell(&title), request.spell(&summary));
-            }
-            _ => {
-                let Found { decisions, todos, open, settled } = request.parse(answer)?;
-                let decisions = decisions.into_iter().map(|line| (Kind::Decision, line));
-                let todos = todos.into_iter().map(|line| (Kind::ToDo, line));
-                let found: Vec<_> =
-                    decisions.chain(todos).chain(open.into_iter().map(|line| (Kind::Question, line))).collect();
-                // A line that gets something in its place isn't over, whatever else the model says.
-                let is_replaced = |note: &str| found.iter().any(|(_, line)| line.replaces == note);
-                for settled in settled.iter().filter(|settled| !is_replaced(&settled.note)) {
-                    self.settle(request, settled);
-                }
-                // The lines that the answer names change first, each by itself. Only then, new ones are compared with what
-                // is there.
-                let (mut changed, mut added) = (HashSet::new(), Vec::new());
-                for (kind, found) in found {
-                    let Some(new) = self.line_from(request, kind, &found) else { continue };
-                    match number(&found.replaces).filter(|id| self.is_from_model(*id) && changed.insert(*id)) {
-                        Some(id) => self.change(id, new),
-                        None => added.push(new),
-                    }
-                }
-                added.into_iter().for_each(|new| self.add_found(new));
+    fn take_lines(&mut self, request: &Request, answer: &str) -> Result<()> {
+        let Found { decisions, todos, open, settled, outcome } = request.parse(answer)?;
+        self.outcomes.extend(outcome.into_values().map(|outcome| request.spell(&outcome)));
+        let kinds = [(Kind::ToDo, todos), (Kind::Decision, decisions), (Kind::Question, open)];
+        let found: Vec<_> =
+            kinds.into_iter().flat_map(|(kind, lines)| lines.into_iter().map(move |line| (kind, line))).collect();
+        // Something new has to say that a line is over, and not a long turn that began before it. When it also gets
+        // something in its place, it isn't over.
+        let mut named: HashSet<_> = found.iter().filter_map(|(_, line)| number(&line.replaces)).collect();
+        for Settled { from, note } in settled {
+            let Some(id) = number(&note).filter(|id| !named.contains(id)) else { continue };
+            let Some(said_at) = request.part.pieces(&from).last().map(|piece| piece.at) else { continue };
+            self.lines.retain(|line| line.is_from_owner || line.id != id || line.at > said_at);
+        }
+        for (kind, found) in found {
+            let Some(new) = self.line_from(request, kind, &found) else { continue };
+            // The first one takes the place of the line that it names. Another one for the same line stands beside it.
+            let id = number(&found.replaces).filter(|id| named.remove(id));
+            match self.lines.iter_mut().find(|line| Some(line.id) == id && !line.is_from_owner) {
+                Some(line) => *line = line.followed_by(&new),
+                None => drop(self.push(new)),
             }
         }
         Ok(())
     }
 
-    fn go_on(&mut self) {
-        self.reader.restart();
-        self.step = match self.step {
-            Step::During => Step::Read,
-            Step::Read => Step::Tidy,
-            Step::Tidy => Step::SumUp,
-            Step::SumUp | Step::Done => Step::Done,
-        };
+    /// Every entry becomes one line, or none. What the model forgets stays as it is, and so does the owner's.
+    fn take_entries(&mut self, request: &Request, answer: &str) -> Result<()> {
+        let mut asked: Vec<_> = request.lines.iter().map(|id| LineId(*id as u32)).collect();
+        // Also after a broken answer, because the same question would get the same one.
+        self.untidy.retain(|id| !asked.contains(id));
+        for Entry { notes, keep } in request.parse::<Entries>(answer)?.entries {
+            let named: Vec<_> = notes.iter().filter_map(|note| number(note)).collect();
+            // A line belongs to the first entry that names it.
+            let ids: Vec<_> = asked.extract_if(.., |id| named.contains(id)).collect();
+            let lines = self.lines.extract_if(.., |line| ids.contains(&line.id) && !line.is_from_owner);
+            let line = lines.reduce(|line, later| line.followed_by(&later));
+            // What says the same as the owner isn't needed beside it.
+            let has_owner = self.lines.iter().any(|line| ids.contains(&line.id));
+            let is_kept = |line: &Line| keep != "no" || line.kind == Kind::Decision;
+            if let Some(line) = line.filter(is_kept).filter(|_| !has_owner) {
+                self.put(line);
+            }
+        }
+        Ok(())
+    }
+
+    fn take_summary(&mut self, request: &Request, answer: &str) -> Result<()> {
+        let answer = request.parse(answer);
+        if answer.is_ok() || request.is_smallest() {
+            self.outcomes.drain(..request.sizes.len());
+        }
+        let Summary { title, summary } = answer?;
+        (self.title, self.summary) = (request.spell(&title), request.spell(&summary));
+        Ok(())
     }
 
     fn read(&self, call: &Call) -> Option<Request> {
@@ -303,8 +317,9 @@ impl Notes {
             part.show(),
             call.language()
         );
-        let numbers: Vec<_> = self.lines.iter().map(|line| line.id.to_string()).collect();
-        let replaces: Vec<_> = [String::from("new")].into_iter().chain(numbers).collect();
+        let notes = self.lines.iter().filter(|line| !line.is_from_owner).map(|line| line.id.to_string());
+        let notes: Vec<_> = notes.collect();
+        let replaces: Vec<_> = ["new".to_owned()].into_iter().chain(notes.iter().cloned()).collect();
         // Otherwise a small model writes in the language of the example, or in English.
         let text_field = format!("text in {}", call.language());
         let string = json!({ "type": "string" });
@@ -316,13 +331,11 @@ impl Notes {
         });
         let note = array(object(fields.clone()));
         (fields["who"], fields["when"]) = (string.clone(), string);
-        // One list for each kind, because a small model writes a note for every line when there is a single list.
-        // Nobody reads this. A small model that starts with the lists copies the transcript line by line.
+        // One list for each kind, because a small model writes a note for every line when there is a single list. And the
+        // outcome first, because it copies the transcript line by line when it starts with the lists.
         let outcome = format!("outcome in {}", call.language());
         let mut lists =
             json!({ outcome: { "type": "string" }, "todos": array(object(fields)), "decisions": note, "open": note });
-        let notes = self.lines.iter().filter(|line| !line.is_from_owner).map(|line| line.id.to_string());
-        let notes: Vec<_> = notes.collect();
         if !notes.is_empty() {
             lists["settled"] = array(object(json!({ "from": from, "note": { "type": "string", "enum": notes } })));
         }
@@ -330,55 +343,70 @@ impl Notes {
         Some(call.request(&self.reader, READ.replace("{language}", call.language()), text, Some(schema), part))
     }
 
-    fn tidy(&self, call: &Call) -> Option<Request> {
-        if self.lines.len() < 2 {
-            return None;
+    /// Goes through the lines of one kind at a time.
+    fn tidy(&mut self, call: &Call) -> Option<Request> {
+        loop {
+            let first = self.lines.iter().find(|line| self.untidy.contains(&line.id))?;
+            let kind = first.kind;
+            let is_next = |line: &&Line| line.kind == kind && self.untidy.contains(&line.id);
+            let (system, asks_to_keep) = kind.tidying();
+            let next: Vec<_> = self.lines.iter().filter(is_next).take(MOST_LINES).collect();
+            let sizes = next.iter().map(|line| line.to_string().len() + NUMBER);
+            let next = &next[..how_many_fit(sizes, call.space().saturating_sub(system.len() + FRAME))];
+            let ids: Vec<_> = next.iter().map(|line| line.id).collect();
+            if ids.len() < FEWEST_LINES {
+                self.untidy.retain(|id| !ids.contains(id) && *id != first.id);
+                continue;
+            }
+            let text = next.iter().map(|line| format!("{}: {line}\n", line.id)).collect();
+            let numbers: Vec<_> = ids.iter().map(LineId::to_string).collect();
+            let mut entry = json!({
+                "about": { "type": "string" },
+                "notes": { "type": "array", "items": { "type": "string", "enum": numbers }, "minItems": 1, "maxItems": 6 },
+            });
+            if asks_to_keep {
+                entry["keep"] = json!({ "type": "string", "enum": ["yes", "no"] });
+            }
+            let schema = object(json!({ "entries": array(object(entry)) }));
+            let mut request = call.request(&self.reader, system, text, Some(schema), Part::default());
+            request.lines = ids.iter().map(|id| id.0 as usize).collect();
+            return Some(request);
         }
-        let numbers: Vec<_> = self.lines.iter().map(|line| line.id.to_string()).collect();
-        let number = json!({ "type": "string", "enum": numbers });
-        let schema = object(
-            json!({ "pairs": array(json!({ "type": "array", "items": number, "minItems": 2, "maxItems": 2 })) }),
-        );
-        Some(call.request(&self.reader, TIDY.into(), self.show(call.space()), Some(schema), Part::default()))
     }
 
+    /// The summary comes from what every part led to, and the Notes say where that ended.
     fn sum_up(&self, call: &Call) -> Option<Request> {
+        if self.outcomes.is_empty() {
+            return None;
+        }
         let notes = self.show(call.space() / SHARE);
-        let size = SUM_UP.len() + notes.len() + self.summary.len();
-        let part = self.reader.next(call, call.space().saturating_sub(size))?;
+        let used = SUM_UP.len() + notes.len() + self.summary.len() + FRAME;
+        let mut sizes: Vec<_> = self.outcomes.iter().map(|outcome| outcome.len() + 1).collect();
+        let space = self.reader.limited(call.space().saturating_sub(used));
+        sizes.truncate(how_many_fit(sizes.iter().copied(), space).max(1));
+        let next = self.outcomes[..sizes.len()].join("\n");
         let language = call.language();
-        let text =
-            format!("Notes:\n{notes}\nSummary so far: {}\n\n{}\nWrite in {language}.", self.summary, part.show());
+        let text = format!(
+            "Notes:\n{notes}\nSummary so far: {}\n\nWhat happened next:\n{next}\n\nWrite in {language}.",
+            self.summary
+        );
         let schema = object(json!({ "title": { "type": "string" }, "summary": { "type": "string" } }));
-        Some(call.request(&self.reader, SUM_UP.into(), text, Some(schema), part))
+        let mut request = call.request(&self.reader, SUM_UP.into(), text, Some(schema), Part::default());
+        request.sizes = sizes;
+        Some(request)
     }
 
     /// The newest lines that fit in this many bytes, for a model.
     pub(crate) fn show(&self, space: usize) -> String {
-        let mut size = 0;
-        let lines = self.lines.iter().rev().map(|line| format!("{} {}: {line}\n", line.id, line.kind));
-        let mut lines: Vec<_> = lines
-            .take_while(|line| {
-                size += line.len();
-                size <= space
-            })
-            .collect();
-        lines.reverse();
-        if lines.is_empty() { "None.\n".into() } else { lines.concat() }
+        let lines: Vec<_> = self.lines.iter().map(|line| format!("{} {}: {line}\n", line.id, line.kind)).collect();
+        let newest = how_many_fit(lines.iter().rev().map(String::len), space);
+        if newest == 0 { "None.\n".into() } else { lines[lines.len() - newest..].concat() }
     }
 
-    /// Removes a line that is over, when something new says so.
-    fn settle(&mut self, request: &Request, Settled { from, note }: &Settled) {
-        let Some(newest) = request.part.pieces(from).last().map(|piece| piece.at) else { return };
-        let is_it = |line: &Line| Some(line.id) == number(note) && !line.is_from_owner && line.at <= newest;
-        if let Some(index) = self.lines.iter().position(is_it) {
-            let line = self.lines.remove(index);
-            self.past.push(Past { line, until: Some(newest) });
-        }
-    }
-
-    fn line(&mut self, id: LineId) -> Option<&mut Line> {
-        self.lines.iter_mut().find(|line| line.id == id)
+    /// Puts a line at its old place, in the order in which they were found.
+    fn put(&mut self, line: Line) {
+        let place = self.lines.partition_point(|there| there.id < line.id);
+        self.lines.insert(place, line);
     }
 
     fn push(&mut self, line: Line) -> LineId {
@@ -388,15 +416,14 @@ impl Notes {
         id
     }
 
-    fn is_from_model(&self, id: LineId) -> bool {
-        self.lines.iter().any(|line| line.id == id && !line.is_from_owner)
-    }
-
     /// What a model found, if something new that was said supports it.
     fn line_from(&self, request: &Request, kind: Kind, found: &FoundLine) -> Option<Line> {
         let pieces = request.part.pieces(&found.from);
         let text = request.spell(&found.text.values().map(String::as_str).collect::<String>());
         let newest = pieces.last().filter(|_| !text.is_empty())?;
+        // The pieces of a long turn come in a row.
+        let mut turns: Vec<_> = pieces.iter().map(|piece| piece.turn).collect();
+        turns.dedup();
         // Models like to fill in something. A name can come from anywhere, but a day belongs to these turns.
         let who = Some(&found.who).filter(|who| request.part.has_words_of(who));
         let when = Some(&found.when).filter(|when| has_words_of(&pieces, when));
@@ -407,109 +434,48 @@ impl Notes {
             who: who.map_or_else(String::new, |who| request.spell(who)),
             when: when.map_or_else(String::new, |when| request.spell(when)),
             at: newest.at,
-            turns: unique(pieces.iter().map(|piece| piece.turn)),
+            turns,
             is_from_owner: false,
         })
-    }
-
-    /// Changes the line that a model named, and no other one.
-    fn change(&mut self, id: LineId, new: Line) {
-        let is_unwanted = self.past.iter().any(|past| past.until.is_none() && past.line.says_the_same(&new));
-        let Some(line) = self.line(id).filter(|_| !is_unwanted) else { return };
-        let old = line.clone();
-        *line = old.with(&new);
-        if new.at > old.at && !old.says_the_same(&new) {
-            self.past.push(Past { line: old, until: Some(new.at) });
-        }
-    }
-
-    /// Adds what a model found without naming a line, unless it is there already.
-    fn add_found(&mut self, new: Line) {
-        if self.past.iter().any(|past| past.is_found_again(&new)) {
-            return;
-        }
-        let same: Vec<_> = self.lines.iter().filter(|line| line.says_the_same(&new)).collect();
-        let likeness = |line: &&&Line| line.likeness(&new);
-        let Some(old) = same.iter().max_by_key(likeness) else {
-            self.push(new);
-            return;
-        };
-        // When it doesn't say who, and more than one person has this to do, it isn't clear whose it is.
-        if !likeness(&old).0 && same.iter().any(|line| line.is_for_somebody_else(old)) {
-            self.push(new);
-            return;
-        }
-        let whole = old.with(&new);
-        let is_there = |line: &Line| line.id != old.id && line.likeness(&whole).0;
-        if !old.is_from_owner && !self.lines.iter().any(is_there) {
-            self.lines.iter_mut().filter(|line| line.id == whole.id).for_each(|line| *line = whole.clone());
-        }
-    }
-
-    /// Makes one line of two that say the same. The owner's one stays, or else the newest. Small models also pair lines
-    /// that have little to do with each other, and a double is better than a line that is lost.
-    fn join(&mut self, a: Option<LineId>, b: Option<LineId>) {
-        let find = |id: Option<LineId>| self.lines.iter().find(|line| Some(line.id) == id);
-        let (Some(a), Some(b)) = (find(a), find(b)) else { return };
-        let (gone, kept) = if (a.is_from_owner, a.at) > (b.is_from_owner, b.at) { (b, a) } else { (a, b) };
-        if a.id == b.id || gone.is_from_owner || !gone.is_about(kept) {
-            return;
-        }
-        let (gone, kept) = (gone.clone(), kept.id);
-        self.lines.retain(|line| line.id != gone.id);
-        if let Some(kept) = self.line(kept).filter(|line| !line.is_from_owner) {
-            *kept = kept.with(&gone);
-        }
     }
 }
 
 impl Line {
-    /// This line after `other` was found too. The newest one counts, and the turns of both support it.
-    fn with(&self, other: &Self) -> Self {
-        let (older, newer) = if self.at < other.at { (self, other) } else { (other, self) };
-        let mut turns = newer.turns.clone();
-        turns.splice(0..0, older.turns.iter().copied());
-        // The same thing, found once without its name or its day. What was said before this line fills in nothing, because
-        // people may have dropped it since.
-        let fills = self.at <= other.at && self.says_the_same(other);
-        let whole = |new: &String, old: &String| if new.is_empty() && fills { old.clone() } else { new.clone() };
-        Self {
-            id: self.id,
-            who: whole(&newer.who, &older.who),
-            when: whole(&newer.when, &older.when),
-            turns: unique(turns.into_iter()),
-            ..newer.clone()
-        }
-    }
-
-    fn likeness(&self, other: &Self) -> (bool, usize) {
-        likeness(&self.to_string(), &other.to_string())
-    }
-
-    fn is_for_somebody_else(&self, other: &Self) -> bool {
-        !self.who.is_empty() && !other.who.is_empty() && !says_the_same(&self.who, &other.who)
-    }
-
-    fn says_the_same(&self, other: &Self) -> bool {
-        let fits = self.when.is_empty() || other.when.is_empty() || says_the_same(&self.when, &other.when);
-        let is_same = says_the_same(&self.to_string(), &other.to_string());
-        !self.is_for_somebody_else(other) && (is_same || fits && says_the_same(&self.text, &other.text))
-    }
-
-    /// Whether both can be about the same thing, in other words.
-    fn is_about(&self, other: &Self) -> bool {
-        !self.is_for_somebody_else(other) && is_about_the_same(&self.text, &other.text)
+    /// This line and one that was found after it, as one line. It says what was said last. The turns of both support it, and
+    /// somebody who was named still does it.
+    fn followed_by(&self, later: &Self) -> Self {
+        let (first, main) = if later.at < self.at { (later, self) } else { (self, later) };
+        let others = first.turns.iter().filter(|turn| !main.turns.contains(turn));
+        let turns = others.chain(&main.turns).copied().collect();
+        let who = if main.who.is_empty() { first.who.clone() } else { main.who.clone() };
+        Self { id: self.id, who, turns, ..main.clone() }
     }
 }
 
-impl Past {
-    /// Whether `new` only finds this line again.
-    fn is_found_again(&self, new: &Line) -> bool {
-        let is_before = self.until.is_none_or(|until| new.at <= until);
-        // In other words, it has to come from the same words. People also say several things in one turn.
-        let is_from_same_turn = self.line.turns.iter().any(|turn| new.turns.contains(turn)) && new.at <= self.line.at;
-        is_before && self.line.says_the_same(new)
-            || self.line.kind == new.kind && is_from_same_turn && self.line.is_about(new)
+impl Kind {
+    /// The request of the last pass for lines of this kind, and whether it asks which of them are worth keeping. It doesn't
+    /// for decisions: a small model throws away the right ones there.
+    fn tidying(self) -> (String, bool) {
+        let (kinds, kind, keep) = match self {
+            Self::ToDo => (
+                "to-dos",
+                "task",
+                "\n- keep: \"yes\" if it is something that somebody still has to do after the conversation. Showing a slide, giving a presentation or talking about something next was over when the conversation ended: then it is \"no\".",
+            ),
+            Self::Decision => ("decisions", "decision", ""),
+            Self::Question => (
+                "open questions",
+                "question",
+                "\n- keep: \"yes\" if it is a question that the speakers have to answer after the conversation. Details that are unclear, questions about the conversation itself, and questions that a later note answers are not open: then it is \"no\".",
+            ),
+        };
+        let system = format!(
+            "\
+You tidy the {kinds} in the notes of a conversation. They are in the order in which things were said, and many say the same thing twice. Make a list with one entry for each {kind}.
+- about: what it is, in two to six words.
+- notes: the numbers of all notes about exactly that. Every note goes into one entry. Two different things are two entries.{keep}"
+        );
+        (system, !keep.is_empty())
     }
 }
 
@@ -541,19 +507,18 @@ impl fmt::Display for Kind {
     }
 }
 
+/// How many texts of these sizes fit one after another.
+fn how_many_fit(sizes: impl Iterator<Item = usize>, space: usize) -> usize {
+    let ends = sizes.scan(0, |end, size| {
+        *end += size;
+        Some(*end)
+    });
+    ends.take_while(|end| *end <= space).count()
+}
+
 /// The line that a model means by "N3".
 fn number(text: &str) -> Option<LineId> {
     Some(LineId(text.strip_prefix('N')?.parse::<u32>().ok()?.checked_sub(1)?))
-}
-
-fn unique(turns: impl Iterator<Item = TurnId>) -> Vec<TurnId> {
-    let mut unique = Vec::new();
-    for turn in turns {
-        if !unique.contains(&turn) {
-            unique.push(turn);
-        }
-    }
-    unique
 }
 
 /// An object with exactly these fields. Cloud models want it this strict.
