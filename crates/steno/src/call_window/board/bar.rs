@@ -12,6 +12,9 @@ use gpui_kit::{
 use steno_board::{Align, Color, Drawing, Fill, Kind, Layer, Line, Look as NewLook, Thing, Weight};
 
 const SIDE: f32 = 28.;
+/// In a pane that is less wide than this, the choices stand closer together, so that all colors fit beside each other.
+const NARROW: f64 = 300.;
+const CLOSER: f32 = 21.;
 const PAD: f32 = 4.;
 /// Between a bar and whatever is beside it.
 const GAP: f32 = 12.;
@@ -131,10 +134,11 @@ impl BoardPane {
         let first = selected.first().filter(|_| next.is_none());
         let any = |fits: fn(Kind) -> bool| kinds.iter().any(|kind| fits(*kind));
         let is_dark = self.is_dark(cx);
+        let side = px(if self.room()[0] < NARROW { CLOSER } else { SIDE });
         let mut groups: Vec<Vec<Button>> = Vec::new();
 
         let set = |name: &str, icon: AnyElement, is_on: bool, new: NewLook| {
-            let button = button(SharedString::from(name.to_owned()), name.to_owned(), icon).selected(is_on);
+            let button = button(SharedString::from(name.to_owned()), name.to_owned(), icon).w(side).selected(is_on);
             button.on_click(cx.listener(move |this, _, _, cx| this.set_look(new, cx)))
         };
         if any(|kind| !matches!(kind, Kind::Picture | Kind::Group | Kind::Other)) {
@@ -186,7 +190,7 @@ impl BoardPane {
 
         type Act = fn(&mut Drawing, &[String]);
         let act = |name: &'static str, icon: &'static str, is_on: bool, act: Act| {
-            let button = button(name, name, symbol(icon, 16., look.label)).selected(is_on);
+            let button = button(name, name, symbol(icon, 16., look.label)).w(side).selected(is_on);
             button.on_click(cx.listener(move |this, _, _, cx| this.change_selected(act, cx)))
         };
         if first.is_some() {
@@ -229,7 +233,8 @@ impl BoardPane {
         if groups.is_empty() {
             return None;
         }
-        let groups = groups.into_iter().map(|group| div().flex().gap(px(1.)).children(group));
+        let groups =
+            groups.into_iter().map(|group| div().flex().flex_wrap().justify_center().gap(px(1.)).children(group));
         let bar = frame(look).id("choices").role(Role::Toolbar).aria_label("Look");
         Some(bar.gap_x(px(10.)).gap_y(px(2.)).children(groups))
     }
