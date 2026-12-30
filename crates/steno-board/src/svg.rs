@@ -13,7 +13,8 @@ use crate::{
 const EDGE: f64 = 40.;
 
 impl Drawing {
-    /// These things as an SVG file, or all of them when there are none given.
+    /// These things as an SVG file, or all of them when there are none given. The bytes of its images are in there, so a model
+    /// gets this as a picture that somebody drew from it, and never as text.
     pub fn picture(&self, ids: &[String]) -> String {
         let ids = self.together(ids);
         let has = |id: Option<&str>| ids.iter().any(|other| id == Some(other.as_str()));
@@ -109,10 +110,38 @@ impl Drawing {
                     "<text {at} font-family=\"Helvetica, Arial, sans-serif\" font-size=\"14\" fill=\"#777\">{name}</text>"
                 )
             }
+            Kind::Picture if self.image_data(thing).is_some() => self.draw_image_of(svg, thing),
             Kind::Picture | Kind::Other => {
                 writeln!(svg, "<rect {place} fill=\"#eee\" stroke=\"#999\" stroke-dasharray=\"4 4\"/>")
             }
         };
+    }
+
+    fn draw_image_of(&self, svg: &mut String, thing: &Thing) -> std::fmt::Result {
+        let ([width, height], middle) = (thing.rect().size(), thing.rect().middle());
+        let part = |field: &str, at: &str| thing.get(field).and_then(|value| value.get(at)?.as_f64());
+        let flips = [0, 1].map(|at| thing.get("scale").and_then(|scale| scale.get(at)?.as_f64()).unwrap_or(1.));
+        let turn = format!("translate({} {}) rotate({})", middle[0], middle[1], thing.angle().to_degrees());
+        // Only a part of it can show.
+        let crop = ["x", "y", "width", "height", "naturalWidth", "naturalHeight"].map(|field| part("crop", field));
+        let [x, y, w, h, whole_width, whole_height] = match crop {
+            [Some(x), Some(y), Some(w), Some(h), Some(whole_width), Some(whole_height)] => {
+                [x, y, w, h, whole_width, whole_height]
+            }
+            _ => [0., 0., width, height, width, height],
+        };
+        let href = escape(self.image_data(thing).unwrap_or_default());
+        writeln!(
+            svg,
+            "<g transform=\"{turn} scale({} {})\" opacity=\"{}\"><svg x=\"{}\" y=\"{}\" width=\"{width}\" height=\"{height}\" \
+             viewBox=\"{x} {y} {w} {h}\" preserveAspectRatio=\"none\"><image width=\"{whole_width}\" height=\"{whole_height}\" \
+             preserveAspectRatio=\"none\" href=\"{href}\"/></svg></g>",
+            flips[0],
+            flips[1],
+            thing.number_of("opacity") / 100.,
+            -width / 2.,
+            -height / 2.,
+        )
     }
 
     fn draw_heads(&self, svg: &mut String, thing: &Thing, points: &[Point], look: &str) -> std::fmt::Result {

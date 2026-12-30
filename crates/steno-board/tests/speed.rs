@@ -67,6 +67,16 @@ fn a_board_with_2000_things_answers_in_time() {
         let mut new = corners.clone();
         new.shift(std::slice::from_ref(&busiest), [10., 10.]);
     });
+    // With an image of 3 MB on it, and lines for what it snaps to.
+    let mut pictured = drawing.clone();
+    let bytes: Vec<_> = [0x89, b'P', b'N', b'G'].into_iter().chain((0..3_000_000).map(|at| at as u8)).collect();
+    pictured.draw_image("photo", "photo.png", &bytes, [400., 300.], [-900., 0.]).unwrap();
+    let view = Rect::new([0., 0.], [4_000., 2_000.]);
+    slowest("a move that snaps, beside an image", 2., || {
+        let snap = pictured.snap_shift(&one, [13., 11.], view, 6.);
+        let mut new = pictured.clone();
+        new.shift(&one, snap.by);
+    });
     let board = Board::new(drawing.clone());
     let step = Step::between(&drawing, &moved);
     let mut boards: Vec<_> = (0..200).map(|_| board.clone()).collect();

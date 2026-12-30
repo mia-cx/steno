@@ -341,7 +341,7 @@ fn an_emptied_board_and_a_file_of_the_owner() {
         add_box(&mut drawing, id, id, [2_000., 0.]);
     }
     board.edit(&Step::between(board.drawing(), &drawing));
-    assert_eq!(["Xk3fjQ2mPq", "Xk3fjR9aaa", "short"].map(|id| board.name(id)), ["Xk3fjQ", "Xk3fjR", "shor"]);
+    assert_eq!(["Xk3fjQ2mPq", "Xk3fjR9aaa", "short"].map(|id| board.name(id)), ["Xk3fjQ", "Xk3fjR", "short"]);
     let outcome = change(
         &mut board,
         json!({ "boxes": [{ "id": "Xk3fjQ", "text": "Mine" }, { "id": "x", "text": "New" }], "arrows": [{ "from": "Xk3fjR", "to": "x" }] }),

@@ -488,6 +488,9 @@ impl Drawing {
         let middle = to(rect.middle());
         let place = Rect::new([middle[0] - size[0] / 2., middle[1] - size[1] / 2.], size);
         self.change(id, |thing| thing.set_rect(place));
+        if kind == Kind::Picture && (across < 0. || down < 0.) {
+            self.change(id, |thing| thing.flip([across < 0., down < 0.]));
+        }
         if kind.is_shape() {
             // Its text has to stay in it. What it needs more goes down.
             let needed = self.label(id).map(|label| Self::needed_for(kind, size[0], label)).unwrap_or_default();

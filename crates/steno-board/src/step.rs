@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::{
     drawing::Drawing,
+    image::File,
     shape::Rect,
     thing::{Kind, Thing},
 };
@@ -28,6 +29,8 @@ pub struct Step {
     /// What those belong to, and the texts of these. A new arrow needs both of its boxes, also when somebody took one away
     /// meanwhile.
     around: Vec<Arc<Thing>>,
+    /// The bytes of the images among them.
+    files: Vec<File>,
     /// What lies over or under other things than before: where each one was, and where it is. Each list is in its own order.
     moved: [Vec<Layered>; 2],
     /// It takes something back, so it gives way to whatever is newer.
@@ -177,7 +180,10 @@ impl Step {
                 next.extend(more.filter(|id| seen.insert(id.clone())));
             }
         }
-        Self { pieces, around, moved: moved(before, after), ..Self::default() }
+        let both = pieces.iter().flat_map(|piece| piece.before.iter().chain(&piece.after));
+        let files = both.filter_map(|thing| thing.text_field("fileId"));
+        let files = files.filter_map(|id| after.file_of(id).or(before.file_of(id))).cloned().collect();
+        Self { pieces, around, files, moved: moved(before, after), ..Self::default() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -190,12 +196,13 @@ impl Step {
             |Piece { before, after, above: [old, new] }| Piece { before: after, after: before, above: [new, old] };
         let pieces: Vec<_> = self.pieces.into_iter().map(turn).collect();
         let [old, new] = self.moved;
-        Self { pieces, around: self.around, moved: [new, old], gives_way: true, typing: None }
+        Self { pieces, around: self.around, files: self.files, moved: [new, old], gives_way: true, typing: None }
     }
 
     /// Does the same on a board that may look different by now.
     pub fn apply(&self, drawing: &mut Drawing) {
         let start = drawing.clone();
+        self.files.iter().for_each(|file| drawing.add_file(file.clone()));
         let mut touched = BTreeSet::new();
         let mut gone = Vec::new();
         for piece in &self.pieces {

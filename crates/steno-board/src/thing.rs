@@ -211,6 +211,11 @@ impl Thing {
     pub(crate) fn words(&self) -> &str {
         match self.kind() {
             Kind::Group => self.text_of("name"),
+            // All that anybody reads of an image is its name.
+            Kind::Picture => {
+                let data = self.get("customData").and_then(|data| data["steno"]["name"].as_str());
+                data.unwrap_or_default()
+            }
             _ if self.get("originalText").is_some() => self.text_of("originalText"),
             _ => self.text_of("text"),
         }

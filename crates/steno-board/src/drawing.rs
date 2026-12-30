@@ -1,6 +1,9 @@
 //! All things on a board, as in its file. The things at the bottom come first.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -8,6 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     Error, Result,
     corners::{self, WAYS, Way},
+    image::File,
     shape::{Outline, Point, Rect, along, distance, turn},
     thing::{Kind, SIDES, Thing, number},
     words::{Font, HELVETICA_ID, LINE, words},
@@ -36,13 +40,15 @@ pub struct Drawing {
     things: Vec<Arc<Thing>>,
     /// Where each one is in the list.
     places: Arc<HashMap<String, usize>>,
-    /// The rest of the file, such as the pictures.
-    rest: Map<String, Value>,
+    /// The bytes of the images, by the ids that the file has for them. Nobody copies them.
+    files: Arc<Vec<(String, File)>>,
+    /// The rest of the file.
+    rest: Arc<Map<String, Value>>,
 }
 
 impl PartialEq for Drawing {
     fn eq(&self, other: &Self) -> bool {
-        self.things == other.things && self.rest() == other.rest()
+        self.things == other.things && self.files == other.files && self.rest() == other.rest()
     }
 }
 
@@ -78,7 +84,12 @@ impl Drawing {
             None => Vec::new(),
             Some(things) => serde_json::from_value::<Vec<Thing>>(things).map_err(|_| Error::NotABoard)?,
         };
-        let mut drawing = Self { things: things.into_iter().map(Arc::new).collect(), rest, ..Self::default() };
+        let files = match rest.get_mut("files").map(Value::take) {
+            Some(Value::Object(files)) => files.into_iter().map(|(id, file)| (id, Arc::new(file))).collect(),
+            _ => Vec::new(),
+        };
+        let things = things.into_iter().map(Arc::new).collect();
+        let mut drawing = Self { things, files: Arc::new(files), rest: Arc::new(rest), ..Self::default() };
         drawing.find_places();
         // Every id is there once, or nobody knows which one is meant.
         if drawing.places.len() != drawing.things.len() || drawing.places.contains_key("") {
@@ -90,6 +101,13 @@ impl Drawing {
     fn to_value(&self) -> Value {
         let mut file = self.rest();
         file.insert("elements".into(), self.things.iter().map(|thing| Value::Object(thing.fields().clone())).collect());
+        // Those of images that somebody deleted stay behind, as in Excalidraw.
+        let used: HashSet<_> = self.things.iter().filter_map(|thing| thing.text_field("fileId")).collect();
+        let files = self.files.iter().filter(|(id, _)| used.contains(id.as_str()));
+        let files: Map<_, _> = files.map(|(id, file)| (id.clone(), Value::clone(file))).collect();
+        if !files.is_empty() || file.contains_key("files") {
+            file.insert("files".into(), files.into());
+        }
         file.into()
     }
 
@@ -98,13 +116,24 @@ impl Drawing {
         if self.rest.is_empty() {
             let Value::Object(new) = json!({
                 "type": "excalidraw", "version": 2, "source": "Steno", "elements": null,
-                "appState": { "gridSize": null, "viewBackgroundColor": "#ffffff" }, "files": {},
+                "appState": { "gridSize": null, "viewBackgroundColor": "#ffffff" }, "files": null,
             }) else {
                 unreachable!()
             };
             return new;
         }
-        self.rest.clone()
+        Map::clone(&self.rest)
+    }
+
+    pub(crate) fn file_of(&self, id: &str) -> Option<&File> {
+        self.files.iter().find(|(other, _)| other == id).map(|(_, file)| file)
+    }
+
+    pub(crate) fn add_file(&mut self, file: File) {
+        let id = file["id"].as_str().unwrap_or_default().to_owned();
+        if self.file_of(&id).is_none() {
+            Arc::make_mut(&mut self.files).push((id, file));
+        }
     }
 
     fn find_places(&mut self) {
@@ -277,6 +306,7 @@ impl Drawing {
                 let name = if text.is_empty() { Value::Null } else { text.into() };
                 self.change(id, |group| group.set("name", name));
             }
+            Kind::Picture => self.change(id, |picture| picture.set_name(text)),
             Kind::Text => {
                 self.change(id, |thing| thing.set("originalText", text));
                 self.lay_text(id);
