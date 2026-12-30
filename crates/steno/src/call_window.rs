@@ -1,6 +1,8 @@
 //! The window of one Call: its transcript, its Notes and its documents, in panes that the owner can move.
 //!
 //! It draws from a [`Page`] of its own, which the Engine keeps up to date with every [`Change`].
+mod board;
+mod drawing;
 mod notes;
 mod paper;
 #[cfg(test)]
@@ -13,6 +15,7 @@ use crate::{
     state::{Action, Steno},
     window::day_name,
 };
+use board::BoardPane;
 use gpui_kit::{
     base::{
         Placement,
@@ -41,6 +44,7 @@ use steno_core::{
     call::{Lost, MutedBy, Phase, Status, Trouble},
     transcript::TurnId,
 };
+use steno_store::CallId;
 use transcript::TranscriptPane;
 
 actions!(panes, [MoveLeft, MoveRight, MoveUp, MoveDown, Stack, NextPane]);
@@ -109,8 +113,9 @@ pub struct CallWindow {
     dock: Entity<DockArea>,
     pub transcript: Entity<TranscriptPane>,
     notes: Entity<NotesPane>,
-    papers: BTreeMap<String, Entity<PaperPane>>,
-    /// What the next document should be, while the owner types it.
+    /// The documents and the whiteboards, by their names.
+    papers: BTreeMap<String, (PanelId, FocusHandle)>,
+    /// What the next document or whiteboard should be, while the owner types it.
     asking: Option<Entity<InputState>>,
     saving: Option<Task<()>>,
     _clock: Task<()>,
@@ -204,23 +209,29 @@ impl CallWindow {
         cx.notify();
     }
 
-    /// Stacks every document that has no pane yet on the Notes.
+    /// Stacks every document and whiteboard that has no pane yet on the Notes.
     fn add_papers(&mut self, is_shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let names = self.page.read(cx).papers.iter().map(|paper| paper.name.clone());
-        for name in names.collect::<Vec<_>>() {
+        let papers = self.page.read(cx).papers.iter().map(|paper| (paper.name.clone(), paper.sheet.board().is_some()));
+        for (name, is_board) in papers.collect::<Vec<_>>() {
             if self.papers.contains_key(&name) {
                 continue;
             }
-            let pane = cx.new(|cx| PaperPane::new(self.steno.clone(), self.page.clone(), name.clone(), cx));
+            let (steno, page) = (self.steno.clone(), self.page.clone());
+            let (id, focus, pane) = if is_board {
+                let pane = cx.new(|cx| BoardPane::new(steno, page, name.clone(), cx));
+                (PanelId::from(pane.entity_id()), focus_of(&pane, cx), panel_handle(pane))
+            } else {
+                let pane = cx.new(|cx| PaperPane::new(steno, page, name.clone(), cx));
+                (PanelId::from(pane.entity_id()), focus_of(&pane, cx), panel_handle(pane))
+            };
             let notes = PanelId::from(self.notes.entity_id());
             self.dock.update(cx, |dock, cx| {
-                dock.add_panel_view(panel_handle(pane.clone()), DockPlacement::Center, None, window, cx);
-                let id = PanelId::from(pane.entity_id());
+                dock.add_panel_view(pane, DockPlacement::Center, None, window, cx);
                 if let Some(node) = group_of(dock, notes) {
                     dock.move_panel(id, InsertTarget::Tabs { node, ix: None, activate: is_shown }, window, cx);
                 }
             });
-            self.papers.insert(name, pane);
+            self.papers.insert(name, (id, focus));
         }
     }
 
@@ -256,8 +267,8 @@ impl CallWindow {
         if has_focus(focus_of(&self.notes, cx)) {
             return PanelId::from(self.notes.entity_id());
         }
-        let paper = self.papers.values().find(|paper| has_focus(focus_of(*paper, cx)));
-        PanelId::from(paper.map_or(self.transcript.entity_id(), Entity::entity_id))
+        let paper = self.papers.values().find(|(_, focus)| has_focus(focus.clone()));
+        paper.map_or(PanelId::from(self.transcript.entity_id()), |(id, _)| *id)
     }
 
     /// Puts the current pane on one side of the nearest other one.
@@ -292,7 +303,7 @@ impl CallWindow {
             (PanelId::from(self.transcript.entity_id()), focus_of(&self.transcript, cx)),
             (PanelId::from(self.notes.entity_id()), focus_of(&self.notes, cx)),
         ];
-        panes.extend(self.papers.values().map(|pane| (PanelId::from(pane.entity_id()), focus_of(pane, cx))));
+        panes.extend(self.papers.values().cloned());
         let current = self.current(window, cx);
         let next = panes.iter().position(|(id, _)| *id == current).map_or(0, |at| (at + 1) % panes.len());
         let (id, focus) = panes.swap_remove(next);
@@ -335,7 +346,7 @@ impl CallWindow {
             .border_color(look.divider)
             .window_control_area(WindowControlArea::Drag)
             .child(div().flex_1().min_w_0().flex().flex_col().child(title).child(self.line(status.as_ref(), cx)))
-            .child(self.new_draft(cx))
+            .child(self.new_paper(cx))
             .children(mute)
             .children(end)
     }
@@ -379,13 +390,13 @@ impl CallWindow {
             .children(button)
     }
 
-    /// Asks in one line what the document should be. Without a model for it, it leads to where that is chosen.
-    fn new_draft(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Asks in one line what the document or whiteboard should be. Without a model for it, it leads to where that is chosen.
+    fn new_paper(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity();
         let on_change = view.clone();
-        Popover::new("new draft")
+        Popover::new("new paper")
             .anchor(Anchor::TopRight)
-            .trigger(push("draft", "New Draft"))
+            .trigger(push("new", "New"))
             .open(self.asking.is_some())
             .on_open_change(move |is_open, window, cx| {
                 on_change.update(cx, |this, cx| {
@@ -395,7 +406,7 @@ impl CallWindow {
                         field.update(cx, |field, cx| field.focus(window, cx));
                         cx.subscribe_in(&field, window, |this, _, event, _, cx| {
                             if matches!(event, InputEvent::PressEnter { .. }) {
-                                this.make_draft(cx);
+                                this.make(Wish::Draft, cx);
                             }
                         })
                         .detach();
@@ -413,22 +424,25 @@ impl CallWindow {
                             this.asking = None;
                             crate::open(crate::Page::Settings, cx);
                         }));
-                        return all.child("Drafts need Claude Code or Codex.").child(choose);
+                        return all.child("Drafts and whiteboards need Claude Code or Codex.").child(choose);
                     }
-                    let make =
-                        push("make", "Write").primary().on_click(cx.listener(|this, _, _, cx| this.make_draft(cx)));
-                    all.w(px(360.)).child(field(&asked, "What should it be?")).child(make)
+                    let draw = push("whiteboard", "Whiteboard")
+                        .on_click(cx.listener(|this, _, _, cx| this.make(Wish::Board, cx)));
+                    let write = push("draft", "Draft")
+                        .primary()
+                        .on_click(cx.listener(|this, _, _, cx| this.make(Wish::Draft, cx)));
+                    all.w(px(460.)).child(field(&asked, "What should it be?")).child(draw).child(write)
                 })
             })
     }
 
-    fn make_draft(&mut self, cx: &mut Context<Self>) {
+    fn make(&mut self, wish: fn(CallId, String) -> Wish, cx: &mut Context<Self>) {
         let Some(asked) = self.asking.as_ref().map(|asked| asked.read(cx).value().trim().to_owned()) else { return };
         if asked.is_empty() || self.steno.state.read(cx).drafts.is_none() {
             return;
         }
         self.asking = None;
-        let wish = Wish::Draft(self.page.read(cx).id, asked);
+        let wish = wish(self.page.read(cx).id, asked);
         self.wish(wish, cx);
         cx.notify();
     }
@@ -628,6 +642,7 @@ fn layout(kept: &PanelState, known: &BTreeMap<&str, Arc<dyn PanelView>>, cx: &Ap
 
 pub fn bind_keys(cx: &mut App) {
     transcript::bind_keys(cx);
+    board::bind_keys(cx);
     let here = Some("Call");
     cx.bind_keys([
         KeyBinding::new("ctrl-cmd-left", MoveLeft, here),

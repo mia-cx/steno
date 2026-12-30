@@ -1,4 +1,4 @@
-//! Every Call as a Markdown file, in a folder of the owner's.
+//! Every Call as a Markdown file and its whiteboards as canvas files, in a folder of the owner's.
 //!
 //! These are copies of what the store has. The folder can be on a full disk or on a server that doesn't answer, so every
 //! folder has a thread and a connection of its own, and nobody waits for them.
@@ -128,9 +128,11 @@ fn write(store: &Store, log: &Log, folder: &Folder) {
         let call = wanted.calls.remove(0);
         wanted.writing = Some(call);
         drop(wanted);
-        let result = store.write_markdown(call, &folder.path, || folder.wanted().writing == Some(call));
+        let is_wanted = || folder.wanted().writing == Some(call);
+        let result = store.write_markdown(call, &folder.path, is_wanted);
+        let result = result.and_then(|_| store.write_boards(call, &folder.path, is_wanted));
         let can_work_later = matches!(result, Err(Error::DiskFull | Error::Database(_)));
-        if let Err(error) = result.as_ref().map(drop)
+        if let Err(error) = &result
             && !std::mem::replace(&mut has_failed, true)
         {
             log.write(&format!("the file of a Call isn't written: {error}"));

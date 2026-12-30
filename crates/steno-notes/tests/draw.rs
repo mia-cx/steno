@@ -102,7 +102,7 @@ impl Model {
                 }
                 board.take(&request, &answer).unwrap_or_else(|error| println!("{error}: {answer}"));
             }
-            let canvas = board.canvas(str::to_owned);
+            let canvas = board.canvas();
             if let Ok(folder) = env::var("STENO_TEST_KEEP") {
                 fs::write(Path::new(&folder).join(format!("{name}-{}.canvas", step + 1)), &canvas).unwrap();
             }
@@ -135,13 +135,13 @@ impl Model {
 
 /// What the owner does to every box with one of these words.
 fn throw_away(board: &mut Whiteboard, words: &str) {
-    let mut canvas: Value = serde_json::from_str(&board.canvas(str::to_owned)).unwrap();
+    let mut canvas: Value = serde_json::from_str(&board.canvas()).unwrap();
     let has_words = |node: &mut Value| fits(node["text"].as_str().unwrap_or_default(), words);
     let gone: Vec<_> = canvas["nodes"].as_array_mut().unwrap().extract_if(.., has_words).collect();
     let is_at = |edge: &Value| gone.iter().any(|node| edge["fromNode"] == node["id"] || edge["toNode"] == node["id"]);
     canvas["edges"].as_array_mut().unwrap().retain(|edge| !is_at(edge));
     println!("the owner throws away {} box", gone.len());
-    board.edit(&canvas.to_string(), str::to_owned).unwrap();
+    board.edit(&canvas.to_string(), None).unwrap();
 }
 
 /// Whether a text has one of these words.

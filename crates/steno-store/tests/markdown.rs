@@ -11,7 +11,7 @@ use std::{
 
 use common::{Keys, SECOND, day, files, turn};
 use steno_core::transcript::{SpeakerId, TurnId};
-use steno_store::{CallId, Gap, NoteLine, NotesText, Store};
+use steno_store::{Artifact, CallId, Gap, NoteLine, NotesText, Store};
 
 fn example(folder: &Path) -> (Store, CallId) {
     let mut store = Store::open(&folder.join("store"), &Keys(folder.join("keys"))).unwrap();
@@ -142,4 +142,48 @@ fn a_file_that_nobody_wants_any_more_gets_no_name() {
     };
     assert_eq!(store.write_markdown(call, &vault, is_wanted).unwrap(), None);
     assert!(asks.get() > 1 && files(&vault).is_empty());
+}
+
+fn board(store: &Store, call: CallId, name: &str, words: &str) {
+    let content = format!("{{\n  \"nodes\": [{{ \"text\": \"{words}\" }}],\n  \"edges\": []\n}}").into_bytes();
+    store.save_draft(call, &Artifact { name: name.into(), content }, &()).unwrap();
+}
+
+/// A whiteboard is a copy as well. Nothing comes back from it.
+#[test]
+fn a_whiteboard_goes_beside_its_call_and_is_never_touched_again_once_somebody_changed_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut store, call) = example(folder.path());
+    let vault = folder.path().join("vault");
+    let there = || files(&vault).into_iter().map(|(path, text)| (path, String::from_utf8(text).unwrap()));
+    let texts = || there().map(|(_, text)| text).collect::<Vec<_>>();
+    board(&store, call, "the plan.canvas", "one");
+    board(&store, call, "a mail.md", "no copy of this");
+    store.write_boards(call, &vault, || true).unwrap();
+    let (path, text) = there().next().unwrap();
+    assert!(path.to_str().unwrap().ends_with(" the plan.canvas") && text.contains("one"), "{path:?}");
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(file["nodes"][0]["text"], "one");
+    // The next version takes its place.
+    board(&store, call, "the plan.canvas", "two");
+    store.write_boards(call, &vault, || false).unwrap();
+    assert!(texts()[0].contains("one"), "nobody wants it any more");
+    store.write_boards(call, &vault, || true).unwrap();
+    assert!(texts().len() == 1 && texts()[0].contains("two"));
+
+    // Somebody writes in it, and has half of it on the disk for a moment.
+    for theirs in [text.replace("one", "theirs"), text[..text.len() / 2].into(), String::new()] {
+        fs::write(&path, &theirs).unwrap();
+        for words in ["three", "four"] {
+            board(&store, call, "the plan.canvas", words);
+            store.write_boards(call, &vault, || true).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
+            assert!(texts().len() == 2 && texts().iter().any(|text| text.contains(words)));
+        }
+    }
+    // Deleting the Call leaves the copies, as with its Markdown file.
+    store.stop_call(call, day(0)).unwrap();
+    store.complete_call(call).unwrap();
+    store.delete_call(call).unwrap();
+    assert_eq!(texts().len(), 2);
 }

@@ -51,7 +51,7 @@ fn answer(boxes: &[&str], arrows: &[&str], remove: &[&str]) -> String {
 }
 
 fn canvas(board: &Whiteboard) -> Value {
-    serde_json::from_str(&board.canvas(str::to_owned)).unwrap()
+    serde_json::from_str(&board.canvas()).unwrap()
 }
 
 /// The board of the first turn: a shop with two arrows.
@@ -226,7 +226,7 @@ fn a_box_moves_to_the_part_that_people_give_it_and_not_when_the_owner_put_it_the
     let mut board = shop(&turns);
     let mut file = canvas(&board);
     file["nodes"][1]["x"] = json!(-300);
-    board.edit(&file.to_string(), str::to_owned).unwrap();
+    board.edit(&file.to_string(), None).unwrap();
     let request = board.next(&call(&turns), &notes).unwrap();
     let boxes = ["1: Shop (Town)", "2: Mail server (Town)", "3: Stock (Town)", "x: Desk (Office)"];
     board.take(&request, &answer(&boxes, &["3>x:"], &[])).unwrap();
@@ -261,7 +261,7 @@ fn what_the_owner_did_stays() {
     file["nodes"].as_array_mut().unwrap().push(mine);
     let arrow = json!({ "id": "e", "fromNode": file["nodes"][0]["id"], "toNode": "mine" });
     file["edges"].as_array_mut().unwrap().push(arrow);
-    board.edit(&file.to_string(), str::to_owned).unwrap();
+    board.edit(&file.to_string(), None).unwrap();
     assert_eq!(canvas(&board), file);
     assert_eq!(board.take(&request, &answer(&[], &[], &["1"])), Err(Error::Late), "it was about the old board");
 
@@ -284,10 +284,144 @@ fn an_arrow_that_the_owner_deleted_stays_away() {
     let mut board = shop(&turns);
     let mut file = canvas(&board);
     file["edges"].as_array_mut().unwrap().remove(0);
-    board.edit(&file.to_string(), str::to_owned).unwrap();
+    board.edit(&file.to_string(), None).unwrap();
     let request = board.next(&call(&turns), &notes).unwrap();
     board.take(&request, &answer(&[], &["1>2: order", "2>1: receipt"], &[])).unwrap();
     assert_eq!(arrows(&canvas(&board)), ["Shop > Stock list", "Mail server > Shop: receipt"]);
+}
+
+/// The owner deletes something and takes that back.
+#[test]
+fn what_the_owner_brought_back_is_not_forbidden() {
+    let (turns, notes) = (turns(&TALK), Notes::default());
+    let mut board = shop(&turns);
+    let before = canvas(&board);
+    let mut file = before.clone();
+    file["nodes"].as_array_mut().unwrap().pop();
+    file["edges"].as_array_mut().unwrap().clear();
+    board.edit(&file.to_string(), None).unwrap();
+    assert!(board.next(&call(&turns), &notes).unwrap().text.contains("Never bring them back:\n- Stock list"));
+    board.edit(&before.to_string(), None).unwrap();
+    let request = board.next(&call(&turns), &notes).unwrap();
+    assert!(!request.text.contains("Never bring them back"), "{}", request.text);
+    board.take(&request, &answer(&["x: Office"], &["1>2: order", "x>3: list"], &["1>2"])).unwrap();
+    assert_eq!(canvas(&board)["edges"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn what_the_owner_takes_back_is_the_models_again() {
+    let (turns, notes) = (turns(&TALK), Notes::default());
+    // Whether a model can still change its text, and take it away.
+    let is_the_models = |board: &Whiteboard| {
+        [answer(&["2: Post office"], &[], &[]), answer(&[], &[], &["2"])].map(|answer| {
+            let mut board = board.clone();
+            let request = board.next(&call(&turns), &notes).unwrap();
+            board.take(&request, &answer).unwrap();
+            !texts(&canvas(&board)).contains(&"Mail server")
+        })
+    };
+    for (writes, deletes) in [(true, false), (false, true), (true, true)] {
+        let mut board = shop(&turns);
+        assert_eq!(is_the_models(&board), [true, true]);
+        let mut files = vec![canvas(&board)];
+        if writes {
+            let mut file = files[0].clone();
+            file["nodes"][1]["text"] = "Mine".into();
+            files.push(file);
+        }
+        if deletes {
+            let mut file = files.last().unwrap().clone();
+            file["nodes"].as_array_mut().unwrap().remove(1);
+            file["edges"].as_array_mut().unwrap().remove(0);
+            files.push(file);
+        }
+        for file in files.iter().chain(files.iter().rev()) {
+            board.edit(&file.to_string(), None).unwrap();
+        }
+        assert_eq!(is_the_models(&board), [true, true]);
+        assert_eq!(canvas(&board), files[0]);
+    }
+    // One that they moved can get another text, and stays until they move it back.
+    let mut board = shop(&turns);
+    let before = canvas(&board);
+    let mut file = before.clone();
+    file["nodes"][1]["x"] = json!(-300);
+    file["edges"].as_array_mut().unwrap().clear();
+    board.edit(&file.to_string(), None).unwrap();
+    assert_eq!(is_the_models(&board), [true, false]);
+    board.edit(&before.to_string(), None).unwrap();
+    assert_eq!(is_the_models(&board), [true, true]);
+}
+
+/// The first digits of a card number look like nothing private, so nobody would hide them from a service.
+#[test]
+fn what_the_owner_typed_on_the_way_is_never_asked_about_or_kept() {
+    const CARD: &str = "4111 1111 1111 1111";
+    let (turns, notes) = (turns(&TALK), Notes::default());
+    let mut board = shop(&turns);
+    let mut requests = Vec::new();
+    let mut ask = |board: &Whiteboard| requests.push(board.next(&call(&turns), &notes).unwrap().text);
+    let mut type_in = |board: &mut Whiteboard, what: &str, at: usize, field: &str, before: &str| {
+        let id = canvas(board)[what][at]["id"].as_str().unwrap().to_owned();
+        for end in 1..=CARD.len() {
+            let mut file = canvas(board);
+            file[what][at][field] = CARD[..end].into();
+            board.edit(&file.to_string(), Some([id.clone(), before.into()])).unwrap();
+            ask(board);
+        }
+        // They are done with it.
+        board.edit(&board.canvas(), None).unwrap();
+    };
+    type_in(&mut board, "nodes", 1, "text", "Mail server");
+    let last = board.next(&call(&turns), &notes).unwrap().text;
+    assert!(last.contains("bring them back:\n- Mail server\n"), "only the text from before: {last}");
+    type_in(&mut board, "edges", 0, "label", "order");
+    let mut file = canvas(&board);
+    file["nodes"].as_array_mut().unwrap().remove(1);
+    file["edges"].as_array_mut().unwrap().remove(0);
+    board.edit(&file.to_string(), None).unwrap();
+    requests.push(board.next(&call(&turns), &notes).unwrap().text);
+    let kept = serde_json::to_string(&board).unwrap();
+    for text in requests.iter().chain([&last, &kept]) {
+        assert!(!text.replace(CARD, "").contains("| 4") && !text.replace(CARD, "").contains("411"), "{text}");
+    }
+}
+
+#[test]
+fn an_arrow_turns_to_a_box_that_the_owner_moved_unless_they_chose_its_sides() {
+    let turns = turns(&TALK);
+    let sides = |file: &Value| {
+        let arrow = &all(file, "edges")[0];
+        ["fromSide", "toSide"].map(|side| arrow[side].as_str().unwrap().to_owned())
+    };
+    let mail = |file: &mut Value, x: i64, y: i64| {
+        let node = file["nodes"].as_array_mut().unwrap().iter_mut().find(|node| node["text"] == "Mail server").unwrap();
+        (node["x"], node["y"]) = (x.into(), y.into());
+    };
+    let change = |board: &mut Whiteboard, change: &dyn Fn(&mut Value)| {
+        let mut file = canvas(board);
+        change(&mut file);
+        board.edit(&file.to_string(), None).unwrap();
+        canvas(board)
+    };
+    for writes_on_it in [false, true] {
+        let mut board = shop(&turns);
+        assert_eq!(sides(&canvas(&board)), ["bottom", "top"]);
+        if writes_on_it {
+            change(&mut board, &|file| file["edges"][0]["label"] = "every order".into());
+        }
+        let above = change(&mut board, &|file| mail(file, 0, -900));
+        assert_eq!(sides(&above), ["top", "bottom"]);
+        let beside = change(&mut board, &|file| mail(file, 900, 0));
+        assert_eq!(sides(&beside), ["right", "left"]);
+    }
+    // They drew this one from a side of their own.
+    let mut board = shop(&turns);
+    change(&mut board, &|file| {
+        let arrow = &mut file["edges"][0];
+        (arrow["id"], arrow["fromSide"]) = ("mine".into(), "left".into());
+    });
+    assert_eq!(sides(&change(&mut board, &|file| mail(file, 0, -900))), ["left", "top"]);
 }
 
 /// Each of two offices has a printer. One that is there already is only named again.
@@ -324,105 +458,10 @@ fn a_group_that_the_owner_deleted_stays_away() {
     board.take(&request, &answer(&["a: Shop (Town)"], &[], &[])).unwrap();
     let mut file = canvas(&board);
     file["nodes"].as_array_mut().unwrap().retain(|node| node["type"] != "group");
-    board.edit(&file.to_string(), str::to_owned).unwrap();
+    board.edit(&file.to_string(), None).unwrap();
     let request = board.next(&call(&turns), &notes).unwrap();
     board.take(&request, &answer(&["1: Shop (Town)", "x: Desk (town)"], &[], &[])).unwrap();
     assert_eq!(texts(&canvas(&board)), ["Shop", "Desk"]);
-}
-
-/// Obsidian and its plugins write more than Steno does.
-#[test]
-fn a_canvas_from_another_program_keeps_what_steno_does_not_know() {
-    let (turns, notes) = (turns(&TALK), Notes::default());
-    let mut board = Whiteboard::new("the shop");
-    let file = json!({
-        "nodes": [
-            { "id": "g", "type": "group", "label": "Town", "x": -50, "y": -50, "width": 400, "height": 200, "background": "map.png" },
-            { "id": "a", "type": "text", "text": "Shop\n\n- open", "x": 0, "y": 0, "width": 250, "height": 60, "color": "4" },
-            { "id": "p", "type": "file", "file": "shop.png", "subpath": "#top", "x": 0, "y": 300, "width": 250, "height": 60 },
-            { "id": "l", "type": "link", "url": "https://example.com", "x": 0, "y": 500, "width": 250, "height": 60 },
-        ],
-        "edges": [
-            { "id": "e", "fromNode": "a", "toNode": "p", "toEnd": "none", "color": "#ff0000", "style": { "dashed": true } },
-        ],
-        "metadata": { "version": "1.0" },
-    });
-    board.edit(&file.to_string(), str::to_owned).unwrap();
-    assert_eq!(canvas(&board), file);
-    let request = board.next(&call(&turns), &notes).unwrap();
-    assert!(request.text.contains("2| Shop - open (in Town)\n") && !request.text.contains("shop.png"));
-    board.take(&request, &answer(&["x: Mail server", "y: Desk (Town)"], &["2>x:"], &["1", "2", "3"])).unwrap();
-    let after = canvas(&board);
-    check(&after, &file);
-    let (mut nodes, old) = (all(&after, "nodes")[..4].to_vec(), all(&file, "nodes"));
-    // The group got bigger for the new box in it, and nothing else changed.
-    assert!(is_inside(&old[0], &nodes[0]) && is_inside(node(&after, "Desk"), &nodes[0]));
-    ["x", "y", "width", "height"].iter().for_each(|field| nodes[0][field] = old[0][field].clone());
-    assert_eq!((&nodes[..], &after["edges"][0], &after["metadata"]), (old, &file["edges"][0], &file["metadata"]));
-
-    // Whole numbers only, and no arrow to nowhere.
-    let odd = r#"{"nodes": [{"id": "a", "type": "text", "text": "", "x": 0.4, "y": -7.6, "width": 1e2, "height": 60}],
-        "edges": [{"id": "e", "fromNode": "a", "toNode": "gone"}]}"#;
-    board.edit(odd, str::to_owned).unwrap();
-    let after = canvas(&board);
-    assert_eq!((rect(&after["nodes"][0]), all(&after, "edges").len()), ([0, -8, 100, 52], 0));
-    assert_eq!(board.edit("# Not a canvas", str::to_owned), Err(Error::Broken));
-    assert_eq!(canvas(&board), after);
-}
-
-/// The app hides who somebody is from a model that isn't on this computer.
-#[test]
-fn hidden_details_stay_hidden_in_the_next_request() {
-    let (turns, notes) = (turns(&TALK), Notes::default());
-    let shown = |text: &str| text.replace("[person 1]", "Sam \"the boss\"").replace("[person 2]", "Robin");
-    let mut board = Whiteboard::new("who asks whom");
-    let request = board.next(&call(&turns[..1]), &notes).unwrap();
-    board.take(&request, &answer(&["a: [person 1]", "b: [person 2]"], &["a>b: for [person 2]"], &[])).unwrap();
-    let mut file: Value = serde_json::from_str(&board.canvas(shown)).unwrap();
-    assert_eq!(texts(&file), ["Sam \"the boss\"", "Robin"]);
-    // The owner sees the names, moves one box and deletes the other.
-    file["nodes"][0]["y"] = json!(500);
-    file["nodes"].as_array_mut().unwrap().pop();
-    file["edges"] = json!([]);
-    board.edit(&file.to_string(), shown).unwrap();
-    assert_eq!(texts(&canvas(&board)), ["[person 1]"]);
-    let request = board.next(&call(&turns), &notes).unwrap();
-    assert!(request.text.contains("1| [person 1]\n") && request.text.contains("- [person 2]\n"));
-    assert!(!request.text.contains("Sam") && !request.text.contains("Robin"));
-    board.take(&request, &answer(&["1: Boss [person 1]", "x: [person 2]"], &[], &[])).unwrap();
-    assert_eq!(texts(&canvas(&board)), ["Boss [person 1]"]);
-}
-
-/// Another colour, size or side is no reason to send who somebody is.
-#[test]
-fn hidden_details_stay_hidden_when_only_the_looks_change() {
-    let (turns, notes) = (turns(&TALK), Notes::default());
-    let shown = |text: &str| text.replace("[person 1]", "Sam").replace("[person 2]", "Robin");
-    let mut board = Whiteboard::new("who asks whom");
-    let request = board.next(&call(&turns[..1]), &notes).unwrap();
-    let boxes = ["a: [person 1] (Team of [person 2])", "b: Desk of [person 2]", "c: Phone of [person 1]"];
-    board.take(&request, &answer(&boxes, &["a>b: for [person 1]", "b>c: by [person 2]"], &[])).unwrap();
-    let hidden = canvas(&board);
-    let mut file: Value = serde_json::from_str(&board.canvas(shown)).unwrap();
-    assert_eq!(texts(&file), ["Team of Robin", "Sam", "Desk of Robin", "Phone of Sam"]);
-    file["nodes"][0]["color"] = json!("1");
-    file["nodes"][1]["color"] = json!("2");
-    file["nodes"][2]["height"] = json!(200);
-    file["edges"][0]["color"] = json!("3");
-    file["edges"][1]["toSide"] = json!("left");
-    board.edit(&file.to_string(), shown).unwrap();
-    assert_eq!((texts(&canvas(&board)), arrows(&canvas(&board))), (texts(&hidden), arrows(&hidden)));
-    // The looks stay, and what they changed is theirs.
-    assert_eq!(serde_json::from_str::<Value>(&board.canvas(shown)).unwrap(), file);
-    let request = board.next(&call(&turns), &notes).unwrap();
-    assert!(!request.text.contains("Sam") && !request.text.contains("Robin"), "{}", request.text);
-    for line in ["2| [person 1] (in Team of [person 2])\n", "2>3| for [person 1]\n", "3>4| by [person 2]\n"] {
-        assert!(request.text.contains(line), "{line}");
-    }
-    board.take(&request, &answer(&["2: Boss", "3: Table"], &["2>3: to", "3>4: to"], &["2"])).unwrap();
-    let after = canvas(&board);
-    assert_eq!(texts(&after), ["Team of [person 2]", "[person 1]", "Table", "Phone of [person 1]"]);
-    assert_eq!(arrows(&after), ["[person 1] > Table: for [person 1]", "Table > Phone of [person 1]: by [person 2]"]);
 }
 
 #[test]
@@ -430,7 +469,7 @@ fn a_broken_answer_changes_nothing_and_an_emptied_board_stays_empty() {
     let (turns, notes) = (turns(&TALK), Notes::default());
     let mut board = Whiteboard::new("the shop");
     // Before anything is there, there is nothing to empty.
-    board.edit("", str::to_owned).unwrap();
+    board.edit(r#"{"nodes": [], "edges": []}"#, None).unwrap();
     let request = board.next(&call(&turns), &notes).unwrap();
     assert_eq!(board.take(&request, ""), Err(Error::Broken));
     let shorter = board.next(&call(&turns), &notes).unwrap();
@@ -440,7 +479,7 @@ fn a_broken_answer_changes_nothing_and_an_emptied_board_stays_empty() {
     let mut board: Whiteboard = serde_json::from_str(&serde_json::to_string(&board).unwrap()).unwrap();
     assert_eq!((texts(&canvas(&board)), arrows(&canvas(&board)).len()), (vec!["Shop"], 0));
 
-    board.edit(r#"{"nodes": [], "edges": []}"#, str::to_owned).unwrap();
+    board.edit(r#"{"nodes": [], "edges": []}"#, None).unwrap();
     board.read_again();
     assert!(board.next(&call(&turns), &notes).is_none());
 }
@@ -468,6 +507,26 @@ fn a_big_board_still_fits() {
     let [hidden, building] = [hidden, building].map(|at| (at + 1).to_string());
     board.take(&request, &answer(&[], &[], &[&hidden, &building])).unwrap();
     assert_eq!(all(&canvas(&board), "nodes").len(), 399);
+}
+
+/// They begin with an empty field, and an empty box isn't worth a place in a request.
+#[test]
+fn a_box_stays_in_the_request_while_the_owner_types_in_it() {
+    let (turns, notes) = (turns(&TALK), Notes::default());
+    let mut board = Whiteboard::new("everything");
+    let request = board.next(&call(&turns[..1]), &notes).unwrap();
+    let boxes: Vec<_> = (0..400).map(|number| format!("n{number}: Part {number} of something else")).collect();
+    let mut boxes: Vec<_> = boxes.iter().map(String::as_str).collect();
+    boxes[200] = "n200: The old building";
+    board.take(&request, &answer(&boxes, &[], &[])).unwrap();
+    let mut file = canvas(&board);
+    let building =
+        file["nodes"].as_array_mut().unwrap().iter_mut().find(|node| words(node) == "The old building").unwrap();
+    building["text"] = "".into();
+    let id = building["id"].as_str().unwrap().to_owned();
+    board.edit(&file.to_string(), Some([id, "The old building".into()])).unwrap();
+    let request = board.next(&call(&turns), &notes).unwrap();
+    assert!(request.text.contains("| The old building\n"), "{}", request.text);
 }
 
 /// The name of a group stands behind each of its boxes, so fewer of them fit than their texts alone say.
@@ -614,8 +673,17 @@ fn random_changes_keep_what_the_owner_did() {
                 _ => continue,
             }
             refused += usize::from(board.take(&request, &answer) == Err(Error::Late));
-            board.edit(&file.to_string(), str::to_owned).unwrap();
-            assert_eq!(canvas(&board), file, "{place}");
+            board.edit(&file.to_string(), None).unwrap();
+            let now = canvas(&board);
+            for (edge, now) in file["edges"].as_array_mut().unwrap().iter_mut().zip(all(&now, "edges")) {
+                // One that nobody touched turns to a box that moved.
+                if !owned.contains(edge["id"].as_str().unwrap()) {
+                    for side in ["fromSide", "toSide"] {
+                        edge[side] = now[side].clone();
+                    }
+                }
+            }
+            assert_eq!(now, file, "{place}");
         }
     }
     let counts = [taken, refused, grouped, moved];

@@ -59,6 +59,12 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 - Tab has one thread that reads fields, and one write at a time. Every look has a rising number, and so has every text that a suggestion is for. An answer, a key or a look with an older number counts for nothing. A new setting makes everything older.
 - Every write has a permission of its own, and one that was taken back stays that way. A key only takes what showed when it was pressed, and waits at most half a second behind something that hangs.
 
+## Whiteboards
+
+- The owner and a model change the same board, and neither waits for the other. So a change never travels as a whole board. It only says which boxes, groups and arrows are different, with how they were. Undo gives way to whatever is newer.
+- Every letter is saved at once, but a text only counts as changed when the owner is done with it. Until then a model sees the text from before.
+- The `.canvas` file is a copy, as the Markdown file of a Call is. Steno never reads the board from it, and leaves a file alone for good once somebody changed it.
+
 ## Private text
 
 - Everything that goes to a cloud model or a Harness passes `steno-redact` first: transcript, dictionary, examples, attachments and earlier messages. A Harness never gets a path to the original text.

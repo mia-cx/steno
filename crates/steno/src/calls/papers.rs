@@ -1,8 +1,8 @@
-//! The documents that the owner asks for, in a Call or afterwards. A model works on one at a time.
-use super::{Answer, Change, Desk, Failure, Paper, Parts, Question, Work, restore};
+//! The documents and whiteboards that the owner asks for, in a Call or afterwards. A model works on one at a time.
+use super::{Answer, Change, Desk, Failure, Paper, Parts, Question, Sheet, Work, restore, step::Step};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use steno_notes::{Draft, Request};
+use steno_notes::{Draft, Request, Whiteboard};
 use steno_redact::{Kind, Session};
 use steno_store::{Artifact, CallId};
 
@@ -29,34 +29,78 @@ struct Running {
     way_back: Option<Session>,
 }
 
-/// What the store keeps of a document.
+/// What the store keeps of a paper. It has one of the two.
 #[derive(Serialize, Deserialize)]
 pub struct Kept {
-    pub draft: Draft,
-    pub hidden: Vec<(Kind, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draft: Option<Draft>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    board: Option<Whiteboard>,
+    hidden: Vec<(Kind, String)>,
+}
+
+impl Kept {
+    fn new(paper: &Paper) -> Self {
+        let (draft, board) = match paper.sheet.clone() {
+            Sheet::Document(draft) => (Some(draft), None),
+            Sheet::Board(board) => (None, Some(*board)),
+        };
+        Self { draft, board, hidden: paper.hidden.clone() }
+    }
+
+    pub fn paper(self, name: String) -> Option<Paper> {
+        let board = self.board.map(|mut board| {
+            // A crash can come in the middle of a text. What is there of it stays.
+            let _ = Step::default().apply_to(&mut board);
+            Sheet::Board(Box::new(board))
+        });
+        let sheet = self.draft.map(Sheet::Document).or(board)?;
+        Some(Paper { name, sheet, hidden: self.hidden, work: Work::Done, steps: 0 })
+    }
 }
 
 impl Papers {
     /// Starts a document. `asked` is what the owner wants, such as "a mail to Sam".
-    pub fn add<P: Parts>(&mut self, call: CallId, asked: &str, desk: &mut Desk<P>) {
+    pub fn write<P: Parts>(&mut self, call: CallId, asked: &str, desk: &mut Desk<P>) {
+        self.add(call, asked, Sheet::Document(Draft::new(asked.trim())), ".md", desk);
+    }
+
+    /// Starts a whiteboard, such as "how the servers are connected".
+    pub fn draw<P: Parts>(&mut self, call: CallId, asked: &str, desk: &mut Desk<P>) {
+        self.add(call, asked, Sheet::Board(Box::new(Whiteboard::new(asked.trim()))), ".canvas", desk);
+    }
+
+    fn add<P: Parts>(&mut self, call: CallId, asked: &str, sheet: Sheet, end: &str, desk: &mut Desk<P>) {
         if asked.trim().is_empty() || !desk.open(call) {
             return;
         }
         let page = &desk.pages[&call];
         let first = file_name(asked);
-        let names = (1..).map(|n| if n == 1 { format!("{first}.md") } else { format!("{first} {n}.md") });
+        let names = (1..).map(|n| if n == 1 { format!("{first}{end}") } else { format!("{first} {n}{end}") });
         let name = names.into_iter().find(|name| page.papers.iter().all(|paper| paper.name != *name));
         let name = name.expect("there is always a next number");
-        let draft = Draft::new(asked.trim());
-        desk.save_paper(call, Paper { name: name.clone(), draft, hidden: Vec::new(), work: Work::Waits });
+        desk.save_paper(call, Paper { name: name.clone(), sheet, hidden: Vec::new(), work: Work::Waits, steps: 0 });
         self.waiting.push_back((call, name));
     }
 
     pub fn edit<P: Parts>(&mut self, call: CallId, name: &str, text: &str, desk: &mut Desk<P>) {
-        if let Some(mut paper) = desk.paper(call, name) {
-            paper.draft.edit(text);
+        if let Some(mut paper) = desk.paper(call, name)
+            && let Sheet::Document(draft) = &mut paper.sheet
+        {
+            draft.edit(text);
             desk.save_paper(call, paper);
         }
+    }
+
+    /// Takes in what the owner did on a whiteboard.
+    pub fn change<P: Parts>(&mut self, call: CallId, name: &str, step: &Step, desk: &mut Desk<P>) {
+        let Some(mut paper) = desk.paper(call, name) else { return };
+        let Sheet::Board(board) = &mut paper.sheet else { return };
+        if let Err(error) = step.apply_to(board) {
+            desk.log.write(&format!("a change of a whiteboard is of no use: {error}"));
+        }
+        paper.steps += 1;
+        desk.save_paper(call, paper);
     }
 
     pub fn again<P: Parts>(&mut self, call: CallId, name: &str, desk: &mut Desk<P>) {
@@ -75,7 +119,7 @@ impl Papers {
     /// Lets every document of this Call read the whole transcript once more.
     pub fn read_again<P: Parts>(&mut self, call: CallId, desk: &mut Desk<P>) {
         for mut paper in desk.pages.get(&call).map(|page| page.papers.clone()).unwrap_or_default() {
-            paper.draft.read_again();
+            paper.sheet.read_again();
             self.wait(call, &paper.name);
             desk.save_paper(call, paper);
         }
@@ -110,7 +154,7 @@ impl Papers {
                 continue;
             }
             let Some(paper) = desk.paper(call, &name) else { continue };
-            let request = desk.with_call(call, |shown, notes| paper.draft.next(shown, notes));
+            let request = desk.with_call(call, |shown, notes| paper.sheet.next(shown, notes));
             let Some(request) = request else {
                 if paper.work != Work::Done {
                     desk.change(call, Change::Paper(Paper { work: Work::Done, ..paper }));
@@ -152,7 +196,7 @@ impl Papers {
             Err(Failure::TooLong) => Answer { text: String::new(), is_cut_off: false },
             Err(Failure::Other) => return desk.change(call, Change::Paper(Paper { work: Work::Failed, ..paper })),
         };
-        if let Err(error) = paper.draft.take(&request, &answer.text, answer.is_cut_off) {
+        if let Err(error) = paper.sheet.take(&request, &answer.text, answer.is_cut_off) {
             desk.log.write(&format!("an answer for a document is of no use: {error}"));
         }
         desk.save_paper(call, paper);
@@ -166,10 +210,13 @@ impl<P: Parts> Desk<P> {
     }
 
     fn save_paper(&mut self, call: CallId, paper: Paper) {
-        let artifact = Artifact { name: paper.name.clone(), content: paper.draft.text().into_bytes() };
-        let kept = Kept { draft: paper.draft.clone(), hidden: paper.hidden.clone() };
+        let artifact = Artifact { name: paper.name.clone(), content: paper.sheet.text().into_bytes() };
+        let kept = Kept::new(&paper);
         let what = format!("document {}", paper.name);
         self.keep(call, what, move |store| store.save_draft(call, &artifact, &kept));
+        if paper.sheet.board().is_some() {
+            self.write_file_after(call);
+        }
         self.change(call, Change::Paper(paper));
     }
 }

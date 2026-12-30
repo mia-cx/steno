@@ -1235,6 +1235,66 @@ impl Drop for Other {
     }
 }
 
+/// The text of every page of a file, as PDFKit reads it.
+fn pages(path: &std::path::Path) -> Vec<String> {
+    #[link(name = "PDFKit", kind = "framework")]
+    unsafe extern "C" {}
+    let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(path.to_str().expect("a path")));
+    let kind = objc2::runtime::AnyClass::get(c"PDFDocument").expect("PDFKit");
+    // SAFETY: Apple documents these methods with these arguments and answers.
+    unsafe {
+        let new: objc2::rc::Allocated<objc2::runtime::AnyObject> = msg_send![kind, alloc];
+        let file: Option<Retained<objc2::runtime::AnyObject>> = msg_send![new, initWithURL: &*url];
+        let Some(file) = file else { return Vec::new() };
+        let count: usize = msg_send![&*file, pageCount];
+        let text = |index: usize| {
+            let page: Retained<objc2::runtime::AnyObject> = msg_send![&*file, pageAtIndex: index];
+            let text: Option<Retained<NSString>> = msg_send![&*page, string];
+            text.map(|text| text.to_string()).unwrap_or_default()
+        };
+        (0..count).map(text).collect()
+    }
+}
+
+fn pdf() {
+    start_app();
+    let path = std::env::temp_dir().join(format!("steno-test-{}.pdf", std::process::id()));
+    let list = |count: usize| -> String {
+        (1..=count).map(|number| format!("<li>Bed {number} is für die Tulpen 🌷</li>")).collect()
+    };
+    let html = format!("<h1>The garden</h1><p><b>Hi</b> Sam,</p><ul>{}</ul>", list(120));
+    let is_saved = steno_mac::pdf::save(&html, &path, main_thread());
+    let text = pages(&path);
+    check("a document becomes a file of several pages", is_saved && text.len() > 1, text.len());
+    let file = std::fs::read(&path).unwrap_or_default();
+    let fonts: Vec<_> = String::from_utf8_lossy(&file)
+        .split("/BaseFont /")
+        .skip(1)
+        .filter_map(|rest| Some(rest.split_whitespace().next()?.to_owned()))
+        .collect();
+    let is_ours = fonts.iter().any(|font| font.contains("SFNS")) && fonts.iter().all(|font| !font.contains("Times"));
+    check("in the font of the window", is_ours, fonts);
+    let is_paper =
+        ["595 842", "612 792"].iter().any(|size| String::from_utf8_lossy(&file).contains(&format!("[0 0 {size}]")));
+    check("on A4 or Letter", is_paper, file.len());
+    let (first, last) = (text.first().cloned().unwrap_or_default(), text.last().cloned().unwrap_or_default());
+    check(
+        "with the first words on the first page",
+        first.contains("The garden") && first.contains("Hi Sam"),
+        first.len(),
+    );
+    check("and the last ones on the last", last.contains("Bed 120 is für die Tulpen"), last.len());
+    let is_saved = steno_mac::pdf::save(&list(20_000), &path, main_thread());
+    check("one that would take seconds is refused", !is_saved, is_saved);
+    let is_saved = steno_mac::pdf::save(&html, std::path::Path::new("/nowhere/at/all.pdf"), main_thread());
+    check("a place that isn't there says so", !is_saved, is_saved);
+    if std::env::var_os("STENO_KEEP_PDF").is_none() {
+        let _ = std::fs::remove_file(&path);
+    } else {
+        println!("kept {}", path.display());
+    }
+}
+
 /// Everything again across two processes, the way Steno meets real apps, with Steno's part off the main thread.
 fn crossing() {
     start_app();
@@ -1542,12 +1602,13 @@ fn main() {
             "rest" => return rest(),
             "crossing" => return crossing(),
             "tab" => return tab::tab(),
+            "pdf" => return pdf(),
             part => panic!("no part is called {part}"),
         },
         _ => {}
     }
     let wanted = |part: &&str| arguments.is_empty() || arguments.iter().any(|argument| argument == part);
-    let parts: Vec<_> = ["engine-1", "engine-2", "rest", "crossing", "tab"].into_iter().filter(wanted).collect();
+    let parts: Vec<_> = ["engine-1", "engine-2", "rest", "crossing", "tab", "pdf"].into_iter().filter(wanted).collect();
     let start = |part| (part, this_program().args(["part", part]).stdout(Stdio::piped()).spawn().expect("a part"));
     let started: Vec<_> = parts.into_iter().map(start).collect();
     let (mut passed, mut is_right) = (0, true);

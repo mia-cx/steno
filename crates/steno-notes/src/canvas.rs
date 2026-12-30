@@ -1,13 +1,13 @@
 //! A file in the [JSON Canvas](https://jsoncanvas.org) format, and the places of new boxes in it.
 //!
-//! What this code doesn't know stays in `rest`, so it gets back into the file.
+//! `rest` has the texts, and the sides of an arrow.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::words::words;
 
-const WIDTH: i64 = 260;
+pub(crate) const WIDTH: i64 = 260;
 /// What fits on one line of a box, in letters. Chinese and Japanese ones take two.
 const LETTERS: usize = 24;
 const LINE: i64 = 24;
@@ -16,15 +16,13 @@ const GAP: i64 = 40;
 /// Between a box and the one below it, with room for the text of an arrow.
 const BELOW: i64 = 80;
 /// Between a group and the boxes in it.
-const PAD: i64 = 30;
+pub(crate) const PAD: i64 = 30;
 /// From one place to try to the next.
 const STEP: [i64; 2] = [(WIDTH + 60) / 2, 70];
 /// How many places to try to each side, and further on.
 const TRIES: i64 = 40;
 /// A place further on is as good as one that is this many times as far to the side. So five fit side by side.
 const FURTHER: i64 = 5;
-/// Nobody gets further away than this.
-const FAR: i64 = 1_000_000_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Canvas {
@@ -32,23 +30,17 @@ pub(crate) struct Canvas {
     pub nodes: Vec<Node>,
     #[serde(default)]
     pub edges: Vec<Edge>,
-    #[serde(flatten)]
-    rest: Map<String, Value>,
 }
 
-/// A box, a group, or something of the owner's such as a picture.
+/// A box or a group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Node {
     pub id: String,
     #[serde(rename = "type")]
     kind: String,
-    #[serde(deserialize_with = "whole")]
     pub x: i64,
-    #[serde(deserialize_with = "whole")]
     pub y: i64,
-    #[serde(deserialize_with = "whole")]
     pub width: i64,
-    #[serde(deserialize_with = "whole")]
     pub height: i64,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
@@ -73,37 +65,34 @@ struct Rect {
     bottom: i64,
 }
 
-/// The format wants whole numbers, but not every program keeps to that.
-fn whole<'a, D: Deserializer<'a>>(from: D) -> Result<i64, D::Error> {
-    f64::deserialize(from).map(|number| number.round() as i64)
-}
-
 impl Canvas {
     pub fn node(&self, id: &str) -> Option<&Node> {
         self.nodes.iter().find(|node| node.id == id)
     }
 
     /// The arrow from one box to another.
-    pub fn arrow(&mut self, [from, to]: &[String; 2]) -> Option<&mut Edge> {
+    pub fn arrow(&self, [from, to]: &[String; 2]) -> Option<&Edge> {
+        self.edges.iter().find(|edge| edge.from_node == *from && edge.to_node == *to)
+    }
+
+    pub fn arrow_mut(&mut self, [from, to]: &[String; 2]) -> Option<&mut Edge> {
         self.edges.iter_mut().find(|edge| edge.from_node == *from && edge.to_node == *to)
     }
 
-    /// The same with other texts.
-    pub fn shown(&self, shown: impl Fn(&str) -> String) -> Self {
-        let mut canvas = self.clone();
-        for node in canvas.nodes.iter_mut().filter(|node| !node.words().is_empty()) {
-            node.set_words(&shown(node.words()));
-        }
-        for edge in canvas.edges.iter_mut().filter(|edge| !edge.words().is_empty()) {
-            edge.set_words(&shown(edge.words()));
-        }
-        canvas
+    /// The ids of everything, each with its text.
+    pub fn texts(&self) -> impl Iterator<Item = (&str, &str)> {
+        let nodes = self.nodes.iter().map(|node| (node.id.as_str(), node.words()));
+        nodes.chain(self.edges.iter().map(|edge| (edge.id.as_str(), edge.words())))
+    }
+
+    pub fn words_of(&self, id: &str) -> Option<&str> {
+        self.texts().find(|(there, _)| *there == id).map(|(_, text)| text)
     }
 
     /// The smallest group around a node.
     pub fn group_of(&self, node: &Node) -> Option<&Node> {
         let holds = |group: &&Node| group.is_group() && group.id != node.id && group.rect().contains(node.rect());
-        self.nodes.iter().filter(holds).min_by_key(|group| group.width.saturating_mul(group.height))
+        self.nodes.iter().filter(holds).min_by_key(|group| group.width * group.height)
     }
 
     /// Adds a box at a free place, in the group with this name if there is one. It goes below the boxes that point to it, and
@@ -214,6 +203,28 @@ impl Canvas {
         self.aim(self.edges.len() - 1);
     }
 
+    /// Lets the arrows of boxes that somebody moved find their sides again. An arrow of the owner's only turns when its sides
+    /// were the ones that it gets here too, and `is_ours` knows the others.
+    pub fn turn_arrows(&mut self, old: &Self, is_ours: impl Fn(&str) -> bool) {
+        let is_moved = |id: &String| {
+            let [before, now] = [old, &*self].map(|canvas| canvas.node(id).map(Node::rect));
+            before.is_some() && before != now
+        };
+        let was_aimed = |edge: &Edge| {
+            let mut aimed = old.clone();
+            let at = old.edges.iter().position(|old| old.id == edge.id);
+            at.is_some_and(|at| {
+                aimed.aim(at);
+                aimed.edges[at] == old.edges[at]
+            })
+        };
+        let turns = |edge: &Edge| {
+            (is_moved(&edge.from_node) || is_moved(&edge.to_node)) && (is_ours(&edge.id) || was_aimed(edge))
+        };
+        let turned: Vec<_> = (0..self.edges.len()).filter(|at| turns(&self.edges[*at])).collect();
+        turned.into_iter().for_each(|at| self.aim(at));
+    }
+
     /// Puts an arrow on the sides that face each other. When something is between the two, it goes around that.
     pub fn aim(&mut self, at: usize) {
         let Edge { from_node, to_node, .. } = &self.edges[at];
@@ -273,8 +284,7 @@ impl Node {
     }
 
     fn rect(&self) -> Rect {
-        let near = |number: i64| number.clamp(-FAR, FAR);
-        Rect::new([near(self.x), near(self.y)], [near(self.width), near(self.height)])
+        Rect::new([self.x, self.y], [self.width, self.height])
     }
 
     fn cover(&mut self, more: Rect) {
@@ -354,7 +364,7 @@ impl Rect {
 }
 
 /// How high a box has to be for its text.
-fn height(text: &str) -> i64 {
+pub(crate) fn height(text: &str) -> i64 {
     let width = |word: &str| word.chars().map(|char| if char >= '\u{2e80}' { 2 } else { 1 }).sum::<usize>();
     let (mut lines, mut used) = (1, 0);
     for word in text.split_whitespace().map(width) {

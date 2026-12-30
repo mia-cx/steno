@@ -260,6 +260,13 @@ fn think(question: &Question) -> String {
     if fields.get("pairs").is_some() {
         return json!({ "pairs": [] }).to_string();
     }
+    if fields.get("boxes").is_some() {
+        let is_new = |word: &&str| !question.text.contains(&format!("| {word}"));
+        let boxes = ["Friday", "[person 1]", "Lunch"].into_iter().filter(is_new);
+        let boxes = boxes.filter(|word| question.text.contains(&word.to_lowercase()));
+        let boxes: Vec<_> = boxes.map(|word| json!({ "id": word, "text": word, "group": "" })).collect();
+        return json!({ "boxes": boxes, "arrows": [], "remove": [] }).to_string();
+    }
     if fields.get("changes").is_some() {
         return json!({ "changes": [] }).to_string();
     }

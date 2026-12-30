@@ -17,11 +17,12 @@ mod parts;
 #[cfg(test)]
 mod real;
 mod sound;
+pub mod step;
 #[cfg(test)]
 mod tests;
 
 pub use gate::Gate;
-pub use page::{Change, Page, Paper, Work};
+pub use page::{Change, Page, Paper, Sheet, Work};
 pub use parts::{Answer, Failure, Now, Parts, Pressure, Question, Settings, TextModel, Update, Wish};
 
 use crate::{
@@ -403,7 +404,9 @@ impl<P: Parts> Calls<P> {
                 }
             }
             Wish::Close(call) => drop(self.desk.shown.remove(&call)),
-            Wish::Draft(call, asked) => self.papers.add(call, &asked, &mut self.desk),
+            Wish::Draft(call, asked) => self.papers.write(call, &asked, &mut self.desk),
+            Wish::Board(call, asked) => self.papers.draw(call, &asked, &mut self.desk),
+            Wish::EditBoard(call, name, step) => self.papers.change(call, &name, &step, &mut self.desk),
             Wish::EditDraft(call, name, text) => self.papers.edit(call, &name, &text, &mut self.desk),
             Wish::DraftAgain(call, name) => self.papers.again(call, &name, &mut self.desk),
             wish => {
@@ -647,11 +650,22 @@ impl<P: Parts> Desk<P> {
         self.parts.show(Update::Saved(call));
     }
 
-    /// The file comes after everything that is in it, so it waits in the same queue for its turn.
+    /// The files come after everything that is in them, so they wait in the same queue for their turn.
     fn write_file(&mut self, call: CallId) {
         let copies = self.copies.clone();
         self.keep(call, FILE.into(), move |_| {
             copies.add(call);
+            Ok(())
+        });
+    }
+
+    /// The same for a change that can come while the Call still runs. Its files come once it is over.
+    fn write_file_after(&mut self, call: CallId) {
+        let copies = self.copies.clone();
+        self.keep(call, FILE.into(), move |store| {
+            if matches!(store.call(call)?.state, CallState::Complete(_)) {
+                copies.add(call);
+            }
             Ok(())
         });
     }
@@ -713,8 +727,8 @@ fn load(store: &Store, call: CallId) -> steno_store::Result<Page> {
     let transcripts = sources.iter().map(|source| Ok((source.id, store.transcript(call, source.id)?)));
     let transcripts: BTreeMap<_, _> = transcripts.collect::<steno_store::Result<_>>()?;
     let papers = store.artifacts(call)?.into_iter().filter_map(|artifact| {
-        let kept = store.draft(call, &artifact.name).transpose()?;
-        Some(kept.map(|papers::Kept { draft, hidden }| Paper { name: artifact.name, draft, hidden, work: Work::Done }))
+        let kept = store.draft::<papers::Kept>(call, &artifact.name).transpose()?;
+        kept.map(|kept| kept.paper(artifact.name)).transpose()
     });
     let mut page = Page {
         id,

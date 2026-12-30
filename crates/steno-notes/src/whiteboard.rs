@@ -1,6 +1,6 @@
 //! A whiteboard that the owner asked for, made from a Call.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -9,7 +9,7 @@ use crate::{
     Call, Error, Notes, Request, Result,
     artifact::{self, SHARE},
     call::Reader,
-    canvas::{Canvas, Edge, Node},
+    canvas::{Canvas, Edge, Node, PAD, WIDTH, height},
     notes::{array, object},
     words::{one_line, words},
 };
@@ -22,20 +22,24 @@ const DRAW: &str = r#"You draw a whiteboard from a conversation: boxes with shor
 const REMOVED: usize = 300;
 
 /// An Artifact with boxes, groups and arrows, as a [JSON Canvas](https://jsoncanvas.org) file. A model says what is on it,
-/// and never where. The owner can change it at any moment, also in another program. No model changes what they wrote or brings
-/// back what they deleted. A box only moves when people say that it belongs to another part, and never when the owner put it
-/// where it is.
+/// and never where. The owner can change it at any moment. No model changes what they wrote or brings back what they deleted.
+/// A box only moves when people say that it belongs to another part, and never when the owner put it where it is.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Whiteboard {
     /// The owner's words: "how the servers are connected".
     asked: String,
     canvas: Canvas,
-    /// The ids of what the owner wrote.
-    owned: BTreeSet<String>,
-    /// The ids of what they moved or resized.
-    put: BTreeSet<String>,
-    /// The texts that the owner threw away or changed, as the model gave them and as the owner saw them.
-    removed: Vec<[String; 2]>,
+    /// What the owner wrote or made, by its id, with the text that it had from a model. When they take their change back, it
+    /// is the model's again.
+    owned: BTreeMap<String, Option<String>>,
+    /// The boxes and groups that they moved, with where those were.
+    put: BTreeMap<String, Option<[i64; 2]>>,
+    /// What they threw away, with its text, in case they want it back.
+    gone: BTreeMap<String, String>,
+    /// The thing in which they are still writing, with its text from before.
+    typing: Option<[String; 2]>,
+    /// The texts that they threw away or changed.
+    removed: Vec<String>,
     /// The boxes between which the owner threw an arrow away.
     cut: Vec<[String; 2]>,
     /// Whether the owner threw everything away.
@@ -73,63 +77,67 @@ impl Whiteboard {
         Self { asked: asked.into(), ..Self::default() }
     }
 
-    /// The `.canvas` file. `shown` gives what the owner sees of a text, when private details are hidden from the model.
-    pub fn canvas(&self, shown: impl Fn(&str) -> String) -> String {
-        serde_json::to_string_pretty(&self.canvas.shown(shown)).expect("a canvas is always JSON")
+    /// How high a box has to be for this text, at the width of a new one.
+    pub fn height(text: &str) -> i64 {
+        height(text)
     }
 
-    /// Takes over the file as the owner changed it. What they left alone stays as the model gave it, so the real details
-    /// don't get into the next request. Nothing changes when it isn't a canvas.
-    pub fn edit(&mut self, file: &str, shown: impl Fn(&str) -> String) -> Result<()> {
-        // Obsidian makes a new canvas as an empty file.
-        let file = if file.trim().is_empty() { "{}" } else { file };
-        let mut new: Canvas = serde_json::from_str(file).map_err(|_| Error::Broken)?;
-        let ids: HashSet<_> = new.nodes.iter().map(|node| node.id.clone()).collect();
-        new.edges.retain(|edge| ids.contains(&edge.from_node) && ids.contains(&edge.to_node));
-        let old = self.canvas.shown(shown);
-        let raw = std::mem::take(&mut self.canvas);
+    /// How wide a new box is.
+    pub const WIDTH: i64 = WIDTH;
+    /// Between a group and the boxes in it.
+    pub const PAD: i64 = PAD;
+
+    /// The `.canvas` file.
+    pub fn canvas(&self) -> String {
+        serde_json::to_string_pretty(&self.canvas).expect("a canvas is always JSON")
+    }
+
+    /// Takes over the board as the owner changed it, in the form of its file. While they are `typing` in something, this gets
+    /// its id and its text from before. No model sees what they typed on the way, and only the whole edit counts as a change.
+    pub fn edit(&mut self, file: &str, typing: Option<[String; 2]>) -> Result<()> {
+        let new = serde_json::from_str(file).map_err(|_| Error::Broken)?;
+        let old = std::mem::replace(&mut self.canvas, new);
+        let typed = std::mem::replace(&mut self.typing, typing);
+        let before = |id: &str| match &typed {
+            Some([typed, text]) if typed == id => text.clone(),
+            _ => old.words_of(id).unwrap_or_default().to_owned(),
+        };
+        let is_done = |id: &str| self.typing.as_ref().is_none_or(|[typing, _]| typing != id);
+        let new = &self.canvas;
+        // What they write again, they want again. So taking back a change leaves nothing behind.
+        let written = new.nodes.iter().filter(|node| is_done(&node.id) && before(&node.id) != node.words());
+        let written: Vec<_> = written.map(Node::words).collect();
+        self.removed.retain(|removed| !written.contains(&removed.as_str()));
+        for id in old.nodes.iter().map(|node| &node.id).filter(|id| is_done(id)) {
+            let text = before(id);
+            if new.words_of(id) != Some(&text) && !words(&text).is_empty() {
+                self.removed.push(text);
+            }
+        }
         self.is_emptied = new.nodes.is_empty() && (self.is_emptied || !old.nodes.is_empty());
 
-        // A text that they left alone gets its stand-ins back, whatever else changed.
-        for node in &mut new.nodes {
-            let Some(at) = old.nodes.iter().position(|old| old.id == node.id) else {
-                self.owned.insert(node.id.clone());
-                continue;
-            };
-            let raw = &raw.nodes[at];
-            if !node.words().is_empty() && node.words() == old.nodes[at].words() {
-                node.set_words(raw.words());
+        for (id, text) in new.texts() {
+            match old.words_of(id).map(str::to_owned).or_else(|| self.gone.remove(id)) {
+                Some(was) => keep_first(&mut self.owned, id, was, text.to_owned()),
+                None => drop(self.owned.insert(id.to_owned(), None)),
             }
+        }
+        for node in &new.nodes {
             // Somebody who only moves a box doesn't make it theirs. It stays there anyway.
-            if node.rest != raw.rest {
-                self.owned.insert(node.id.clone());
-            } else if node != raw {
-                self.put.insert(node.id.clone());
+            if let Some(old) = old.node(&node.id) {
+                keep_first(&mut self.put, &node.id, [old.x, old.y], [node.x, node.y]);
             }
         }
-        for edge in &mut new.edges {
-            let place = old.edges.iter().position(|old| old.id == edge.id);
-            if let Some(at) = place.filter(|at| edge.words() == old.edges[*at].words() && !edge.words().is_empty()) {
-                edge.set_words(raw.edges[at].words());
-            }
-            if place.is_none_or(|at| *edge != raw.edges[at]) {
-                self.owned.insert(edge.id.clone());
-            }
-        }
-        for (raw, old) in raw.nodes.iter().zip(&old.nodes) {
-            let is_there =
-                new.node(&old.id).is_some_and(|new| new.words() == raw.words() || new.words() == old.words());
-            if !is_there && !words(old.words()).is_empty() {
-                self.removed.push([raw.words().to_owned(), old.words().to_owned()]);
-            }
-        }
-        for Edge { from_node, to_node, .. } in raw.edges {
-            let ends = [from_node, to_node];
-            if ends.iter().all(|end| ids.contains(end)) && new.arrow(&ends).is_none() {
+        let gone = old.texts().filter(|(id, _)| new.words_of(id).is_none());
+        self.gone.extend(gone.map(|(id, _)| (id.to_owned(), before(id))));
+        for Edge { from_node, to_node, .. } in &old.edges {
+            let ends = [from_node.clone(), to_node.clone()];
+            if ends.iter().all(|end| new.node(end).is_some()) && new.arrow(&ends).is_none() {
                 self.cut.push(ends);
             }
         }
-        self.canvas = new;
+        self.cut.retain(|ends| new.arrow(ends).is_none());
+        self.canvas.turn_arrows(&old, |edge| self.owned.get(edge) != Some(&None));
         // Its numbers would be wrong now.
         self.reader.ask_again();
         Ok(())
@@ -151,7 +159,8 @@ impl Whiteboard {
         let size = self.show(&all, usize::MAX).0.len().min(share);
         let (notes, part) = artifact::next(call, notes, &self.reader, DRAW.len() + self.asked.len() + size)?;
         let part_text = part.show();
-        let texts = self.canvas.nodes.iter().map(|node| if node.is_box() { node.words() } else { "" });
+        let texts =
+            self.canvas.nodes.iter().map(|node| if node.is_box() { self.done(&node.id, node.words()) } else { "" });
         let boxes = artifact::about(&texts.collect::<Vec<_>>(), &part_text, share / 2);
         let (board, boxes) = self.show(&boxes, share);
         let text = artifact::changes("whiteboard", &self.asked, &board, &notes, &part_text, call.language());
@@ -166,6 +175,11 @@ impl Whiteboard {
         Some(request)
     }
 
+    /// The text of something, without what the owner is still writing there.
+    fn done<'a>(&'a self, id: &str, text: &'a str) -> &'a str {
+        self.typing.as_ref().filter(|[typing, _]| typing == id).map_or(text, |[_, before]| before)
+    }
+
     /// These boxes and the arrows between them, for a model, and which of the boxes fit in this many bytes. It only knows the
     /// numbers of those.
     fn show(&self, boxes: &[usize], space: usize) -> (String, Vec<usize>) {
@@ -175,7 +189,7 @@ impl Whiteboard {
             shown += if fits { line } else { "" };
             fits
         };
-        let removed = self.removed.iter().rev().scan(REMOVED, |left, [text, _]| {
+        let removed = self.removed.iter().rev().scan(REMOVED, |left, text| {
             *left = left.checked_sub(text.len())?;
             Some(format!("- {}\n", one_line(text)))
         });
@@ -187,14 +201,15 @@ impl Whiteboard {
         let mut boxes = boxes.to_vec();
         boxes.retain(|at| {
             let node = &self.canvas.nodes[*at];
-            let group = self.canvas.group_of(node).map(|group| format!(" (in {})", one_line(group.words())));
-            add(&format!("{}| {}{}\n", at + 1, one_line(node.words()), group.unwrap_or_default()))
+            let text = |node: &Node| one_line(self.done(&node.id, node.words()));
+            let group = self.canvas.group_of(node).map(|group| format!(" (in {})", text(group)));
+            add(&format!("{}| {}{}\n", at + 1, text(node), group.unwrap_or_default()))
         });
         add("Arrows:\n");
         let number = |id: &str| boxes.iter().find(|at| self.canvas.nodes[**at].id == id).map(|at| at + 1);
         for edge in &self.canvas.edges {
             if let (Some(from), Some(to)) = (number(&edge.from_node), number(&edge.to_node)) {
-                add(&format!("{from}>{to}| {}\n", one_line(edge.words())));
+                add(&format!("{from}>{to}| {}\n", one_line(self.done(&edge.id, edge.words()))));
             }
         }
         (shown, boxes)
@@ -230,7 +245,7 @@ impl Whiteboard {
                 Some((from, to)) => {
                     let ends = [from, to].map(|end| named.get(end.trim()).cloned().unwrap_or_default());
                     let arrow = self.canvas.arrow(&ends).map(|edge| edge.id.clone());
-                    let arrow = arrow.filter(|id| !self.owned.contains(id));
+                    let arrow = arrow.filter(|id| !self.owned.contains_key(id));
                     self.canvas.edges.retain(|edge| Some(&edge.id) != arrow.as_ref());
                 }
                 None => named.get(gone.trim()).into_iter().for_each(|id| self.remove(id)),
@@ -263,7 +278,7 @@ impl Whiteboard {
             };
             named.insert(id, known.clone());
             let Some(node) = self.canvas.nodes.iter_mut().find(|node| node.id == known) else { continue };
-            if self.owned.contains(&known) {
+            if self.owned.contains_key(&known) {
                 continue;
             }
             if twin.is_none() && !is_refused {
@@ -272,7 +287,7 @@ impl Whiteboard {
             }
             let node = self.canvas.node(&known).expect("it was there");
             // People said that it belongs to another part, so it goes there.
-            if !words(&group).is_empty() && words(&group) != self.group_name(node) && !self.put.contains(&known) {
+            if !words(&group).is_empty() && words(&group) != self.group_name(node) && !self.put.contains_key(&known) {
                 new.push(FoundBox { id: known.clone(), text: node.words().into(), group });
                 self.take_out(&known);
                 moved.push(known);
@@ -289,13 +304,14 @@ impl Whiteboard {
 
         for at in 0..self.canvas.edges.len() {
             let edge = &self.canvas.edges[at];
-            if (moved.contains(&edge.from_node) || moved.contains(&edge.to_node)) && !self.owned.contains(&edge.id) {
+            if (moved.contains(&edge.from_node) || moved.contains(&edge.to_node)) && !self.owned.contains_key(&edge.id)
+            {
                 self.canvas.aim(at);
             }
         }
         for (ends, text) in arrows {
-            match self.canvas.arrow(&ends) {
-                Some(edge) if self.owned.contains(&edge.id) => {}
+            match self.canvas.arrow_mut(&ends) {
+                Some(edge) if self.owned.contains_key(&edge.id) => {}
                 Some(edge) => edge.set_words(&text),
                 None => {
                     let id = self.new_id();
@@ -337,8 +353,8 @@ impl Whiteboard {
         }
     }
 
-    /// Removes a box with its arrows, and its group when nothing is left in it. What the owner wrote stays, and so does what
-    /// they drew an arrow to.
+    /// Removes a box with its arrows, and its group when nothing is left in it. What the owner wrote or moved stays, and so
+    /// does what they drew an arrow to.
     fn remove(&mut self, id: &str) {
         if !self.is_held(id) {
             self.take_out(id);
@@ -363,12 +379,23 @@ impl Whiteboard {
     }
 
     fn is_removed(&self, text: &str) -> bool {
-        self.removed.iter().flatten().any(|removed| words(removed) == words(text))
+        self.removed.iter().any(|removed| words(removed) == words(text))
     }
 
-    /// Whether the owner wrote it or drew an arrow to it.
+    /// Whether the owner wrote it, moved it or drew an arrow to it.
     fn is_held(&self, id: &str) -> bool {
         let is_at = |edge: &Edge| edge.from_node == id || edge.to_node == id;
-        self.owned.contains(id) || self.canvas.edges.iter().any(|edge| is_at(edge) && self.owned.contains(&edge.id))
+        self.owned.contains_key(id)
+            || self.put.contains_key(id)
+            || self.canvas.edges.iter().any(|edge| is_at(edge) && self.owned.contains_key(&edge.id))
+    }
+}
+
+/// Keeps how something was before the owner changed it, until it is like that again.
+fn keep_first<T: PartialEq>(firsts: &mut BTreeMap<String, Option<T>>, id: &str, old: T, new: T) {
+    match firsts.get(id) {
+        Some(Some(first)) if *first == new => drop(firsts.remove(id)),
+        None if old != new => drop(firsts.insert(id.to_owned(), Some(old))),
+        _ => {}
     }
 }
