@@ -1,0 +1,25 @@
+box a: zaal|buurthuis
+box b: uitnodiging
+box c: boodschappen
+box d: versier
+box e: opruimen
+arrow a>b
+arrow b>c
+arrow c>d
+arrow d>e
+gone: tuin
+maybe: feest
+maybe: muziek
+---
+Noor: Zullen we de stappen voor het buurtfeest even op een rij zetten?
+Daan: Ja. Eerst moeten we een plek hebben. Ik dacht aan de tuin van de buren.
+Noor: Leuk. En als we de tuin hebben, dan pas de uitnodigingen versturen.
+Daan: Precies, want de plek moet erop staan. Na de uitnodigingen weten we hoeveel mensen er komen, en dan doen we boodschappen.
+Noor: En dan versieren op de dag zelf, na de boodschappen.
+Daan: Heb jij die nieuwe serie al gezien trouwens?
+Noor: Nee, nog niet. Is die goed?
+Daan: Gaat wel. O ja, over die tuin. Ze gaan verbouwen, dus dat kan niet.
+Noor: Ach. Dan het buurthuis? Daar is een zaal.
+Daan: Ja, dan reserveren we de zaal in het buurthuis als eerste stap. De rest blijft hetzelfde.
+Noor: En na het versieren en het feest komt nog opruimen, vergeet dat niet.
+Daan: Opruimen als laatste. Goed zo.

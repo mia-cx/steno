@@ -1,0 +1,64 @@
+box a: ticket
+box b: entrance|gate
+box c: wristband
+box d: main stage|big stage
+box e: tent
+box f: kitchen
+box g: power|generator
+box h: first aid|medical
+arrow a>b
+arrow b>c
+arrow g>d
+arrow g>f
+group d e: north
+group f h: south
+removes: water
+gone: river
+gone: balloon
+gone: app
+maybe: battery|batteries
+maybe: volunteer
+maybe: visitor|people
+maybe: sound
+maybe: field
+---
+Nia: Okay, the festival. I'd like one picture of everything, so that the volunteers get it.
+Theo: Good plan. Where do we start?
+Nia: With the visitors. They buy a ticket on the website, and they show it at the entrance.
+Theo: I thought we'd have an app for the tickets.
+Nia: Do you want to build an app in six weeks?
+Theo: No. No app. Tickets on the website, then the entrance.
+Nia: And at the entrance they get a wristband.
+Theo: Right. Then there's the main stage.
+Nia: On the island in the river, like we said.
+Theo: About that. I walked there on Sunday, and it's a swamp. I lost a shoe.
+Nia: You lost a shoe?
+Theo: It's still there. We can't put a stage on that.
+Nia: Okay, then the main stage goes on the field. Forget the river.
+Theo: And the small tent for the acoustic bands, also on the field.
+Nia: What needs power? The main stage, obviously.
+Theo: The main stage gets power from the generator. And the tent too, I guess.
+Nia: And the kitchen. The kitchen needs a lot.
+Theo: So the generator feeds the main stage, the tent and the kitchen.
+Nia: Do we have water for the kitchen?
+Theo: There's a water tank we can rent. The water tank goes next to the kitchen.
+Nia: Nice. How's your sister doing, by the way? Did she move?
+Theo: She did, yes. Fourth floor, no lift. My back still hurts.
+Nia: Poor you.
+Theo: Anyway. Balloons! I want a balloon ride.
+Nia: What does that cost?
+Theo: Let me look. Oh. Oh no. Okay, no balloon.
+Nia: Thought so. What about first aid?
+Theo: Yes, we need a first aid post. The town asks for it.
+Nia: Let's say where everything is, or nobody finds it. I'd split the field in two, a north side and a south side.
+Theo: Music on the north side, so the main stage and the tent.
+Nia: And the kitchen and first aid on the south side.
+Theo: Good, then the sick people are far away from the drums.
+Nia: Wait, does the tent really need the generator? It's acoustic.
+Theo: True. A few lamps, maybe. We have those on batteries.
+Nia: Then the generator doesn't have to feed the tent. Just the main stage and the kitchen.
+Theo: Fine by me. Saves a cable.
+Nia: Do we check the tickets again at the main stage?
+Theo: No, the wristband is enough.
+Nia: Great. I think that's everything.
+Theo: I'll send you the picture of my shoe.

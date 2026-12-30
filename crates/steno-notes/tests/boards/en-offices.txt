@@ -1,0 +1,27 @@
+box a: till|register|checkout
+box b: printer
+box c: accounting|bookkeeping
+box d: backup
+arrow a>b
+arrow a>c
+arrow c>d
+group a b: store|shop
+group c d: office
+gone: cloud
+maybe: laptop
+maybe: router
+---
+Bea: The new person starts Monday, and I'd like a picture of which computer is where.
+Kofi: There are two parts, the store and the office. In the store there's the till.
+Bea: And the receipt printer.
+Kofi: Yes, the receipt printer is in the store too. The till sends the receipts to it.
+Bea: And in the office?
+Kofi: In the office we have the accounting computer. The till sends the day's sales to accounting every night.
+Bea: Where do the backups go? To the cloud, right?
+Kofi: That was the plan. Accounting would copy everything to the cloud.
+Bea: But the line there is so slow.
+Kofi: It is. We tried it for a week, and it never finished. So I bought a backup disk instead, it's in the office.
+Bea: So accounting copies to the backup disk, and nothing goes to the cloud.
+Kofi: Exactly.
+Bea: Did you fix the coffee machine as well?
+Kofi: I'm not a magician, Bea.

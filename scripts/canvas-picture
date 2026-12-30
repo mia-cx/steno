@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Draws JSON Canvas files, to look at the whiteboards that Steno makes.
+
+    scripts/canvas-picture board.canvas [more.canvas ...]
+
+Writes an SVG beside each file. Arrows curve and texts wrap about as they do in Obsidian.
+"""
+
+import json
+import sys
+from html import escape
+from pathlib import Path
+
+WAYS = {"top": (0, -1), "bottom": (0, 1), "left": (-1, 0), "right": (1, 0)}
+STYLE = """
+text { font: 16px sans-serif; fill: #222 } .label { font-size: 14px } .group { font-size: 20px; fill: #555 }
+rect { fill: #fff; stroke: #999; stroke-width: 2; rx: 8 } rect.group { fill: #eef1f6; stroke: #b8c0cc }
+path { fill: none; stroke: #667; stroke-width: 3 } .back { stroke: #fafafa; stroke-width: 6; paint-order: stroke }
+"""
+
+
+def end(node, side):
+    """The middle of a side, and the way out from there."""
+    x, y = WAYS[side]
+    middle = node["x"] + node["width"] / 2, node["y"] + node["height"] / 2
+    return middle[0] + x * node["width"] / 2, middle[1] + y * node["height"] / 2, x, y
+
+
+def lines(text, width):
+    line = ""
+    for word in text.split():
+        if line and len(line) + 1 + len(word) > (width - 40) / 9:
+            yield line
+            line = ""
+        line = f"{line} {word}".strip()
+    yield line
+
+
+def draw(canvas):
+    nodes = {node["id"]: node for node in canvas.get("nodes", [])}
+    boxes = []
+    for node in sorted(nodes.values(), key=lambda node: node["type"] != "group"):
+        x, y, width, height = (node[field] for field in ("x", "y", "width", "height"))
+        kind = "group" if node["type"] == "group" else "box"
+        boxes.append(f'<rect class="{kind}" x="{x}" y="{y}" width="{width}" height="{height}"/>')
+        if kind == "group":
+            boxes.append(f'<text class="group" x="{x}" y="{y - 8}">{escape(node.get("label", ""))}</text>')
+            continue
+        text = list(lines(node.get("text") or node.get("file") or node.get("url") or "", width))
+        for at, line in enumerate(text):
+            top = y + height / 2 + 6 + (at - (len(text) - 1) / 2) * 24
+            boxes.append(f'<text x="{x + width / 2}" y="{top}" text-anchor="middle">{escape(line)}</text>')
+    arrows, labels = [], []
+    for edge in canvas.get("edges", []):
+        x1, y1, a, b = end(nodes[edge["fromNode"]], edge.get("fromSide", "bottom"))
+        x2, y2, c, d = end(nodes[edge["toNode"]], edge.get("toSide", "top"))
+        far = max(70, (abs(x2 - x1) + abs(y2 - y1)) / 3)
+        x2, y2 = x2 + c * 9, y2 + d * 9
+        curve = [(x1, y1), (x1 + a * far, y1 + b * far), (x2 + c * far, y2 + d * far), (x2, y2)]
+        path = "M{},{} C{},{} {},{} {},{}".format(*(number for point in curve for number in point))
+        arrows.append(f'<path d="{path}" marker-end="url(#tip)"/>')
+        x, y = (sum(part * point[at] for part, point in zip((1 / 8, 3 / 8, 3 / 8, 1 / 8), curve)) for at in (0, 1))
+        label = escape(edge.get("label", ""))
+        labels.append(f'<text class="label back" x="{x}" y="{y + 5}" text-anchor="middle">{label}</text>')
+    left, top = (min((node[field] for node in nodes.values()), default=0) - 80 for field in ("x", "y"))
+    right = max((node["x"] + node["width"] for node in nodes.values()), default=0) + 160
+    bottom = max((node["y"] + node["height"] for node in nodes.values()), default=0) + 80
+    size = f'viewBox="{left} {top} {right - left} {bottom - top}" width="{right - left}" height="{bottom - top}"'
+    tip = '<marker id="tip" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="5" markerHeight="5" orient="auto">'
+    tip += '<path d="M0,0 L10,5 L0,10 z" style="fill: #667; stroke: none"/></marker>'
+    parts = "\n".join(boxes + arrows + labels)
+    return f'<svg xmlns="http://www.w3.org/2000/svg" {size}><style>{STYLE}</style><defs>{tip}</defs>\n{parts}\n</svg>\n'
+
+
+for name in sys.argv[1:]:
+    file = Path(name)
+    file.with_suffix(".svg").write_text(draw(json.loads(file.read_text())))

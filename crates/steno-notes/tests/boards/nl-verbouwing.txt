@@ -1,0 +1,26 @@
+box a: slopen|sloop|keuken
+box b: leiding
+box c: vloer
+box d: kast
+box e: verf|verven|schilder
+arrow a>b
+arrow b>e
+arrow e>c
+arrow c>d
+maybe: stuc
+maybe: aanrecht
+gone: raam|ramen
+---
+Fleur: Welke volgorde houden we nou aan met de keuken? Ik raak het overzicht kwijt.
+Joost: Eerst de oude keuken slopen. Dat doen we zelf.
+Fleur: En dan de leidingen, water en stroom.
+Joost: Ja, na het slopen komen de leidingen. Daarna de vloer, dan verven, en dan de kasten erin.
+Fleur: Verven na de vloer? Dan zit alles onder de spetters.
+Joost: Hm, ja. Dan andersom. Na de leidingen eerst verven, en dan pas de vloer.
+Fleur: En de kasten op de nieuwe vloer.
+Joost: Ja, kasten als laatste.
+Fleur: Wilde je de ramen ook nog doen?
+Joost: Dat wordt te duur dit jaar. De ramen laten we zitten.
+Fleur: Oké, geen ramen. Hoe was het bij je moeder?
+Joost: Gezellig, ze had appeltaart.
+Fleur: Lekker. Nou, dan weet ik genoeg.
