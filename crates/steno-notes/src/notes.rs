@@ -212,7 +212,8 @@ impl Notes {
 
     /// What to ask when the transcript is complete. `None` when the Notes are done.
     ///
-    /// This reads what is left, goes through the lines once, and writes the summary. It never reads a turn again.
+    /// This reads what is left, goes through the lines once, and writes the summary. It never reads a turn again. When there
+    /// are new turns after that, it does the same for those.
     pub fn after(&mut self, call: &Call) -> Option<Request> {
         loop {
             let (request, next) = match self.step {
@@ -220,7 +221,8 @@ impl Notes {
                 Step::Read => (self.read(call), Step::Tidy),
                 Step::Tidy => (self.tidy(call), Step::SumUp),
                 Step::SumUp => (self.sum_up(call), Step::Done),
-                Step::Done => return None,
+                Step::Done if self.read(call).is_none() => return None,
+                Step::Done => (None, Step::Read),
             };
             if request.is_some() {
                 return request;
@@ -288,7 +290,12 @@ impl Notes {
             // A line belongs to the first entry that names it.
             let ids: Vec<_> = asked.extract_if(.., |id| named.contains(id)).collect();
             let lines = self.lines.extract_if(.., |line| ids.contains(&line.id) && !line.is_from_owner);
-            let line = lines.reduce(|line, later| line.followed_by(&later));
+            let mut lines: Vec<_> = lines.collect();
+            // In the order in which they were said. The joined line keeps the lowest number.
+            lines.sort_by_key(|line| line.at);
+            let id = lines.iter().map(|line| line.id).min();
+            let line = lines.into_iter().reduce(|line, later| line.followed_by(&later));
+            let line = line.zip(id).map(|(line, id)| Line { id, ..line });
             // What says the same as the owner isn't needed beside it.
             let has_owner = self.lines.iter().any(|line| ids.contains(&line.id));
             let is_kept = |line: &Line| keep != "no" || line.kind == Kind::Decision;
