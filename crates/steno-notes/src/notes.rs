@@ -175,11 +175,16 @@ impl Notes {
         self.push(line)
     }
 
-    /// Puts the owner's version in place of the line with the same id. It is the owner's from now on.
+    /// Puts the owner's version in place of the line with the same id. It is the owner's from now on, also when a model
+    /// took that line away in the meantime.
     pub fn edit(&mut self, line: Line) {
-        if let Some(old) = self.line(line.id) {
-            let old = std::mem::replace(old, Line { is_from_owner: true, ..line });
-            self.forget(old);
+        let new = Line { is_from_owner: true, ..line };
+        match self.line(new.id) {
+            Some(old) => {
+                let old = std::mem::replace(old, new);
+                self.forget(old);
+            }
+            None => self.lines.push(new),
         }
     }
 
