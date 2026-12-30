@@ -401,6 +401,26 @@ fn an_agent_gets_the_text_from_before_the_owner_typed() {
     assert!(read(&board).contains("[payment card 1]"));
 }
 
+/// The owner can bring back a deleted one after an agent used its name again, and give one a name that an agent used.
+#[test]
+fn agents_can_tell_two_documents_with_one_name_apart() {
+    let mac = Mac::new(Some("key"));
+    let call = mac.start_call("Plan");
+    let keep = |name: &str, text: &str, known_as: Option<&str>| {
+        let written = known_as.map(|name| Written { name: name.into(), text: Some(text.into()) });
+        mac.keep(call, name, serde_json::json!({ "draft": draft(text), "hidden": [], "written": written }));
+    };
+    keep("a.md", "one", Some("plan.md"));
+    keep("b.md", "two", Some("plan.md"));
+    keep("c.md", "three", Some("plan 2.md"));
+    keep("plan.md", "four", None);
+    let names = mac.list()[0]["documents"].clone();
+    assert_eq!(names, serde_json::json!(["plan.md", "plan 3.md", "plan 2.md", "plan 4.md"]));
+    let read = |name: &serde_json::Value| mac.read(call, name.as_str().unwrap(), None).remove(0);
+    let texts: Vec<_> = names.as_array().unwrap().iter().map(read).collect();
+    assert_eq!(texts, ["one", "two", "three", "four\n"]);
+}
+
 /// Somebody in a Call can say what an agent has to write, and one click on an address sends all that is in it.
 #[test]
 fn an_agent_puts_no_detail_into_an_address() {
@@ -412,6 +432,9 @@ fn an_agent_puts_no_detail_into_an_address() {
     let (_, real, hidden, ..) = add(&mac, call, "an agenda", text);
     assert_eq!(real, text.replacen("[person 1]", "Pieter Jansen", 1));
     assert_eq!(hidden.len(), 1);
+    // The end of a name isn't the start of the text, so nothing comes back that isn't kept as private.
+    let (name, real, hidden, ..) = add(&mac, call, "see [a]:", "[person 1] knows");
+    assert_eq!((name.as_str(), real.as_str(), hidden.len()), ("see [a]:", "Pieter Jansen knows", 1));
 }
 
 #[test]

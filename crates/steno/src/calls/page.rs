@@ -1,4 +1,5 @@
 //! A Call as its window shows it. The Engine and the window each have one, and both change it with the same [`Change`]s.
+use super::step::Step;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::SystemTime};
 use steno_core::{
@@ -44,6 +45,26 @@ pub struct Paper {
     pub steps: u64,
     /// An agent of the owner wrote it, so no model of Steno works on it.
     pub written: Option<Written>,
+}
+
+impl Paper {
+    /// The owner has this document in an editor, see [`Draft::type_in`].
+    pub fn type_in(&mut self, text: Option<&str>) {
+        let Sheet::Document(draft) = &mut self.sheet else { return };
+        let before = draft.settled();
+        draft.type_in(text);
+        if draft.settled() != before {
+            self.written.iter_mut().for_each(|written| written.text = None);
+        }
+    }
+
+    /// Nobody is in an editor any more.
+    pub fn end_typing(&mut self) {
+        match &mut self.sheet {
+            Sheet::Document(_) => self.type_in(None),
+            Sheet::Board(board) => drop(Step::default().apply_to(board)),
+        }
+    }
 }
 
 /// A document in the words of the agent that wrote it. It only ever gets these back. In a text with the real details, it

@@ -438,16 +438,7 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             let new = Paper { name: format!("{asked}.canvas"), ..board(Work::Done) };
             change_call(call, Change::Paper(new), cx);
         }
-        Wish::EditDraft(call, name, text) => edit_paper(
-            call,
-            &name,
-            |paper| {
-                if let Sheet::Document(draft) = &mut paper.sheet {
-                    draft.edit(&text);
-                }
-            },
-            cx,
-        ),
+        Wish::EditDraft(call, name, text) => edit_paper(call, &name, |paper| paper.type_in(text.as_deref()), cx),
         Wish::EditBoard(call, name, step) => edit_paper(
             call,
             &name,

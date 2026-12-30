@@ -165,7 +165,7 @@ pub enum Wish {
     RemoveNote(CallId, steno_notes::LineId),
     /// Makes a document, from the owner's words for it.
     Draft(CallId, String),
-    EditDraft(CallId, String, String),
+    EditDraft(CallId, String, Option<String>),
     /// Draws a whiteboard, from the owner's words for it.
     Board(CallId, String),
     /// What the owner did on the whiteboard with this name.

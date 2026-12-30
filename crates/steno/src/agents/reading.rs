@@ -85,11 +85,11 @@ impl Reading {
                     people.push(name);
                 }
             }
-            let mut names = |is_board: bool| -> Vec<String> {
-                let papers = page.papers.iter().filter(|paper| paper.sheet.board().is_some() == is_board);
-                papers.map(|paper| name_of(paper, session)).collect()
-            };
-            let (documents, whiteboards) = (names(false), names(true));
+            let names = page.papers.iter().zip(names(&page, session));
+            let (whiteboards, documents): (Vec<_>, Vec<_>) =
+                names.partition(|(paper, _)| paper.sheet.board().is_some());
+            let [documents, whiteboards] =
+                [documents, whiteboards].map(|all| all.into_iter().map(|(_, name)| name).collect::<Vec<_>>());
             let one = json!({
                 "call": page.id.0,
                 "title": session.hide(&page.title),
@@ -122,13 +122,14 @@ impl Reading {
             return self.keep(call).map(|()| text);
         }
         // Only by the name that this agent was told. Whoever tries real names would hear which one is there.
-        let paper = page.papers.iter().find(|paper| name_of(paper, session) == what);
+        let place = names(&page, session).iter().position(|name| name == what);
+        let paper = place.map(|at| &page.papers[at]);
         // All of it is hidden before it is cut, because nobody recognises the half of a card number.
         let text = match paper {
             _ if what == "notes" => session.hide(&notes(&page)),
             Some(Paper { written: Some(Written { text: Some(text), .. }), .. }) => text.clone(),
             Some(Paper { sheet: Sheet::Document(draft), hidden, .. }) => {
-                calls::hide_all(session, &draft.text(), hidden)
+                calls::hide_all(session, &draft.settled(), hidden)
             }
             Some(Paper { sheet: Sheet::Board(board), hidden, .. }) => calls::hide_all(session, &board.text(), hidden),
             None => return Err(format!("Call {} has nothing with that name. list_calls gives the names.", call.0)),
@@ -165,8 +166,10 @@ impl Reading {
         }
         let session = self.session(&page)?;
         // The agent only knows these as stand-ins, and that stays so when it reads the document later.
-        let hidden = session.details_in(&format!("{name}\n{text}"));
-        let taken: Vec<_> = page.papers.iter().map(|paper| name_of(paper, session)).collect();
+        let mut hidden = session.details_in(text);
+        let in_name = session.details_in(name).into_iter().filter(|detail| !hidden.contains(detail));
+        hidden.extend(in_name.collect::<Vec<_>>());
+        let taken = names(&page, session);
         let plain = name.split_whitespace().collect::<Vec<_>>().join(" ");
         let known_as =
             calls::free_name(plain.trim_end_matches(".md"), ".md", |name| taken.iter().any(|there| there == name));
@@ -235,12 +238,22 @@ impl Reading {
     }
 }
 
-/// What agents know it by.
-fn name_of(paper: &Paper, session: &mut Session) -> String {
-    match &paper.written {
+/// What agents know each document and whiteboard by. Two that look the same to them can have other names for the owner, so the
+/// second one gets a number here too.
+fn names(page: &Page, session: &mut Session) -> Vec<String> {
+    let name = |paper: &Paper| match &paper.written {
         Some(written) => written.name.clone(),
         None => calls::hide_all(session, &paper.name, &paper.hidden),
+    };
+    let all: Vec<_> = page.papers.iter().map(name).collect();
+    let mut names: Vec<String> = Vec::new();
+    for name in &all {
+        let is_taken = |name: &str| names.iter().chain(&all).any(|other| other == name);
+        let (start, end) = name.rsplit_once('.').unwrap_or((name, ""));
+        let other = names.contains(name).then(|| calls::free_name(start, &format!(".{end}"), is_taken));
+        names.push(other.unwrap_or_else(|| name.clone()));
     }
+    names
 }
 
 fn said(page: &Page, turn: &Turn) -> String {

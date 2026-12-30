@@ -36,7 +36,7 @@ pub struct PaperPane {
     /// The last PDF didn't get to its place.
     has_no_pdf: bool,
     focus: FocusHandle,
-    _changes: Subscription,
+    _changes: [Subscription; 2],
 }
 
 impl PaperPane {
@@ -47,7 +47,14 @@ impl PaperPane {
                 cx.notify();
             }
         });
-        Self { steno, page, name, editor: None, has_no_pdf: false, focus: cx.focus_handle(), _changes: changes }
+        // Its Engine would wait for the end of the edit for ever.
+        let gone = cx.on_release(|this, cx| {
+            if this.editor.take().is_some() {
+                this.type_in(None, cx);
+            }
+        });
+        let _changes = [changes, gone];
+        Self { steno, page, name, editor: None, has_no_pdf: false, focus: cx.focus_handle(), _changes }
     }
 
     fn paper<'a>(&self, cx: &'a App) -> Option<&'a Paper> {
@@ -71,15 +78,21 @@ impl PaperPane {
         self.name.trim_end_matches(".md").to_owned().into()
     }
 
+    fn type_in(&self, text: Option<String>, cx: &mut App) {
+        let wish = Wish::EditDraft(self.page.read(cx).id, self.name.clone(), text);
+        self.steno.send(Action::Call(wish), cx);
+    }
+
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx);
+        // From here on, no model changes the text under the editor.
+        self.type_in(Some(text.clone()), cx);
         let editor = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         // Every change is kept at once, so closing the window loses nothing.
         let typed = cx.subscribe(&editor, |this, editor, event, cx| {
             if matches!(event, InputEvent::Change) {
-                let (call, text) = (this.page.read(cx).id, editor.read(cx).value().to_string());
-                this.steno.clone().send(Action::Call(Wish::EditDraft(call, this.name.clone(), text)), cx);
+                this.type_in(Some(editor.read(cx).value().to_string()), cx);
             }
         });
         self.editor = Some((editor, typed));
@@ -112,6 +125,7 @@ impl PaperPane {
             None => button("edit", "Edit").on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
             Some(_) => button("done", "Done").on_click(cx.listener(|this, _, _, cx| {
                 this.editor = None;
+                this.type_in(None, cx);
                 cx.notify();
             })),
         };

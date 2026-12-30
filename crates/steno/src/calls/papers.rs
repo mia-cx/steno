@@ -81,14 +81,17 @@ impl Papers {
         self.waiting.push_back((call, name));
     }
 
-    pub fn edit<P: Parts>(&mut self, call: CallId, name: &str, text: &str, desk: &mut Desk<P>) {
-        if let Some(mut paper) = desk.paper(call, name)
-            && let Sheet::Document(draft) = &mut paper.sheet
-        {
-            draft.edit(text);
-            paper.written.iter_mut().for_each(|written| written.text = None);
-            desk.save_paper(call, paper);
+    /// What the owner has in the editor of a document now, and `None` when they are done.
+    pub fn edit<P: Parts>(&mut self, call: CallId, name: &str, text: Option<&str>, desk: &mut Desk<P>) {
+        // The end can come after the window is gone, and the Call with it.
+        desk.open(call);
+        let Some(mut paper) = desk.paper(call, name) else { return };
+        paper.type_in(text);
+        if text.is_none() {
+            // A model goes on with it now.
+            self.wait(call, &paper);
         }
+        desk.save_paper(call, paper);
     }
 
     /// Takes in what the owner did on a whiteboard.
@@ -110,7 +113,8 @@ impl Papers {
     }
 
     pub fn delete<P: Parts>(&mut self, call: CallId, name: &str, desk: &mut Desk<P>) {
-        let Some(paper) = desk.paper(call, name) else { return };
+        let Some(mut paper) = desk.paper(call, name) else { return };
+        paper.end_typing();
         let is_it = |other: &CallId, there: &str| *other == call && there == name;
         self.waiting.retain(|(other, there)| !is_it(other, there));
         if let Some(running) = self.running.take_if(|running| is_it(&running.call, &running.name)) {
@@ -127,15 +131,8 @@ impl Papers {
             return;
         }
         let papers = &desk.pages[&call].papers;
-        let free = |name: &str, is_taken: &dyn Fn(&Paper, &str) -> bool| {
-            let (name, end) = name.rsplit_once('.').unwrap_or((name, ""));
-            free_name(name, &format!(".{end}"), |name| papers.iter().any(|paper| is_taken(paper, name)))
-        };
-        paper.name = free(&paper.name, &|other, name| other.name == name);
-        if let Some(written) = &mut paper.written {
-            written.name =
-                free(&written.name, &|other, name| other.written.as_ref().is_some_and(|other| other.name == name));
-        }
+        let (name, end) = paper.name.rsplit_once('.').unwrap_or((&paper.name, ""));
+        paper.name = free_name(name, &format!(".{end}"), |name| papers.iter().any(|paper| paper.name == name));
         self.wait(call, &paper);
         desk.save_paper(call, paper);
     }

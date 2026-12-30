@@ -434,7 +434,7 @@ impl<P: Parts> Calls<P> {
             Wish::Draft(call, asked) => self.papers.write(call, &asked, &mut self.desk),
             Wish::Board(call, asked) => self.papers.draw(call, &asked, &mut self.desk),
             Wish::EditBoard(call, name, step) => self.papers.change(call, &name, &step, &mut self.desk),
-            Wish::EditDraft(call, name, text) => self.papers.edit(call, &name, &text, &mut self.desk),
+            Wish::EditDraft(call, name, text) => self.papers.edit(call, &name, text.as_deref(), &mut self.desk),
             Wish::DraftAgain(call, name) => self.papers.again(call, &name, &mut self.desk),
             Wish::DeleteDraft(call, name) => self.papers.delete(call, &name, &mut self.desk),
             Wish::KeepDraft(call, paper) => self.papers.bring_back(call, *paper, &mut self.desk),
@@ -575,12 +575,8 @@ impl<P: Parts> Desk<P> {
         if !self.pages.contains_key(&call) {
             let page = self.write("a Call can't be opened", |store| load(store, call));
             self.pages.extend(page.map(|mut page| {
-                // A crash can come in the middle of a text on a whiteboard. What is there of it stays.
-                for paper in &mut page.papers {
-                    if let Sheet::Board(board) = &mut paper.sheet {
-                        let _ = step::Step::default().apply_to(board);
-                    }
-                }
+                // A crash can come in the middle of a text. What is there of it stays.
+                page.papers.iter_mut().for_each(Paper::end_typing);
                 (call, page)
             }));
         }

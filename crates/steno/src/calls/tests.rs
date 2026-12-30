@@ -355,7 +355,7 @@ fn a_document_hides_names_from_a_service_and_keeps_what_the_owner_wrote() {
     assert_eq!((paper(&room).name.as_str(), paper(&room).work), ("a mail to Sam.md", Work::Done));
     assert!(paper(&room).sheet.text().contains("Pieter Jansen"), "{}", paper(&room).sheet.text());
 
-    room.wish(Wish::EditDraft(call, "a mail to Sam.md".into(), "Hello Sam,\n\nWe meet.".into()));
+    edit(&mut room, call, "a mail to Sam.md", "Hello Sam,\n\nWe meet.");
     room.wish(Wish::Stop);
     room.wait(seconds(10));
     assert_eq!(room.page(call).papers[0].sheet.text(), "Hello Sam,\n\nWe meet.\n");
@@ -490,6 +490,83 @@ fn a_document_from_before_there_were_whiteboards_still_opens() {
     assert!(matches!(paper.sheet, Sheet::Document(_)) && paper.hidden.len() == 1);
 }
 
+/// Changes a document as the owner does: they open the editor, type, and are done.
+fn edit(room: &mut Room, call: CallId, name: &str, text: &str) {
+    for text in [Some(text.to_owned()), None] {
+        room.wish(Wish::EditDraft(call, name.into(), text));
+    }
+}
+
+/// Reads everything that an agent can get about this Call, over the real socket.
+fn read_as_agent(room: &Room, call: CallId) -> String {
+    use crate::agents::{Agents, Settings};
+    use steno_mcp::{Ask, ask};
+    let calls = room.calls.as_ref().unwrap();
+    let (socket, log) = (room.folder.path().join("s"), room.folder.path().join("agents.log"));
+    let settings = Settings { key: Some("key".into()), hides: vec![steno_redact::Kind::Card], ..Settings::default() };
+    let sender = std::sync::mpsc::channel().0;
+    let _agents = Agents::new(calls.desk.store.share().unwrap(), socket.clone(), sender, Log::to(log), settings);
+    let list = ask(&socket, "key", &Ask::ListCalls { from: None }).unwrap();
+    let listed: serde_json::Value = serde_json::from_str(&list[0]).unwrap();
+    let mut all = list;
+    for what in listed[0]["documents"].as_array().unwrap() {
+        let read = Ask::Read { call: call.0, what: what.as_str().unwrap().into(), from: None };
+        all.extend(ask(&socket, "key", &read).unwrap());
+    }
+    all.join("\n")
+}
+
+/// Nobody can tell that the first 15 digits are private, so nobody gets those either.
+#[test]
+fn a_card_number_that_the_owner_types_in_a_document_goes_nowhere() {
+    const CARD: &str = "4111 1111 1111 1111";
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.settings.hides = vec![steno_redact::Kind::Card];
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    from_agent(&mut room, call, "from an agent", "Hi").unwrap();
+    let names = ["a mail to Sam.md", "from an agent.md"];
+    let text = |room: &Room, name: &str| {
+        let seen = room.seen.as_ref().unwrap();
+        seen.papers.iter().find(|paper| paper.name == name).unwrap().sheet.text()
+    };
+    let before = names.map(|name| text(&room, name));
+    let mut out = String::new();
+    for end in 0..=CARD.len() {
+        for (name, before) in names.iter().zip(&before) {
+            let typed = format!("{before}Pay with {}", &CARD[..end]);
+            room.wish(Wish::EditDraft(call, (*name).into(), Some(typed.clone())));
+            assert_eq!(text(&room, name), typed, "the owner sees it");
+        }
+        out += &read_as_agent(&room, call);
+        // The models go on during that.
+        if end % 5 == 0 {
+            room.talk("", "and then lunch on friday with the team ... ... ...", "");
+            room.wait(seconds(60));
+        }
+    }
+    assert!(out.contains("in its words") && !out.contains("Pay with"), "an agent gets what was there before");
+    for name in names {
+        room.wish(Wish::EditDraft(call, name.into(), None));
+        assert!(text(&room, name).contains(CARD));
+    }
+    room.talk("at ten on friday ... ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    out += &read_as_agent(&room, call);
+    assert_eq!(out.matches("Pay with [payment card 1]").count(), 2, "{out}");
+    let asked = room.fake().asked.join("\n");
+    assert!(asked.contains("Pay with [payment card 1]"), "a model goes on with the whole text");
+    for all in [out, asked] {
+        assert!(!all.contains("41") && !all.contains("4 1") && !all.contains("with 4"), "{all}");
+    }
+}
+
 /// Sends a document as an agent does.
 fn from_agent(room: &mut Room, call: CallId, name: &str, text: &str) -> Result<(), String> {
     let (answer, answered) = std::sync::mpsc::channel();
@@ -542,7 +619,7 @@ fn a_document_from_an_agent_is_new_and_no_model_changes_it() {
     assert_eq!(written(&page, "x.md").as_deref(), Some("in its words"));
     // The owner can still change it.
     room.wish(Wish::Open(call));
-    room.wish(Wish::EditDraft(call, "x.md".into(), "Mine".into()));
+    edit(&mut room, call, "x.md", "Mine");
     assert_eq!(room.page(call).papers.iter().filter(|paper| paper.sheet.text() == "Mine\n").count(), 1);
     assert_eq!(written(&room.page(call), "x.md"), None, "it isn't what the agent wrote any more");
 
@@ -592,9 +669,6 @@ fn a_deleted_document_can_be_brought_back() {
     let texts: Vec<_> = page.papers.iter().map(|paper| paper.sheet.text()).collect();
     assert_eq!(texts.iter().filter(|text| *text == "Another\n").count(), 2);
     assert!(texts.iter().any(|text| text.contains("friday")), "{texts:?}");
-    let mut known: Vec<_> = page.papers.iter().filter_map(|paper| Some(&paper.written.as_ref()?.name)).collect();
-    known.dedup();
-    assert_eq!(known.len(), 2, "an agent can tell them apart too");
 }
 
 #[test]
@@ -1259,7 +1333,7 @@ fn what_the_owner_writes_on_a_full_disk_is_kept_later() {
     let before = files(&folder);
     disk.fill();
     room.wish(Wish::AddNote(call, steno_notes::Kind::ToDo, "Call Sam".into()));
-    room.wish(Wish::EditDraft(call, "a mail to Sam.md".into(), "Hello Sam".into()));
+    edit(&mut room, call, "a mail to Sam.md", "Hello Sam");
     room.wish(Wish::Title(call, "Plans".into()));
     room.wish(Wish::Name(call, SpeakerId { source: SourceId(1), number: 0 }, "Noor".into()));
     room.wish(Wish::Close(call));
