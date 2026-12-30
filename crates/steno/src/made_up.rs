@@ -1,6 +1,10 @@
 //! What the tests of the Engine make up: people who talk in tones, a key store and a tiny disk.
 //!
 //! Every word is a tone of its own. So the words that a model "hears" prove which sound it got.
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Role, TestAppContext, Window,
+    test::{ElementSnapshot, TestQueryExt, TestWindowExt},
+};
 use std::{
     fs,
     path::PathBuf,
@@ -122,4 +126,49 @@ impl Drop for Disk {
     fn drop(&mut self) {
         let _ = Command::new("hdiutil").args(["detach", "-force"]).arg(self.path()).output();
     }
+}
+
+/// Somebody who uses a window with the keyboard and the mouse.
+pub struct Hands(pub AnyWindowHandle);
+
+impl Hands {
+    /// Does one thing and lets the app answer, as between two key presses.
+    pub fn step<T>(&self, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App) -> T) -> T {
+        let result = cx.update_window(self.0, |_, window, cx| act(window, cx)).unwrap();
+        cx.run_until_parked();
+        cx.update_window(self.0, |_, window, cx| window.render_frame(cx)).unwrap();
+        result
+    }
+
+    pub fn press(&self, key: &str, cx: &mut TestAppContext) {
+        self.step(cx, |window, cx| window.press(key, cx));
+    }
+
+    pub fn elements(&self, cx: &mut TestAppContext) -> Vec<ElementSnapshot> {
+        self.step(cx, |window, _| window.elements())
+    }
+
+    /// Goes to a control the way the keyboard does.
+    pub fn tab_to(&self, name: &str, cx: &mut TestAppContext) {
+        for _ in 0..60 {
+            if self.elements(cx).iter().any(|element| element.label() == Some(name) && has_focus(element)) {
+                return;
+            }
+            self.press("tab", cx);
+        }
+        panic!("Tab never reaches {name}");
+    }
+}
+
+pub fn has_focus(element: &ElementSnapshot) -> bool {
+    element.try_focused() == Ok(Some(true))
+}
+
+pub fn is_control(element: &ElementSnapshot) -> bool {
+    matches!(
+        element.role(),
+        Some(
+            Role::Button | Role::Switch | Role::Tab | Role::TextInput | Role::SearchInput | Role::Link | Role::CheckBox
+        )
+    )
 }

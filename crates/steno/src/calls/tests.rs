@@ -229,7 +229,7 @@ fn what_the_owner_did_is_there_after_a_crash() {
     let notes = room.page(call).notes;
     let mut line = notes.lines().iter().find(|line| line.text == "Meet on friday").expect("a decision").clone();
     line.text = "Meet on friday at ten".into();
-    room.wish(Wish::EditNote(call, line));
+    room.wish(Wish::EditNote(call, Box::new(line)));
     let sam = notes.lines().iter().find(|line| line.text == "Call Sam").unwrap().id;
     room.wish(Wish::RemoveNote(call, sam));
     let notes = room.page(call).notes;

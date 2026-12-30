@@ -1,0 +1,127 @@
+//! A document that the owner asked for. A model writes it, and the owner can change every word.
+use super::{Look, pane};
+use crate::{
+    calls::{Change, Page, Paper, Wish, Work},
+    look::{BODY, push},
+    state::{Action, Steno},
+};
+use gpui_kit::{
+    base::dock::PanelEvent,
+    component::{
+        Sizable,
+        button::Button,
+        clipboard::Clipboard,
+        input::{InputEvent, Textarea, TextareaState},
+        scroll::ScrollableElement,
+        text::{TextView, TextViewStyle},
+    },
+    prelude::FluentBuilder,
+    *,
+};
+
+pub struct PaperPane {
+    steno: Steno,
+    page: Entity<Page>,
+    name: String,
+    /// The text while the owner changes it.
+    editor: Option<(Entity<TextareaState>, Subscription)>,
+    focus: FocusHandle,
+    _changes: Subscription,
+}
+
+impl PaperPane {
+    pub fn new(steno: Steno, page: Entity<Page>, name: String, cx: &mut Context<Self>) -> Self {
+        let changes = cx.subscribe(&page, |this, _, change: &Change, cx| {
+            if matches!(change, Change::Opened(_)) || matches!(change, Change::Paper(paper) if paper.name == this.name)
+            {
+                cx.notify();
+            }
+        });
+        Self { steno, page, name, editor: None, focus: cx.focus_handle(), _changes: changes }
+    }
+
+    fn paper<'a>(&self, cx: &'a App) -> Option<&'a Paper> {
+        self.page.read(cx).papers.iter().find(|paper| paper.name == self.name)
+    }
+
+    fn heading(&self) -> SharedString {
+        self.name.trim_end_matches(".md").to_owned().into()
+    }
+
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.paper(cx).map(|paper| paper.draft.text()).unwrap_or_default();
+        let editor = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+        // Every change is kept at once, so closing the window loses nothing.
+        let typed = cx.subscribe(&editor, |this, editor, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let (call, text) = (this.page.read(cx).id, editor.read(cx).value().to_string());
+                this.steno.clone().send(Action::Call(Wish::EditDraft(call, this.name.clone(), text)), cx);
+            }
+        });
+        self.editor = Some((editor, typed));
+        cx.notify();
+    }
+
+    fn controls(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let paper = self.paper(cx)?;
+        let (look, text) = (Look::of(cx), paper.draft.text());
+        let is_writing = matches!(paper.work, Work::Waits | Work::Runs);
+        let button = |id: &'static str, label| Button::new(id).xsmall().text_size(px(BODY)).label(label);
+        let edit = match self.editor {
+            None => button("edit", "Edit").on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
+            Some(_) => button("done", "Done").on_click(cx.listener(|this, _, _, cx| {
+                this.editor = None;
+                cx.notify();
+            })),
+        };
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pr(px(4.))
+            .when(is_writing, |all| all.child(look.caption("Writing…")));
+        let has_text = !text.is_empty();
+        (has_text || is_writing).then(|| {
+            controls.when(has_text, |all| {
+                all.child(Clipboard::new("copy draft").xsmall().accessibility_label("Copy the draft").value(text))
+                    .child(edit)
+            })
+        })
+    }
+}
+
+impl EventEmitter<PanelEvent> for PaperPane {}
+
+impl Focusable for PaperPane {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+pane!(PaperPane, "Draft", |this| this.heading(), |this, cx| this.controls(cx));
+
+impl Render for PaperPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let all = div().id("draft").role(Role::Region).aria_label(self.heading()).track_focus(&self.focus).size_full();
+        if let Some((editor, _)) = &self.editor {
+            let editor =
+                Textarea::new(editor).appearance(false).h_full().text_size(px(BODY)).aria_label("Text of the draft");
+            return all.px(px(8.)).pb(px(8.)).child(editor).into_any_element();
+        }
+        let Some(paper) = self.paper(cx) else { return all.into_any_element() };
+        let failed = (paper.work == Work::Failed).then(|| {
+            let again = Wish::DraftAgain(self.page.read(cx).id, self.name.clone());
+            let steno = self.steno.clone();
+            let again =
+                push("again", "Try Again").on_click(move |_, _, cx| steno.send(Action::Call(again.clone()), cx));
+            Look::of(cx).row("It couldn't be written", "", [again.into_any_element()])
+        });
+        let text = TextView::markdown("text", paper.draft.text()).selectable(true);
+        // A heading as large as the kit's shouts in a pane.
+        let text =
+            text.style(TextViewStyle::default().heading_font_size(|level, _| px(if level == 1 { 17. } else { 14. })));
+        let page = div().flex().flex_col().gap(px(12.)).px(px(20.)).pt(px(10.)).pb(px(20.)).max_w(px(720.));
+        all.overflow_y_scrollbar().child(page.children(failed).child(text)).into_any_element()
+    }
+}

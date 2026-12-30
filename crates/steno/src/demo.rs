@@ -1,4 +1,6 @@
 //! Made-up data and answers, to look at the app without its Engine. Nothing here touches the Mac.
+pub mod calls;
+
 use crate::{
     engine::new_installation,
     models::{self, Package},
@@ -6,7 +8,12 @@ use crate::{
 };
 use gpui_kit::{App, Entity};
 use jiff::{ToSpan, ZonedDateTime, civil::time};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+use steno_core::call::Phase;
+use steno_store::CallId;
 
 pub fn state() -> State {
     use Switch::*;
@@ -17,7 +24,8 @@ pub fn state() -> State {
         set: set.iter().copied().collect(),
     };
     let dictated = |app: &str, inserted| Kind::Dictated { app: app.into(), inserted };
-    let call = |title: &str, minutes, speakers: &[&str]| Kind::Call {
+    let call = |id, title: &str, minutes, speakers: &[&str]| Kind::Call {
+        id: CallId(id),
         title: title.into(),
         minutes,
         speakers: speakers.iter().map(|name| name.to_string()).collect(),
@@ -43,7 +51,7 @@ pub fn state() -> State {
             0,
             11,
             0,
-            call("Garden plans", 42, &["Noor", "Sam", "You"]),
+            call(1, "Garden plans", 42, &["Noor", "Sam", "You"]),
             "Noor: so if we uh if we put the beds along the wall we keep the path free\nSam: yeah and the and the compost goes behind the shed\nYou: then I'll order wood for three beds",
             Some(
                 "Noor: If we put the beds along the wall, we keep the path free.\nSam: And the compost goes behind the shed.\nYou: Then I'll order wood for three beds.",
@@ -72,7 +80,7 @@ pub fn state() -> State {
             6,
             13,
             30,
-            call("Rehearsal", 7, &["Speaker 1", "Speaker 2"]),
+            call(2, "Rehearsal", 7, &["Speaker 1", "Speaker 2"]),
             "Speaker 1: again from the bridge\nSpeaker 2: okay but uh slower this time",
             Some("Speaker 1: Again from the bridge.\nSpeaker 2: Okay, but slower this time."),
         ),
@@ -133,9 +141,25 @@ pub fn state() -> State {
         server: Server::Automatic,
         about_me: "I write short messages, in Dutch with friends and in English at work.".into(),
         call_folder: None,
+        call_apps: [("com.microsoft.teams2", "Teams", true), ("com.apple.Safari", "Safari", false)]
+            .map(|(id, name, is_in_call)| CallApp { id: id.into(), name: name.into(), is_in_call })
+            .into(),
+        drafts: Some(Service::ClaudeCode),
         keep: [(Kept::DictatedText, 90), (Kept::DictatedSound, 7), (Kept::CallSound, 30), (Kept::Writing, 90)].into(),
         stored_bytes: 48_300_000,
         ..State::default()
+    }
+}
+
+/// A Call that has recorded for some minutes.
+pub fn call_now() -> crate::calls::Now {
+    crate::calls::Now {
+        id: CallId(3),
+        title: "Teams".into(),
+        started_at: SystemTime::now() - Duration::from_secs(12 * 60 + 41),
+        phase: Phase::Recording,
+        muted_by: None,
+        offers_mute: true,
     }
 }
 
@@ -165,6 +189,9 @@ pub fn bar(name: &str) -> Option<Bar> {
 
 /// Answers an action the way the Engine would, without doing anything.
 pub fn answer(state: &Entity<State>, shown: &Entity<Shown>, action: Action, cx: &mut App) {
+    if let Action::Call(wish) = action {
+        return calls::answer(state, wish, cx);
+    }
     if matches!(action, Action::CloseBar | Action::Correct(_)) {
         shown.update(cx, |shown, cx| {
             shown.bar = None;

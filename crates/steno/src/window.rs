@@ -21,6 +21,8 @@ mod settings;
 mod setup;
 mod words;
 
+pub use home::day_name;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Home,

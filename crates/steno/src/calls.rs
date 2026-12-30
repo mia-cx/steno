@@ -331,7 +331,7 @@ impl<P: Parts> Desk<P> {
                     notes.add(kind, &text);
                 })?,
             ),
-            Wish::EditNote(call, line) => (call, self.notes(call, |notes| notes.edit(line))?),
+            Wish::EditNote(call, line) => (call, self.notes(call, |notes| notes.edit(*line))?),
             Wish::RemoveNote(call, line) => (call, self.notes(call, |notes| notes.remove(line))?),
             _ => return None,
         };

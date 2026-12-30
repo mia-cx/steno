@@ -1,32 +1,36 @@
 //! The menu bar item. Every line says how things are now, and a check mark means that a Mode is on.
-use crate::state::{Action, AppSwitch, Mode, State, Switch};
+use crate::{
+    call_window::running,
+    calls::Wish,
+    state::{Action, AppSwitch, CallApp, Mode, State, Switch},
+};
 use futures::channel::mpsc::UnboundedSender;
 use std::sync::Arc;
+use steno_core::call::MutedBy;
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
     menu::{
-        CheckMenuItem, Menu, MenuEvent, PredefinedMenuItem,
+        CheckMenuItem, Menu, MenuEvent, PredefinedMenuItem, Submenu,
         accelerator::{Accelerator, Code, Modifiers},
     },
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Line {
     Mode(Mode),
-    Call,
+    /// Starts a Call with this app at once, because it is in a call.
+    StartWith(CallApp),
+    /// Starts a Call with an app, or with only the microphone. These have a menu of their own.
+    Start(Option<CallApp>),
+    OpenCall,
+    Mute,
+    EndCall,
     App,
     Permission,
     Open,
     Settings,
     Quit,
 }
-
-const GROUPS: [&[Line]; 4] = [
-    &[Line::Mode(Mode::Talk), Line::Mode(Mode::Call), Line::Mode(Mode::Tab)],
-    &[Line::Call, Line::App],
-    &[Line::Permission],
-    &[Line::Open, Line::Settings, Line::Quit],
-];
 
 #[derive(Debug, PartialEq)]
 pub struct Shown {
@@ -35,22 +39,41 @@ pub struct Shown {
     pub checked: bool,
 }
 
-impl Line {
-    fn all() -> impl Iterator<Item = Self> {
-        GROUPS.into_iter().flatten().copied()
+/// The lines that there are now, with a line between the groups.
+fn groups(state: &State) -> Vec<Vec<Line>> {
+    let mut modes = vec![Line::Mode(Mode::Talk), Line::Mode(Mode::Call), Line::Mode(Mode::Tab)];
+    let mut second = Vec::new();
+    let has = |mode| !state.later.contains(&mode);
+    if let Some(call) = &state.call {
+        // Turning Call off by accident would end a recording, so that takes End Call.
+        modes.retain(|line| *line != Line::Mode(Mode::Call));
+        second.push(Line::OpenCall);
+        second.extend(call.offers_mute.then_some(Line::Mute));
+        second.push(Line::EndCall);
+    } else if has(Mode::Call) && state.is_on(Switch::Mode(Mode::Call)) {
+        second.extend(state.call_apps.first().filter(|app| app.is_in_call).cloned().map(Line::StartWith));
+        second.extend(state.call_apps.iter().cloned().map(|app| Line::Start(Some(app))));
+        second.push(Line::Start(None));
     }
+    second.extend(has(Mode::Tab).then_some(Line::App));
+    vec![modes, second, vec![Line::Permission], vec![Line::Open, Line::Settings, Line::Quit]]
+}
 
-    pub fn shown(self, state: &State) -> Shown {
+impl Line {
+    pub fn shown(&self, state: &State) -> Shown {
         let line = |text: String, enabled| Shown { text, enabled, checked: false };
         match self {
-            // Turning Call off by accident would end a recording, so that takes End Call first.
             Self::Mode(mode) => Shown {
-                text: format!("{}: {}", mode.name(), state.status(mode)),
-                enabled: !(state.later.contains(&mode) || mode == Mode::Call && state.in_call()),
-                checked: state.is_on(Switch::Mode(mode)),
+                text: format!("{}: {}", mode.name(), state.status(*mode)),
+                enabled: !state.later.contains(mode),
+                checked: state.is_on(Switch::Mode(*mode)),
             },
-            Self::Call if state.in_call() => line("End Call".into(), true),
-            Self::Call => line("Start Call".into(), state.status(Mode::Call) == "Not Recording"),
+            Self::StartWith(app) => line(format!("Start Call with {}", app.name), true),
+            Self::Start(Some(app)) => line(app.name.clone(), true),
+            Self::Start(None) => line("Only the Microphone".into(), true),
+            Self::OpenCall => line("Open Call".into(), true),
+            Self::Mute => Shown { checked: is_muted(state), ..line("Mute in Call".into(), true) },
+            Self::EndCall => line("End Call".into(), true),
             Self::App => match state.front.as_ref().and_then(|id| state.app(id)) {
                 Some(app) if state.app_does(app, AppSwitch::Suggest) => {
                     line(format!("Turn Off Tab in {}", app.name), true)
@@ -66,20 +89,15 @@ impl Line {
         }
     }
 
-    /// Whether this version has what the line is for.
-    fn is_here(self, state: &State) -> bool {
-        match self {
-            Self::Call => !state.later.contains(&Mode::Call),
-            Self::App => !state.later.contains(&Mode::Tab),
-            _ => true,
-        }
-    }
-
     /// What choosing a line asks for. `None` for the lines that open a window or quit.
-    pub fn action(self, state: &State) -> Option<Action> {
+    pub fn action(&self, state: &State) -> Option<Action> {
         match self {
-            Self::Mode(mode) => Some(Action::Set(Switch::Mode(mode), !state.is_on(Switch::Mode(mode)))),
-            Self::Call => Some(if state.in_call() { Action::EndCall } else { Action::StartCall }),
+            Self::Mode(mode) => Some(Action::Set(Switch::Mode(*mode), !state.is_on(Switch::Mode(*mode)))),
+            Self::StartWith(app) => Some(start(Some(app))),
+            Self::Start(app) => Some(start(app.as_ref())),
+            Self::OpenCall => Some(Action::Call(Wish::Open(state.call.as_ref()?.id))),
+            Self::Mute => Some(Action::Call(Wish::Mute(!is_muted(state)))),
+            Self::EndCall => Some(Action::Call(Wish::Stop)),
             Self::App => {
                 let app = state.app(state.front.as_ref()?)?;
                 Some(Action::SetApp(app.id.clone(), AppSwitch::Suggest, !state.app_does(app, AppSwitch::Suggest)))
@@ -89,9 +107,19 @@ impl Line {
     }
 }
 
+fn is_muted(state: &State) -> bool {
+    state.call.as_ref().is_some_and(|call| call.muted_by == Some(MutedBy::Steno))
+}
+
+pub fn start(app: Option<&CallApp>) -> Action {
+    Action::Call(Wish::Start(app.map(|app| (app.id.clone(), app.name.clone()))))
+}
+
 pub struct StenoMenu {
+    lines: Vec<Vec<Line>>,
     items: Vec<(Line, CheckMenuItem)>,
-    _tray: TrayIcon,
+    tray: TrayIcon,
+    send: UnboundedSender<Line>,
 }
 
 /// Three lines of text, the last one shorter.
@@ -108,38 +136,20 @@ fn icon() -> Icon {
 
 impl StenoMenu {
     pub fn new(state: &State, send: UnboundedSender<Line>) -> Self {
-        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            if let Some(line) = event.id.0.parse().ok().and_then(|index| Line::all().nth(index)) {
-                let _ = send.unbounded_send(line);
-            }
-        })));
-        let menu = Menu::new();
-        let mut items = vec![];
-        let mut lines = Line::all().enumerate();
-        for group in GROUPS {
-            let group: Vec<_> = lines.by_ref().take(group.len()).filter(|(_, line)| line.is_here(state)).collect();
-            if !items.is_empty() && !group.is_empty() {
-                menu.append(&PredefinedMenuItem::separator()).expect("a line");
-            }
-            for (index, line) in group {
-                let key = match line {
-                    Line::Settings => Some(Code::Comma),
-                    Line::Quit => Some(Code::KeyQ),
-                    _ => None,
-                };
-                let key = key.map(|key| Accelerator::new(Modifiers::META, key));
-                let item = CheckMenuItem::with_id(index.to_string(), "", true, false, key);
-                menu.append(&item).expect("a menu item");
-                items.push((line, item));
-            }
-        }
-        let tray = TrayIconBuilder::new().with_icon_templated(icon()).with_tooltip("Steno").with_menu(Box::new(menu));
-        let menu = Self { items, _tray: tray.build().expect("menu bar item") };
+        let tray = TrayIconBuilder::new().with_icon_templated(icon()).with_tooltip("Steno");
+        let tray = tray.build().expect("menu bar item");
+        let mut menu = Self { lines: Vec::new(), items: Vec::new(), tray, send };
         menu.refresh(state);
         menu
     }
 
-    pub fn refresh(&self, state: &State) {
+    /// Says how things are now. The menu is only made anew when it gets other lines.
+    pub fn refresh(&mut self, state: &State) {
+        let lines = groups(state);
+        if lines != self.lines {
+            self.lines = lines;
+            self.build();
+        }
         for (line, item) in &self.items {
             let shown = line.shown(state);
             // The menu library drops a single `&`, which Windows uses to mark a letter.
@@ -147,6 +157,58 @@ impl StenoMenu {
             item.set_enabled(shown.enabled);
             item.set_checked(shown.checked);
         }
+        self.show_time(state);
+    }
+
+    /// How long the Call takes, beside the icon.
+    pub fn show_time(&self, state: &State) {
+        let time = state.call.as_ref().map(|call| {
+            let time = running(call.started_at.elapsed().unwrap_or_default());
+            if call.muted_by.is_some() { format!("Muted {time}") } else { time }
+        });
+        self.tray.set_title(time);
+    }
+
+    fn build(&mut self) {
+        let all: Vec<Line> = self.lines.concat();
+        let send = self.send.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            if let Some(line) = event.id.0.parse().ok().and_then(|index: usize| all.get(index)) {
+                let _ = send.unbounded_send(line.clone());
+            }
+        })));
+        let (menu, start) = (Menu::new(), Submenu::new("Start Call", true));
+        let has_likely = self.lines.concat().iter().any(|line| matches!(line, Line::StartWith(_)));
+        start.set_text(if has_likely { "Start Other Call" } else { "Start Call" });
+        self.items.clear();
+        let mut index = 0;
+        for group in self.lines.iter().filter(|group| !group.is_empty()) {
+            if index > 0 {
+                menu.append(&PredefinedMenuItem::separator()).expect("a line");
+            }
+            for line in group {
+                let key = match line {
+                    Line::Settings => Some(Code::Comma),
+                    Line::Quit => Some(Code::KeyQ),
+                    _ => None,
+                };
+                let key = key.map(|key| Accelerator::new(Modifiers::META, key));
+                let item = CheckMenuItem::with_id(index.to_string(), "", true, false, key);
+                if matches!(line, Line::Start(_)) {
+                    if start.items().is_empty() {
+                        menu.append(&start).expect("a menu in the menu");
+                    } else if *line == Line::Start(None) {
+                        start.append(&PredefinedMenuItem::separator()).expect("a line");
+                    }
+                    start.append(&item).expect("a menu item");
+                } else {
+                    menu.append(&item).expect("a menu item");
+                }
+                self.items.push((line.clone(), item));
+                index += 1;
+            }
+        }
+        self.tray.set_menu(Some(Box::new(menu)));
     }
 }
 
@@ -156,7 +218,13 @@ mod tests {
     use crate::{demo, state::Permission};
 
     fn texts(state: &State) -> Vec<String> {
-        Line::all().map(|line| line.shown(state).text).collect()
+        groups(state).concat().iter().map(|line| line.shown(state).text).collect()
+    }
+
+    fn choose(state: &mut State, text: &str) {
+        let lines = groups(state).concat();
+        let line = lines.iter().find(|line| line.shown(state).text == text).expect("a line");
+        state.apply(line.action(state).unwrap());
     }
 
     #[test]
@@ -166,31 +234,38 @@ mod tests {
             "Talk: Ready, Hold ⌥Space",
             "Call: Not Recording",
             "Tab: Ready",
-            "Start Call",
+            "Start Call with Teams",
+            "Teams",
+            "Safari",
+            "Only the Microphone",
             "Turn Off Tab in Mail",
             "Permissions Granted",
         ];
-        assert_eq!(texts(&state)[..6], start);
-        for line in [Line::Mode(Mode::Talk), Line::Call, Line::App] {
-            state.apply(line.action(&state).unwrap());
-        }
+        assert_eq!(texts(&state)[..9], start);
+        choose(&mut state, start[0]);
+        choose(&mut state, start[7]);
         state.granted.remove(&Permission::Apps);
+        state.call = Some(demo::call_now());
         let after = [
             "Talk: Turned Off",
-            "Call: Recording",
             "Tab: Needs Permission",
+            "Open Call",
+            "Mute in Call",
             "End Call",
             "Turn On Tab in Mail",
             "Fix Missing Permission…",
         ];
-        assert_eq!(texts(&state)[..6], after);
-        assert!(!Line::Mode(Mode::Call).shown(&state).enabled);
+        assert_eq!(texts(&state)[..7], after);
+        // A Mode that is off starts nothing.
+        state.call = None;
+        state.apply(Action::Set(Switch::Mode(Mode::Call), false));
+        assert!(!texts(&state).contains(&"Start Call with Teams".into()));
     }
 
     #[test]
     fn choosing_a_line_twice_changes_nothing() {
         let before = demo::state();
-        for line in Line::all() {
+        for line in groups(&before).concat() {
             let mut state = before.clone();
             for _ in 0..2 {
                 if let Some(action) = line.action(&state) {

@@ -48,13 +48,11 @@ pub enum Change {
     Opened(Box<Page>),
     Heard(SourceId, Update),
     Cleaned(TurnId, String),
-    Joined(Source),
     Speakers(Speakers),
     Gap(Gap),
     Notes(Box<Notes>),
     /// This one is new, or another version of the one with the same name.
     Paper(Paper),
-    NoPaper(String),
     Title(String),
     Status(Option<Status>),
 }
@@ -72,11 +70,6 @@ impl Page {
                 self.transcripts.entry(source).or_default().apply(update);
             }
             Change::Cleaned(turn, text) => drop(self.cleaned.insert(turn, text)),
-            Change::Joined(source) => {
-                if self.sources.iter().all(|there| there.id != source.id) {
-                    self.sources.push(source);
-                }
-            }
             Change::Speakers(speakers) => self.speakers = speakers,
             Change::Gap(gap) => {
                 let place = self.gaps.partition_point(|there| there.gap.start <= gap.gap.start);
@@ -87,7 +80,6 @@ impl Page {
                 Some(there) => *there = paper,
                 None => self.papers.push(paper),
             },
-            Change::NoPaper(name) => self.papers.retain(|paper| paper.name != name),
             Change::Title(title) => self.title = title,
             Change::Status(status) => self.status = status,
         }
@@ -97,6 +89,13 @@ impl Page {
         if !self.people.contains(&speaker) {
             self.people.push(speaker);
         }
+    }
+
+    /// A turn that is finished, or still grows.
+    pub fn turn(&self, id: TurnId) -> Option<&Turn> {
+        let there = self.transcripts.get(&id.source)?;
+        let finished = there.turns.binary_search_by_key(&id.number, |turn| turn.id.number);
+        finished.ok().map(|at| &there.turns[at]).or(there.growing.as_ref().filter(|turn| turn.id == id))
     }
 
     pub fn source(&self, id: SourceId) -> Option<&Source> {

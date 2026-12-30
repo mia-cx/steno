@@ -2,16 +2,14 @@
 use super::{Main, Page};
 use crate::{
     demo, look,
+    made_up::{Hands, has_focus, is_control},
     state::{Action, Pairs, Shown, State, Steno, Switch},
 };
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Entity, Role, TestAppContext, Window, WindowOptions, open_window,
-    test::{ElementSnapshot, TestQueryExt, TestWindowExt},
-};
+use gpui_kit::{App, AppContext, Entity, Role, TestAppContext, WindowOptions, open_window, test::TestWindowExt};
 use std::collections::BTreeSet;
 
 struct Screen {
-    window: AnyWindowHandle,
+    hands: Hands,
     main: Entity<Main>,
     state: Entity<State>,
 }
@@ -34,53 +32,21 @@ fn screen(state: State, cx: &mut TestAppContext) -> Screen {
     });
     cx.run_until_parked();
     let (window, main) = futures::executor::block_on(opened).expect("a window");
-    Screen { window, main, state }
+    Screen { hands: Hands(window), main, state }
+}
+
+impl std::ops::Deref for Screen {
+    type Target = Hands;
+
+    fn deref(&self) -> &Hands {
+        &self.hands
+    }
 }
 
 impl Screen {
-    /// Does one thing and lets the app answer, as between two key presses.
-    fn step<T>(&self, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App) -> T) -> T {
-        let result = cx.update_window(self.window, |_, window, cx| act(window, cx)).unwrap();
-        cx.run_until_parked();
-        cx.update_window(self.window, |_, window, cx| window.render_frame(cx)).unwrap();
-        result
-    }
-
-    fn press(&self, key: &str, cx: &mut TestAppContext) {
-        self.step(cx, |window, cx| window.press(key, cx));
-    }
-
-    fn elements(&self, cx: &mut TestAppContext) -> Vec<ElementSnapshot> {
-        self.step(cx, |window, _| window.elements())
-    }
-
-    /// Goes to a control the way the keyboard does.
-    fn tab_to(&self, name: &str, cx: &mut TestAppContext) {
-        for _ in 0..60 {
-            if self.elements(cx).iter().any(|element| element.label() == Some(name) && has_focus(element)) {
-                return;
-            }
-            self.press("tab", cx);
-        }
-        panic!("Tab never reaches {name}");
-    }
-
     fn state(&self, cx: &TestAppContext) -> State {
         cx.read(|cx| self.state.read(cx).clone())
     }
-}
-
-fn has_focus(element: &ElementSnapshot) -> bool {
-    element.try_focused() == Ok(Some(true))
-}
-
-fn is_control(element: &ElementSnapshot) -> bool {
-    matches!(
-        element.role(),
-        Some(
-            Role::Button | Role::Switch | Role::Tab | Role::TextInput | Role::SearchInput | Role::Link | Role::CheckBox
-        )
-    )
 }
 
 #[gpui_kit::test]

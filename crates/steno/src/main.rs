@@ -1,9 +1,10 @@
 //! Steno: a menu bar app with one window and the bar for Talk.
 //!
 //! `--demo` fills it with made-up data, and `--demo <state>` also shows the bar (see `demo::bar`).
-//! `--demo first-start` is a new installation.
+//! `--demo first-start` is a new installation, and `--demo call-…` opens the window of a Call (see `demo::calls`).
 mod bar;
-#[allow(dead_code, reason = "the window of a Call comes next")]
+mod call_window;
+#[allow(dead_code, reason = "the Engine of a Call is joined next")]
 mod calls;
 mod demo;
 mod engine;
@@ -15,23 +16,28 @@ mod models;
 mod state;
 mod window;
 
+use call_window::CallWindow;
+use calls::{Change, Wish};
 use engine::{Engine, Folders, Input, Log, Update, mac::Mac};
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{component::theme::Theme, *};
 use menu::Line;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSProcessInfo};
-use state::{Shown, State, Steno};
+use state::{Action, Shown, State, Steno};
 use std::{
     cell::RefCell,
+    collections::HashMap,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc,
         mpsc::{Sender, channel},
     },
+    time::Duration,
 };
 use steno_mac::{Press, Shortcut, Shortcuts, permissions::Permissions};
-use steno_store::PasswordStore;
+use steno_store::{CallId, PasswordStore};
 use window::{Main, Page};
 
 actions!(steno, [Quit, OpenSettings, CloseWindow, Hide]);
@@ -60,18 +66,54 @@ fn show(window: &NSWindow) {
 struct Running {
     steno: Steno,
     window: Option<(AnyWindowHandle, Entity<Main>)>,
+    calls: HashMap<CallId, OpenCall>,
+}
+
+/// The window of a Call. Its page is there before the window is.
+struct OpenCall {
+    page: Entity<calls::Page>,
+    window: Option<(AnyWindowHandle, Entity<CallWindow>)>,
 }
 
 impl Global for Running {}
 
-/// Opens the window, or brings the open one forward. Steno has a Dock icon only while it is open.
-fn open(page: Page, cx: &mut App) {
-    base::apply_system_reduce_motion(cx);
-    let driven = is_driven();
-    if !driven {
+/// Steno has a Dock icon only while one of its windows is open.
+fn come_forward(cx: &mut App) {
+    if !is_driven() {
         cx.set_activation_policy(ActivationPolicy::Regular);
         cx.activate(true);
     }
+}
+
+fn step_back(cx: &mut App) {
+    let running = cx.global::<Running>();
+    if running.window.is_none() && running.calls.is_empty() {
+        cx.set_activation_policy(ActivationPolicy::Accessory);
+    }
+}
+
+fn options(title: String, normal: Size<Pixels>, smallest: Size<Pixels>, cx: &App) -> WindowOptions {
+    let driven = is_driven();
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, normal, cx))),
+        window_min_size: Some(smallest),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(12.), px(12.))),
+        }),
+        focus: !driven,
+        show: !driven,
+        inactive_frame_interval: None,
+        ..Default::default()
+    }
+}
+
+/// Opens the window, or brings the open one forward.
+fn open(page: Page, cx: &mut App) {
+    base::apply_system_reduce_motion(cx);
+    let driven = is_driven();
+    come_forward(cx);
     if let Some((window, main)) = cx.global::<Running>().window.clone() {
         let _ = window.update(cx, |_, window, cx| {
             main.update(cx, |main, cx| main.go(page, window, cx));
@@ -81,25 +123,13 @@ fn open(page: Page, cx: &mut App) {
         });
         return;
     }
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, NORMAL, cx))),
-        window_min_size: Some(SMALLEST),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Steno".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(12.), px(12.))),
-        }),
-        focus: !driven,
-        show: !driven,
-        inactive_frame_interval: None,
-        ..Default::default()
-    };
+    let options = options("Steno".into(), NORMAL, SMALLEST, cx);
     let steno = cx.global::<Running>().steno.clone();
     let opened = open_window(options, cx, move |window, cx| {
         window.observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
         window.on_window_should_close(cx, |_, cx| {
             cx.global_mut::<Running>().window = None;
-            cx.set_activation_policy(ActivationPolicy::Accessory);
+            step_back(cx);
             true
         });
         cx.new(|cx| Main::new(steno, page, window, cx))
@@ -113,6 +143,76 @@ fn open(page: Page, cx: &mut App) {
         anyhow::Ok(())
     })
     .detach_and_log_err(cx);
+}
+
+/// Changes what the window of a Call shows. [`Change::Opened`] opens that window, or brings it forward.
+fn change_call(call: CallId, change: Change, cx: &mut App) {
+    let open = cx.global::<Running>().calls.get(&call);
+    let window = open.and_then(|open| open.window.clone());
+    match (open.map(|open| open.page.clone()), change) {
+        (Some(page), change) => {
+            let is_asked_for = matches!(change, Change::Opened(_));
+            page.update(cx, |page, cx| {
+                page.apply(change.clone());
+                cx.emit(change);
+            });
+            if is_asked_for && let Some((window, _)) = window {
+                come_forward(cx);
+                let _ = window.update(cx, |_, window, _| {
+                    if !is_driven() {
+                        window.activate_window()
+                    }
+                });
+            }
+        }
+        (None, Change::Opened(page)) => open_call(*page, cx),
+        // Its window was closed a moment ago.
+        (None, _) => {}
+    }
+}
+
+/// What the window of this Call shows, when it is open.
+fn page_of(call: CallId, cx: &App) -> Option<Entity<calls::Page>> {
+    cx.global::<Running>().calls.get(&call).map(|open| open.page.clone())
+}
+
+fn open_call(page: calls::Page, cx: &mut App) {
+    base::apply_system_reduce_motion(cx);
+    come_forward(cx);
+    let id = page.id;
+    let options = options(page.title.clone(), call_window::NORMAL, call_window::SMALLEST, cx);
+    let page = cx.new(|_| page);
+    let steno = cx.global::<Running>().steno.clone();
+    cx.global_mut::<Running>().calls.insert(id, OpenCall { page: page.clone(), window: None });
+    let opened = open_window(options, cx, move |window, cx| {
+        window.observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
+        window.on_window_should_close(cx, move |_, cx| {
+            forget_call(id, cx);
+            true
+        });
+        cx.new(|cx| CallWindow::new(steno, page, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let opened = opened.await?;
+        if is_driven() {
+            opened.0.update(cx, |_, window, _| show(&bar::native(window)))?;
+        }
+        cx.update(|cx| {
+            if let Some(open) = cx.global_mut::<Running>().calls.get_mut(&id) {
+                open.window = Some(opened);
+            }
+        });
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+/// The Call goes on without its window.
+fn forget_call(call: CallId, cx: &mut App) {
+    cx.global_mut::<Running>().calls.remove(&call);
+    let steno = cx.global::<Running>().steno.clone();
+    steno.send(Action::Call(Wish::Close(call)), cx);
+    step_back(cx);
 }
 
 /// Joins the window with made-up answers.
@@ -196,20 +296,75 @@ struct Leaves(Sender<Input>);
 
 impl Global for Leaves {}
 
-/// Quits once the last sound is kept and the text that is on its way has landed. The window goes at once.
+/// Quits, but a Call only ends when the owner says so.
+fn ask_to_leave(cx: &mut App) {
+    let running = cx.global::<Running>();
+    let Some(call) = running.steno.state.read(cx).call.as_ref().map(|call| call.id) else { return leave(cx) };
+    let window = running.calls.get(&call).and_then(|open| open.window.clone());
+    let Some((window, _)) = window else {
+        // The question needs a window, and the one of the Call says what it is about.
+        let steno = running.steno.clone();
+        steno.send(Action::Call(Wish::Open(call)), cx);
+        cx.spawn(async move |cx| {
+            for _ in 0..20 {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let is_there = |cx: &mut App| {
+                    let calls = &cx.global::<Running>().calls;
+                    calls.get(&call).is_some_and(|open| open.window.is_some())
+                };
+                if cx.update(is_there) {
+                    return cx.update(ask_to_leave);
+                }
+            }
+        })
+        .detach();
+        return;
+    };
+    come_forward(cx);
+    let answer = window.update(cx, |_, window, cx| {
+        if !is_driven() {
+            window.activate_window();
+        }
+        window.prompt(PromptLevel::Warning, "End the call and quit Steno?", None, &["End and Quit", "Cancel"], cx)
+    });
+    let Ok(answer) = answer else { return };
+    cx.spawn(async move |cx| {
+        if answer.await == Ok(0) {
+            cx.update(leave);
+        }
+    })
+    .detach();
+}
+
+/// Quits once the last sound is kept and the text that is on its way has landed. The windows go at once.
 fn leave(cx: &mut App) {
     let Some(Leaves(engine)) = cx.try_global::<Leaves>() else { return cx.quit() };
     if engine.send(Input::Quit).is_err() {
         return cx.quit();
     }
-    close(cx);
-}
-
-fn close(cx: &mut App) {
-    if let Some((window, _)) = cx.global_mut::<Running>().window.take() {
-        cx.set_activation_policy(ActivationPolicy::Accessory);
+    let running = cx.global_mut::<Running>();
+    let calls = running.calls.drain().filter_map(|(_, open)| Some(open.window?.0));
+    let windows: Vec<_> = calls.chain(running.window.take().map(|(window, _)| window)).collect();
+    step_back(cx);
+    for window in windows {
         let _ = window.update(cx, |_, window, _| window.remove_window());
     }
+}
+
+/// Closes the window in front.
+fn close(cx: &mut App) {
+    let Some(front) = cx.active_window() else { return };
+    let running = cx.global_mut::<Running>();
+    if running.window.as_ref().is_some_and(|(window, _)| *window == front) {
+        running.window = None;
+        step_back(cx);
+    } else if let Some(call) =
+        running.calls.iter().find(|(_, open)| open.window.as_ref().is_some_and(|(it, _)| *it == front))
+    {
+        let call = *call.0;
+        forget_call(call, cx);
+    }
+    let _ = front.update(cx, |_, window, _| window.remove_window());
 }
 
 /// The keys that Steno takes from every other app. They belong to the main thread.
@@ -280,17 +435,31 @@ fn start(arguments: &[String], cx: &mut App) {
     let scene = arguments.get(1).map(String::as_str).unwrap_or_default();
     let steno = if is_demo { demo(scene, cx) } else { real(cx) };
     let state = steno.state.clone();
-    cx.set_global(Running { steno: steno.clone(), window: None });
+    cx.set_global(Running { steno: steno.clone(), window: None, calls: HashMap::new() });
 
     let (send, mut chosen) = mpsc::unbounded();
-    // The menu can't change its lines later, so it is made when it is known what this version has.
-    let mut menu = is_demo.then(|| menu::StenoMenu::new(state.read(cx), send.clone()));
+    // It appears once it is known what this version has.
+    let menu = Rc::new(RefCell::new(is_demo.then(|| menu::StenoMenu::new(state.read(cx), send.clone()))));
     let mut is_first = !is_demo;
+    let for_time = (menu.clone(), state.clone());
     cx.observe(&state, move |state, cx| {
+        let mut menu = menu.borrow_mut();
         menu.get_or_insert_with(|| menu::StenoMenu::new(state.read(cx), send.clone())).refresh(state.read(cx));
         // The first state from the Engine says whether the owner still has something to do.
         if std::mem::take(&mut is_first) && state.read(cx).needs_setup() {
             open(Page::Setup, cx);
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        let (menu, state) = for_time;
+        loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            cx.update(|cx| {
+                if let (Some(menu), true) = (&*menu.borrow(), state.read(cx).in_call()) {
+                    menu.show_time(state.read(cx));
+                }
+            });
         }
     })
     .detach();
@@ -301,7 +470,7 @@ fn start(arguments: &[String], cx: &mut App) {
                 Line::Open => open(Page::Home, cx),
                 Line::Settings => open(Page::Settings, cx),
                 Line::Permission => open(Page::Setup, cx),
-                Line::Quit => leave(cx),
+                Line::Quit => ask_to_leave(cx),
                 line => {
                     if let Some(action) = line.action(sender.state.read(cx)) {
                         sender.send(action, cx);
@@ -313,14 +482,15 @@ fn start(arguments: &[String], cx: &mut App) {
     .detach();
 
     bar::open(&steno, cx);
-    if is_demo {
+    if is_demo && !demo::calls::open(scene, &state, cx) {
         open(if scene == "first-start" { Page::Setup } else { Page::Home }, cx);
     }
 }
 
 fn main_menu(cx: &mut App) {
+    use call_window::{MoveDown, MoveLeft, MoveRight, MoveUp, NextPane, Stack};
     use component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
-    cx.on_action(|_: &Quit, cx| leave(cx));
+    cx.on_action(|_: &Quit, cx| ask_to_leave(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &OpenSettings, cx| open(Page::Settings, cx));
     cx.on_action(|_: &CloseWindow, cx| close(cx));
@@ -330,6 +500,7 @@ fn main_menu(cx: &mut App) {
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
     ]);
+    call_window::bind_keys(cx);
     cx.set_menus([
         Menu::new("Steno").items([
             MenuItem::action("Settings…", OpenSettings),
@@ -345,6 +516,15 @@ fn main_menu(cx: &mut App) {
             MenuItem::os_action("Copy", Copy, OsAction::Copy),
             MenuItem::os_action("Paste", Paste, OsAction::Paste),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Next Pane", NextPane),
+            MenuItem::separator(),
+            MenuItem::action("Move Pane Left", MoveLeft),
+            MenuItem::action("Move Pane Right", MoveRight),
+            MenuItem::action("Move Pane Up", MoveUp),
+            MenuItem::action("Move Pane Down", MoveDown),
+            MenuItem::action("Stack Panes", Stack),
         ]),
         Menu::new("Window").items([MenuItem::action("Close Window", CloseWindow)]),
     ]);

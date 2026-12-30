@@ -1,8 +1,11 @@
 //! What the app shows, and everything the owner can ask for.
 //!
 //! Views draw from `State` and send an `Action`. They never learn who answers: made-up data now, the Engine later.
-use crate::models::{self, Job, Package};
-use gpui_kit::{App, Entity};
+use crate::{
+    calls::{self, Wish},
+    models::{self, Job, Package},
+};
+use gpui_kit::{App, Entity, base::dock::PanelState};
 use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,6 +15,7 @@ use std::{
     sync::Arc,
 };
 pub use steno_core::talk::{Bar, Notice, Why};
+use steno_store::CallId;
 
 #[derive(Clone, Default)]
 pub struct State {
@@ -48,6 +52,14 @@ pub struct State {
     /// How the owner describes themself to Tab.
     pub about_me: String,
     pub call_folder: Option<PathBuf>,
+    /// The Call that records now.
+    pub call: Option<calls::Now>,
+    /// Open apps that a Call can hear, the likeliest first.
+    pub call_apps: Vec<CallApp>,
+    /// Where the panes of the Call window are. `None` until the owner moves one.
+    pub call_panes: Option<PanelState>,
+    /// What writes the drafts. A model on this Mac isn't good enough at it yet.
+    pub drafts: Option<Service>,
     pub keep: BTreeMap<Kept, u16>,
     pub stored_bytes: u64,
 }
@@ -60,6 +72,23 @@ pub struct Shown {
     pub level: f32,
     /// The app that got the last text.
     pub written_in: String,
+}
+
+/// An app that a Call can hear.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallApp {
+    /// Its bundle ID.
+    pub id: String,
+    pub name: String,
+    /// It plays sound and uses the microphone.
+    pub is_in_call: bool,
+}
+
+/// The owner's own coding agent, which Steno can ask for a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Service {
+    ClaudeCode,
+    Codex,
 }
 
 /// How the last export went.
@@ -195,6 +224,7 @@ pub enum Kind {
         inserted: bool,
     },
     Call {
+        id: CallId,
         title: String,
         minutes: u32,
         speakers: Vec<String>,
@@ -237,8 +267,9 @@ pub enum Kept {
 pub enum Action {
     Set(Switch, bool),
     SetApp(String, AppSwitch, bool),
-    StartCall,
-    EndCall,
+    Call(Wish),
+    KeepPanes(PanelState),
+    SetDrafts(Option<Service>),
     AddWord(String),
     DeleteWord(String),
     /// Saves a pair. The second value is the text that an edited pair had before.
@@ -267,6 +298,15 @@ pub enum Action {
     DeleteEverything,
     Allow(Permission),
     CloseBar,
+}
+
+impl Service {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
 }
 
 impl Mode {
@@ -317,7 +357,7 @@ impl State {
     }
 
     pub fn in_call(&self) -> bool {
-        self.modes.get(&Mode::Call) == Some(&Now::Busy)
+        self.call.is_some()
     }
 
     /// What a Mode is doing, in the words of the menu and the Settings page.
@@ -332,8 +372,8 @@ impl State {
             (_, Now::NoModel) => "Needs Speech Model",
             (Mode::Talk, Now::Ready) => "Ready, Hold ⌥Space",
             (Mode::Talk, Now::Busy) => "Listening",
-            (Mode::Call, Now::Ready) => "Not Recording",
-            (Mode::Call, Now::Busy) => "Recording",
+            (Mode::Call, _) if self.in_call() => "Recording",
+            (Mode::Call, _) => "Not Recording",
             (Mode::Tab, Now::Ready) => "Ready",
             (Mode::Tab, Now::Busy) => "Suggesting",
         }
@@ -349,8 +389,8 @@ impl State {
                     app.set.insert(switch, on);
                 }
             }
-            Action::StartCall => drop(self.modes.insert(Mode::Call, Now::Busy)),
-            Action::EndCall => drop(self.modes.insert(Mode::Call, Now::Ready)),
+            Action::KeepPanes(panes) => self.call_panes = Some(panes),
+            Action::SetDrafts(service) => self.drafts = service,
             Action::AddWord(word) => drop(self.dictionary.insert(word)),
             Action::DeleteWord(word) => {
                 self.dictionary.remove(&word);
@@ -400,7 +440,12 @@ impl State {
                 self.stored_bytes = 0;
             }
             // Only the Engine can do these.
-            Action::CloseBar | Action::Correct(_) | Action::Export(..) | Action::Allow(_) | Action::TryAgain => {}
+            Action::Call(_)
+            | Action::CloseBar
+            | Action::Correct(_)
+            | Action::Export(..)
+            | Action::Allow(_)
+            | Action::TryAgain => {}
         }
     }
 
@@ -489,7 +534,8 @@ mod tests {
     fn a_mode_says_what_is_true() {
         let mut state = demo::state();
         assert_eq!(state.status(Mode::Talk), "Ready, Hold ⌥Space");
-        state.apply(Action::StartCall);
+        assert_eq!(state.status(Mode::Call), "Not Recording");
+        state.call = Some(demo::call_now());
         assert_eq!(state.status(Mode::Call), "Recording");
         state.granted.remove(&Permission::Microphone);
         assert_eq!(state.status(Mode::Talk), "Needs Permission");

@@ -125,7 +125,7 @@ pub struct Now {
 }
 
 /// What the owner does in the window or the menu.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Wish {
     /// Records the microphone, and this app too when there is one: its bundle ID and its name.
     Start(Option<(String, String)>),
@@ -141,7 +141,7 @@ pub enum Wish {
     Join(CallId, steno_core::transcript::SpeakerId, steno_core::transcript::SpeakerId),
     Split(CallId, steno_core::transcript::SpeakerId),
     AddNote(CallId, steno_notes::Kind, String),
-    EditNote(CallId, steno_notes::Line),
+    EditNote(CallId, Box<steno_notes::Line>),
     RemoveNote(CallId, steno_notes::LineId),
     /// Makes a document, from the owner's words for it.
     Draft(CallId, String),
