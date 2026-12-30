@@ -16,7 +16,7 @@ Claire made these so the build could go on. Each one is easy to change. Say whic
 7. **Notes** update at the end of a turn, at most once a minute. Every line links to where it was said. A line you edit yourself is never changed by Steno again.
 8. **After the Call** the Notes and Artifacts get one last pass over the full transcript.
 9. **Voices** are not remembered between Calls, because a stored voice is biometric data. You name a Speaker once per Call.
-10. **Artifacts** start with Markdown documents. Whiteboards follow, and then PDF as an export. A whiteboard is a canvas file that Obsidian opens too.
+10. **Artifacts** start with Markdown documents. Whiteboards are kept in Excalidraw's file format, which its Obsidian plugin opens too.
 11. **Dictating during a Call:** Steno can't see yet whether you are muted in Teams. Until it can, what you dictate stays out of the Call, even when you are not muted.
 
 ## Tab

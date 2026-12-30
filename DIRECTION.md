@@ -8,7 +8,7 @@ Talk, Calls and Tab work on the Mac with made-up sound and fields, and the owner
 
 The parts and the rules between them are in [docs/architecture.md](docs/architecture.md), and each piece of work is an issue labelled `slice`. Product choices that the owner still has to check are in [QUESTIONS.md](QUESTIONS.md).
 
-Next come whiteboards in the Call window, PDF and automatic Speaker names. Training Tab on the owner's writing waits for a test of whether it helps ([issue 25](https://github.com/mia-cx/steno/issues/25)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
+Simple whiteboards and PDF are in the app. Next come the drawing board, agents over MCP, and automatic Speaker names. Training Tab on the owner's writing waits for a test of whether it helps ([issue 25](https://github.com/mia-cx/steno/issues/25)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
 
 ## Direction
 
@@ -96,7 +96,8 @@ Next come whiteboards in the Call window, PDF and automatic Speaker names. Train
 - It shows the transcript with a switch between raw and cleaned, live Notes, and Artifacts.
 - The Raw Transcript never changes. The Cleaned Transcript keeps every turn. Notes and Artifacts settle contradictions.
 - The owner or the agent can start an Artifact during a Call. Each one gets a last pass against the full transcript afterwards.
-- A whiteboard grows into a real drawing board, as in Excalidraw and tldraw, with drawing tools from Wadjet's Markup. Agents can work on it over MCP, and people can use their own tldraw. How is being decided ([issue 77](https://github.com/mia-cx/steno/issues/77)).
+- A whiteboard becomes a real drawing board, as in Excalidraw and tldraw, that agents can use too ([issue 77](https://github.com/mia-cx/steno/issues/77)).
+- Where boards live is a setting, like local and cloud models. The default is Steno's own board on this Mac. Whoever wants their own tldraw picks that, and then tldraw does the sync.
 - An agent reads the transcript, the Notes and one project folder picked for the Call. It is asked for drafts only. Saving to a repo, filing issues or sending waits for a click.
 - Call audio is deleted after 30 days. Transcripts stay.
 
