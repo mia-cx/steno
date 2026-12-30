@@ -64,7 +64,7 @@ fn a_group_grows_with_the_text_in_it_and_both_get_their_old_size_back() {
     let long = "A long text that needs more than one line in its box, and then some more lines after that one";
     let mut drawing = after(&before, |drawing| drawing.delete(&ids(["e"])));
     let start = drawing.clone();
-    let mut typing = Typing::new("b", "Mail");
+    let mut typing = Typing::new("b");
     for text in ["A", long, "A long text that needs more than one line", long] {
         typing.types(&drawing.clone(), text).apply(&mut drawing);
         check(&drawing, text);

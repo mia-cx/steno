@@ -36,8 +36,6 @@ pub struct Step {
     moved: [Vec<Layered>; 2],
     /// It takes something back, so it gives way to whatever is newer.
     gives_way: bool,
-    /// What the owner is still typing in, and its text from before.
-    pub(crate) typing: Option<[String; 2]>,
 }
 
 #[derive(Clone, Debug)]
@@ -209,7 +207,7 @@ impl Step {
             |Piece { before, after, above: [old, new] }| Piece { before: after, after: before, above: [new, old] };
         let pieces: Vec<_> = self.pieces.into_iter().map(turn).collect();
         let [old, new] = self.moved;
-        Self { pieces, around: self.around, files: self.files, moved: [new, old], gives_way: true, typing: None }
+        Self { pieces, around: self.around, files: self.files, moved: [new, old], gives_way: true }
     }
 
     /// Does the same on a board that may look different by now.
@@ -484,17 +482,17 @@ impl Drawing {
 }
 
 /// One edit of a text, from its first letter to its last. Every letter goes to the board at once, and all of them together are
-/// one thing to undo.
+/// one thing to undo. The board itself hears of it with [`Board::begin`](crate::Board::begin) and
+/// [`Board::end`](crate::Board::end).
 pub struct Typing {
     pub id: String,
-    before: String,
     /// All of it so far.
     all: Option<Step>,
 }
 
 impl Typing {
-    pub fn new(id: &str, before: &str) -> Self {
-        Self { id: id.into(), before: before.into(), all: None }
+    pub fn new(id: &str) -> Self {
+        Self { id: id.into(), all: None }
     }
 
     /// What the text in the field changes on the board as it is now.
@@ -505,10 +503,10 @@ impl Typing {
         let mut after = before.clone();
         after.write(&self.id, text);
         self.all = Some(Step::between(&before, &after));
-        Step { typing: Some([self.id.clone(), self.before.clone()]), ..Step::between(drawing, &after) }
+        Step::between(drawing, &after)
     }
 
-    /// All of it as one step, when they typed at all. The board still has to hear that they are done, with an empty step.
+    /// All of it as one step, when they typed at all.
     pub fn done(self) -> Option<Step> {
         self.all
     }

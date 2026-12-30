@@ -13,10 +13,18 @@ impl Drawing {
     /// Takes over boxes, groups and arrows with their ids, places and texts. The colors are those of the old numbers.
     pub fn from_canvas(file: &str) -> Result<Self> {
         let file: Value = serde_json::from_str(file).map_err(|_| Error::NotABoard)?;
-        let list = |what: &str| file.get(what).and_then(Value::as_array).cloned().unwrap_or_default();
+        // One that only opens in part would be stored that way.
+        let list = |what: &str| match file.get(what) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(all)) if all.iter().all(|thing| thing["id"].is_string()) => Ok(all.clone()),
+            _ => Err(Error::NotABoard),
+        };
+        if !file.is_object() {
+            return Err(Error::NotABoard);
+        }
         let text = |thing: &Value, field: &str| thing[field].as_str().unwrap_or_default().to_owned();
         let mut drawing = Self::default();
-        let (groups, boxes): (Vec<_>, Vec<_>) = list("nodes").into_iter().partition(|node| node["type"] == "group");
+        let (groups, boxes): (Vec<_>, Vec<_>) = list("nodes")?.into_iter().partition(|node| node["type"] == "group");
         // Frames come after what is in them, but every box looks for its group.
         for node in groups.iter().chain(&boxes) {
             let [x, y, width, height] =
@@ -28,7 +36,7 @@ impl Drawing {
             drawing.write(&id, words.iter().find(|words| !words.is_empty()).map_or("", String::as_str));
             drawing.change(&id, |thing| paint(thing, &text(node, "color")));
         }
-        for edge in list("edges") {
+        for edge in list("edges")? {
             let [id, from, to] = ["id", "fromNode", "toNode"].map(|field| text(&edge, field));
             drawing.connect(&id, [&from, &to]);
             let sides = ["fromSide", "toSide"].map(|side| SIDES.iter().find(|(name, _)| edge[side] == **name));

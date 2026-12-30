@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::{
     drawing::{Drawing, WIDTH},
     hand::Color,
+    image::File,
     shape::Rect,
     step::{Step, same_but},
     thing::{Kind, Thing},
@@ -44,6 +45,18 @@ pub struct Board {
     /// Whether they threw everything away, and did nothing else since.
     is_emptied: bool,
     id_count: u32,
+    /// Goes up with every change, whoever made it.
+    #[serde(default)]
+    revision: u64,
+}
+
+/// Why a board doesn't take a step that was worked out on a copy of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// Somebody changed the board since that copy.
+    IsOlder,
+    /// The owner is busy with something of it right now.
+    IsBusy,
 }
 
 /// What an agent can decide about a thing, as long as the owner didn't.
@@ -168,6 +181,30 @@ impl Board {
         &self.drawing
     }
 
+    /// Two copies of a board with the same number are the same.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The drawing without what the owner is still writing, for whoever only gets what is done.
+    pub fn settled(&self) -> Drawing {
+        let mut drawing = self.drawing.clone();
+        if let Some([id, before]) = &self.typing {
+            let is_new_text = before.is_empty() && drawing.thing(id).is_some_and(|thing| thing.kind() == Kind::Text);
+            if is_new_text {
+                drawing.delete(std::slice::from_ref(id));
+            } else if before != drawing.words(id) {
+                drawing.write(id, before);
+            }
+        }
+        drawing
+    }
+
+    /// Takes the images out, for whoever keeps those somewhere else. Their places stay.
+    pub fn take_files(&mut self) -> Vec<(String, File)> {
+        self.drawing.take_files()
+    }
+
     /// Whether the owner cleared the board. No agent draws on it by itself then, until the owner does something on it.
     pub fn is_emptied(&self) -> bool {
         self.is_emptied
@@ -188,7 +225,7 @@ impl Board {
     /// does and says on this copy gives nothing away that isn't in the texts.
     pub fn with_words(&self, mut words: impl FnMut(&str, &str) -> String) -> Self {
         let mut copy = Self { removed: Vec::new(), ..self.clone() };
-        copy.drawing.drop_files();
+        copy.drawing.take_files();
         for thing in self.drawing.things().filter(|thing| thing.holder().is_none()) {
             let (id, old) = (thing.id(), self.words(thing.id()));
             let new = if old.is_empty() { String::new() } else { words(id, old) };
@@ -202,17 +239,37 @@ impl Board {
         copy
     }
 
-    /// Takes over a step that an agent worked out on another copy, because somebody asked it to. When the owner is busy with any
-    /// of it, nothing happens, and this is false.
-    pub fn take(&mut self, step: &Step) -> bool {
-        let is_busy = step.ids().any(|id| self.is_busy(self.drawing.thing(id).and_then(Thing::holder).unwrap_or(id)));
-        if !is_busy {
-            // The owner goes on typing somewhere else.
-            let mut step = step.clone();
-            step.typing = self.typing.clone();
-            self.decide(&step, true);
+    /// Takes over a step that an agent worked out on a copy, because somebody asked it to. That copy had this `revision`. On a
+    /// newer board the step could undo what somebody did meanwhile, or use an id that is taken by now.
+    pub fn take(&mut self, step: &Step, revision: u64) -> Result<(), Refused> {
+        if revision != self.revision {
+            return Err(Refused::IsOlder);
         }
-        !is_busy
+        if step.ids().any(|id| self.is_busy(self.drawing.thing(id).and_then(Thing::holder).unwrap_or(id))) {
+            return Err(Refused::IsBusy);
+        }
+        self.decide(step, true, self.typing.clone());
+        Ok(())
+    }
+
+    /// The owner begins to write in this thing, and nobody else touches it until [`Self::end`]. What they write counts as one
+    /// change then. Before that, everybody else gets the text from now.
+    pub fn begin(&mut self, id: &str) {
+        self.end();
+        self.typing = Some([id.to_owned(), self.drawing.words(id).to_owned()]);
+        self.revision += 1;
+    }
+
+    /// The owner is done writing. Nothing else ends it.
+    pub fn end(&mut self) {
+        if self.typing.is_some() {
+            self.decide(&Step::default(), false, None);
+        }
+    }
+
+    /// Whether the owner writes in something.
+    pub fn is_written_in(&self) -> bool {
+        self.typing.is_some()
     }
 
     /// The owner holds these with the mouse, until this gets an empty list. No agent touches them meanwhile.
@@ -220,16 +277,17 @@ impl Board {
         self.held = self.drawing.together(ids);
     }
 
-    /// Takes over what the owner did. While they type, only the whole edit counts as a change.
+    /// Takes over what the owner did.
     pub fn edit(&mut self, step: &Step) {
-        self.decide(step, false);
+        self.decide(step, false, self.typing.clone());
     }
 
     /// Does a step that counts as the owner's own, also when an agent did it because somebody asked for it.
-    fn decide(&mut self, step: &Step, is_asked: bool) {
+    fn decide(&mut self, step: &Step, is_asked: bool, typing: Option<[String; 2]>) {
         let old = self.drawing.clone();
         step.apply(&mut self.drawing);
-        let typed = std::mem::replace(&mut self.typing, step.typing.clone());
+        self.revision += 1;
+        let typed = std::mem::replace(&mut self.typing, typing);
         let new = &self.drawing;
         let before = |id: &str| match &typed {
             Some([typed, text]) if typed == id => text.clone(),
@@ -489,13 +547,12 @@ impl Board {
         // Again, as any other step.
         self.drawing = old;
         match agent {
-            Agent::ByItself => outcome.step.apply(&mut self.drawing),
-            Agent::Asked => {
-                // The owner goes on typing.
-                let mut step = outcome.step.clone();
-                step.typing = self.typing.clone();
-                self.decide(&step, true);
+            _ if outcome.step.is_empty() => {}
+            Agent::ByItself => {
+                outcome.step.apply(&mut self.drawing);
+                self.revision += 1;
             }
+            Agent::Asked => self.decide(&outcome.step, true, self.typing.clone()),
         }
         outcome
     }

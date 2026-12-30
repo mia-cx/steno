@@ -42,11 +42,11 @@ mod thing;
 mod words;
 
 pub use arrange::Layer;
-pub use board::{Agent, ArrowChange, Board, BoxChange, Change, Outcome};
+pub use board::{Agent, ArrowChange, Board, BoxChange, Change, Outcome, Refused};
 pub use corners::corners;
 pub use drawing::{Drawing, FONT_SIZE, HEIGHT, PAD, WIDTH};
 pub use hand::{Color, Fill, Grip, Keys, Line, Look, Pen, Weight};
-pub use image::MOST_BYTES;
+pub use image::{File, MOST_BYTES};
 pub use press::{Drag, Eraser, Press};
 pub use shape::{Outline, Point, Rect, bends, round};
 pub use snap::{Align, Snap};

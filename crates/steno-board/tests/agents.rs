@@ -4,7 +4,7 @@ mod common;
 
 use common::{add_box, arrows, check, ids, rect, texts};
 use serde_json::{Value, json};
-use steno_board::{Agent, Board, Change, Color, Drawing, Grip, Kind, Look, Outcome, Rect, Step, Typing};
+use steno_board::{Agent, Board, Change, Color, Drawing, Grip, Kind, Look, Outcome, Rect, Refused, Step, Typing};
 
 fn change(board: &mut Board, change: Value) -> Outcome {
     by(board, Agent::ByItself, change)
@@ -254,7 +254,8 @@ fn an_agent_that_was_asked_can_change_what_is_the_owners() {
 fn nobody_touches_what_the_owner_is_busy_with() {
     let mut board = shop_of_the_owner();
     board.hold(&ids(["b1"]));
-    let step = Typing::new("b2", "Our mail server").types(board.drawing(), "Our po");
+    board.begin("b2");
+    let step = Typing::new("b2").types(board.drawing(), "Our po");
     board.edit(&step);
     let boxes = json!([
         { "id": "b1", "text": "Store", "x": 0, "y": 0 }, { "id": "b2", "text": "Post", "group": "Town" }, { "id": "mine", "text": "Till" },
@@ -269,7 +270,7 @@ fn nobody_touches_what_the_owner_is_busy_with() {
     // Their next letter still belongs to the same text.
     assert_eq!(board.words("b2"), "Our mail server");
     board.hold(&[]);
-    board.edit(&Step::default());
+    board.end();
     assert_eq!(by(&mut board, Agent::Asked, all).refused, ["b1>b2 isn't there"]);
 }
 
@@ -312,7 +313,8 @@ fn an_arrow_or_a_group_that_the_owner_deleted_stays_away_until_they_want_it_back
 #[test]
 fn nobody_sees_or_changes_a_text_that_the_owner_is_still_writing() {
     let mut board = shop();
-    let mut typing = Typing::new("b2", "Mail server");
+    let mut typing = Typing::new("b2");
+    board.begin("b2");
     let step = typing.types(board.drawing(), "Our m");
     board.edit(&step);
     assert!(board.read().contains("b2| Mail server\n"));
@@ -321,7 +323,7 @@ fn nobody_sees_or_changes_a_text_that_the_owner_is_still_writing() {
     assert_eq!((outcome.refused.len(), board.drawing().words("b2")), (1, "Our m"));
     let step = typing.types(board.drawing(), "Our mail");
     board.edit(&step);
-    board.edit(&Step::default());
+    board.end();
     assert!(board.read().contains("b2| Our mail\n"));
     assert_eq!(board.removed(), ["Mail server"]);
 }
@@ -362,7 +364,8 @@ fn a_box_that_is_grouped_with_one_of_the_owner_keeps_its_place() {
     let drawing = Drawing::open(&file.to_string()).unwrap();
     let mut board = Board::with_owners(drawing.clone(), &[]);
     let moves = json!({ "boxes": [{ "id": "b1", "x": 900, "y": 900 }] });
-    let step = Typing::new("b2", "Mail server").types(&drawing, "Mail s");
+    board.begin("b2");
+    let step = Typing::new("b2").types(&drawing, "Mail s");
     board.edit(&step);
     let refused = by(&mut board, Agent::Asked, moves.clone()).refused;
     assert_eq!(refused, ["b2 keeps its place, because the owner is busy with it right now"]);
@@ -532,7 +535,8 @@ fn a_copy_for_somebody_else_gives_no_real_text_away() {
     let mut board = shop();
     edit(&mut board, |drawing| drawing.write("b1", "Pieter Jansen"));
     edit(&mut board, |drawing| drawing.draw_image("photo", "Pieter", b"\x89PNG", [40., 40.], [2_000., 0.]).unwrap());
-    let mut typing = Typing::new("b2", "Mail server");
+    let mut typing = Typing::new("b2");
+    board.begin("b2");
     let step = typing.types(board.drawing(), "Mail 4111");
     board.edit(&step);
     let copy = board.with_words(|_, text| text.replace("Pieter Jansen", "[person 1]").replace("Pieter", "[person 2]"));
@@ -555,13 +559,16 @@ fn a_step_from_a_copy_waits_for_what_the_owner_is_busy_with() {
     let mut copy = board.clone();
     let change = json!({ "boxes": [{ "id": "b1", "text": "Store" }, { "id": "n", "text": "Van" }], "remove": ["b3"] });
     let step = by(&mut copy, Agent::Asked, change).step;
+    let revision = board.revision();
     for held in ["b1", "b3"] {
         board.hold(&ids([held]));
         let before = board.drawing().clone();
-        assert!(!board.take(&step) && board.drawing().is_like(&before), "{held}");
+        assert_eq!(board.take(&step, revision), Err(Refused::IsBusy), "{held}");
+        assert!(board.drawing().is_like(&before));
     }
     board.hold(&ids(["b2"]));
-    assert!(board.take(&step) && board.drawing().is_like(copy.drawing()));
+    assert_eq!(board.take(&step, revision), Ok(()));
+    assert!(board.drawing().is_like(copy.drawing()));
     // It counts as if the owner did it, and they can take it back.
     let refused = change_text(&mut board, "b1");
     assert_eq!(refused, ["b1 keeps its text, because the owner chose it"]);
@@ -569,6 +576,76 @@ fn a_step_from_a_copy_waits_for_what_the_owner_is_busy_with() {
     assert!(
         board.read().contains("b1| Shop\n") && board.read().contains("Stock list") && !board.read().contains("Van")
     );
+}
+
+/// Two copies give their new things the same ids, and one could undo what the other just did.
+#[test]
+fn a_step_from_an_older_copy_is_refused_whoever_was_first() {
+    let mut board = shop();
+    let step = by(&mut board.clone(), Agent::Asked, json!({ "boxes": [{ "id": "n", "text": "Van" }] })).step;
+    let revision = board.revision();
+    let others: [fn(&mut Board); 5] = [
+        |board| drop(change(board, json!({ "boxes": [{ "id": "n", "text": "Till" }] }))),
+        |board| drop(by(board, Agent::Asked, json!({ "boxes": [{ "id": "n", "text": "Till" }] }))),
+        |board| drop(edit(board, |drawing| drawing.write("b1", "Store"))),
+        |board| board.begin("b1"),
+        |board| {
+            board.begin("b1");
+            board.end();
+        },
+    ];
+    for (at, other) in others.into_iter().enumerate() {
+        let mut board = board.clone();
+        other(&mut board);
+        let now = board.clone();
+        assert_eq!(board.take(&step, revision), Err(Refused::IsOlder), "{at}");
+        assert!(board == now);
+        // It is kept, so a copy from before a new start is older too.
+        let kept: Board = serde_json::from_str(&serde_json::to_string(&board).unwrap()).unwrap();
+        assert_eq!(kept.revision(), board.revision());
+    }
+    assert_eq!(board.take(&step, revision), Ok(()));
+}
+
+/// An image arrives, an agent draws, or the owner takes something back somewhere else.
+#[test]
+fn only_the_owner_ends_what_they_write() {
+    let mut board = shop();
+    board.begin("b1");
+    let refused = change_text(&mut board, "b1");
+    assert_eq!(refused, ["b1 keeps its text, because the owner is busy with it right now"], "before the first letter");
+    let mut typing = Typing::new("b1");
+    let step = typing.types(board.drawing(), "4111 11");
+    board.edit(&step);
+    let other = edit(&mut board, |drawing| {
+        drawing.draw_image("photo", "a photo", b"\x89PNG", [40., 40.], [2_000., 0.]).unwrap();
+    });
+    board.edit(&other.undone());
+    change(&mut board, json!({ "boxes": [{ "id": "n", "text": "Van" }] }));
+    by(&mut board, Agent::Asked, json!({ "boxes": [{ "id": "b2", "text": "Post" }] }));
+    assert!(board.is_written_in() && board.read().contains("b1| Shop\n"), "{}", board.read());
+    let settled = board.settled();
+    assert!(settled.words("b1") == "Shop" && settled.words("b2") == "Post" && !settled.file().contains("4111"));
+    board.end();
+    assert!(board.read().contains("b1| 4111 11\n") && board.settled().is_like(board.drawing()));
+    // One that is new and has no text yet isn't there for anybody else.
+    edit(&mut board, |drawing| drawing.draw_text("t", "", [0., 900.]));
+    board.begin("t");
+    assert!(board.settled().thing("t").is_none() && board.drawing().thing("t").is_some());
+}
+
+#[test]
+fn images_can_be_kept_somewhere_else() {
+    let mut board = shop();
+    edit(&mut board, |drawing| drawing.draw_image("photo", "a photo", b"\x89PNG", [40., 40.], [2_000., 0.]).unwrap());
+    let whole = board.drawing().clone();
+    let files = board.take_files();
+    assert_eq!(files.len(), 1);
+    assert_eq!(board.drawing().file_ids().collect::<Vec<_>>(), [files[0].0.as_str()]);
+    assert!(!serde_json::to_string(&board).unwrap().contains("base64"));
+    let mut again = board.drawing().clone();
+    again.add_files(files.into_iter().map(|(_, file)| file));
+    assert_eq!(again.file(), whole.file());
 }
 
 fn change_text(board: &mut Board, id: &str) -> Vec<String> {

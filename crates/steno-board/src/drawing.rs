@@ -167,9 +167,19 @@ impl Drawing {
         self.places.contains_key(id)
     }
 
-    /// Forgets the bytes of all images. Their places stay.
-    pub(crate) fn drop_files(&mut self) {
-        self.files = Arc::default();
+    /// Takes out all images, each by the id that the file has for it. Their places stay.
+    pub fn take_files(&mut self) -> Vec<(String, File)> {
+        Arc::unwrap_or_clone(std::mem::take(&mut self.files))
+    }
+
+    /// Puts them back in, such as for the file or the picture of the board.
+    pub fn add_files(&mut self, files: impl IntoIterator<Item = File>) {
+        files.into_iter().for_each(|file| self.add_file(file));
+    }
+
+    /// The ids of the images that are on the board, whether they are in here or somewhere else.
+    pub fn file_ids(&self) -> impl Iterator<Item = &str> {
+        self.things().filter_map(|thing| thing.text_field("fileId"))
     }
 
     pub fn is_empty(&self) -> bool {
