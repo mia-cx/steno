@@ -9,7 +9,7 @@ const MICROPHONE: SourceId = SourceId(0);
 
 pub struct Speech {
     client: Client,
-    live: Option<JobId>,
+    live: HashMap<Id, JobId>,
     pieces: HashMap<JobId, (Id, usize)>,
 }
 
@@ -19,7 +19,7 @@ impl Speech {
         let older = |_, _, _| Err(io::ErrorKind::NotFound.into());
         // The Engine is only gone when Steno quits.
         let client = Client::start(helper, older, move |event| drop(inbox.send(Input::Speech(event))));
-        Self { client, live: None, pieces: HashMap::new() }
+        Self { client, live: HashMap::new(), pieces: HashMap::new() }
     }
 
     pub fn load(&self, models: &Path) {
@@ -30,8 +30,7 @@ impl Speech {
         self.client.unload(models.join(ModelFile::WORDS.name));
     }
 
-    pub fn listen(&mut self, models: &Path, from: u64) {
-        self.stop_live();
+    pub fn listen(&mut self, id: Id, models: &Path, from: u64) {
         let settings = Settings {
             words: models.join(ModelFile::WORDS.name),
             delay: Delay::Long,
@@ -39,25 +38,29 @@ impl Speech {
             terms: Vec::new(),
             company: Company::Alone { voice: models.join(ModelFile::VOICE.name) },
         };
-        self.live = Some(self.client.listen(MICROPHONE, settings, from, from));
+        self.live.insert(id, self.client.listen(MICROPHONE, settings, from, from));
     }
 
-    pub fn hear(&self, samples: &[f32]) {
-        if let Some(live) = self.live {
-            self.client.hear(live, samples);
+    pub fn hear(&self, id: Id, samples: &[f32]) {
+        if let Some(job) = self.live.get(&id) {
+            self.client.hear(*job, samples);
         }
     }
 
-    pub fn finish_live(&self) {
-        if let Some(live) = self.live {
-            self.client.finish(live);
+    pub fn finish_live(&self, id: Id) {
+        if let Some(job) = self.live.get(&id) {
+            self.client.finish(*job);
         }
     }
 
-    pub fn stop_live(&mut self) {
-        if let Some(live) = self.live.take() {
-            self.client.cancel(live);
+    pub fn stop_live(&mut self, id: Id) {
+        if let Some(job) = self.live.remove(&id) {
+            self.client.cancel(job);
         }
+    }
+
+    fn heard_live(&self, job: JobId) -> Option<Id> {
+        self.live.iter().find(|(_, live)| **live == job).map(|(id, _)| *id)
     }
 
     pub fn transcribe(&mut self, id: Id, piece: usize, models: &Path, terms: Vec<String>, samples: &[f32]) {
@@ -73,17 +76,18 @@ impl Speech {
             Event::Loaded(_) => vec![Input::SpeechReady],
             Event::LoadFailed { reason, .. } => vec![Input::SpeechBroken(reason)],
             Event::WrongHelper => vec![Input::SpeechBroken("the helper is from another version".into())],
-            Event::Heard { job, heard } if self.live == Some(job) => {
+            Event::Heard { job, heard } => {
+                let Some(id) = self.heard_live(job) else { return Vec::new() };
                 let input = heard.words.into_iter().map(|words| match words {
-                    Words::Heard(tokens) => Input::Live(tokens),
-                    Words::StartedAfresh { at, .. } => Input::LiveAfresh(at),
+                    Words::Heard(tokens) => Input::Live { id, tokens },
+                    Words::StartedAfresh { at, .. } => Input::LiveAfresh { id, at },
                 });
                 input.collect()
             }
-            Event::Heard { .. } => Vec::new(),
-            Event::Finished { job, .. } | Event::Failed { job, .. } if self.live == Some(job) => {
-                self.live = None;
-                vec![Input::LiveEnded]
+            Event::Finished { job, .. } | Event::Failed { job, .. } if self.heard_live(job).is_some() => {
+                let id = self.heard_live(job).expect("just seen");
+                self.live.remove(&id);
+                vec![Input::LiveEnded(id)]
             }
             Event::Transcribed { job, tokens, .. } => {
                 let text = tokens.iter().map(|token| token.text.as_str()).collect::<String>();

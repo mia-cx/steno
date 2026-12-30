@@ -13,17 +13,17 @@ pub trait World {
     /// The app in front, unless that is Steno.
     fn front_app(&mut self) -> Option<AppRule>;
 
-    /// Sound comes as [`Input::Sound`] with this number from now on, with the time since this call. [`Input::Stopped`]
-    /// with the number comes after the last of it.
-    fn record(&mut self, recording: u32) -> Result<(), steno_mac::Error>;
+    /// Sound comes as [`Input::Sound`] for this dictation from now on, with the time since this call. [`Input::Stopped`]
+    /// comes after the last of it, also when the next one is recorded already.
+    fn record(&mut self, id: Id) -> Result<(), steno_mac::Error>;
     fn stop_recording(&mut self);
 
     fn load_speech(&mut self, models: &Path);
     fn unload_speech(&mut self);
-    fn listen(&mut self, models: &Path, from: u64);
-    fn hear(&mut self, samples: &[f32]);
-    fn finish_live(&mut self);
-    fn stop_live(&mut self);
+    fn listen(&mut self, id: Id, models: &Path, from: u64);
+    fn hear(&mut self, id: Id, samples: &[f32]);
+    fn finish_live(&mut self, id: Id);
+    fn stop_live(&mut self, id: Id);
     /// Gives [`Input::Heard`] with the same `id` and `piece`.
     fn transcribe(&mut self, id: Id, piece: usize, models: &Path, terms: Vec<String>, samples: &[f32]);
     /// Turns what the speech models tell into input for the Engine.
@@ -33,6 +33,7 @@ pub trait World {
     fn language(&mut self, text: &str) -> Option<String>;
     /// Gives [`Input::Cleaned`].
     fn clean(&mut self, ask: u64, prompt: String);
+    /// Also after the answer came, to let go of what is left of it.
     fn stop_cleaning(&mut self, ask: u64);
     /// Keeps the model awake, so that its next answer comes sooner. This may be called for every bit of sound. Gives
     /// [`Input::Cleaner`].
@@ -40,15 +41,14 @@ pub trait World {
 
     /// Fixes where the cursor is now, and gives [`Input::Place`].
     fn find_place(&mut self, id: Id);
-    /// The same for a dictation that has a place, after an earlier text moved the cursor in that field.
-    fn find_place_again(&mut self, id: Id);
-    /// Writes at the place of this dictation. Gives [`Input::Writing`] right before the text goes out, and
-    /// [`Input::Written`] at the end.
+    /// Writes at the place of this dictation. While the key of the next one is down, it waits. Gives [`Input::Writing`]
+    /// right before the text goes out, and [`Input::Written`] at the end. When a later dictation began at the same cursor,
+    /// that moved along with this text, and [`Input::Place`] says where it is now.
     fn write(&mut self, id: Id, text: String);
     /// Says whether this came before the text went out. Then it never does.
     fn stop_writing(&mut self, id: Id) -> bool;
-    /// Gives [`Input::Field`] whenever the text changes in the field that was written to last.
-    fn watch_field(&mut self);
+    /// Gives [`Input::Field`] whenever the text changes in the field that this dictation was written to, the last one.
+    fn watch_field(&mut self, id: Id);
     fn stop_watching(&mut self);
 
     /// Gives [`Input::Download`].
@@ -68,6 +68,8 @@ pub enum Update {
     Bar(Option<Bar>, String),
     /// How loud it is now, from 0 to 1.
     Level(f32),
+    /// Everything is finished, so the app can go.
+    Left,
     /// Which keys Steno takes from other apps.
     Keys {
         talk: bool,

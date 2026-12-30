@@ -1,5 +1,5 @@
 //! The real microphone, models and apps.
-use super::{Chore, Input, Progress, Update, World, recovery::FIRST, speech::Speech};
+use super::{Chore, Input, Progress, Update, World, speech::Speech};
 use crate::state::{AppRule, Permission};
 use futures::channel::mpsc::UnboundedSender;
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
@@ -22,7 +22,7 @@ use steno_core::{
     talk::{Around, Id, Why},
 };
 use steno_mac::{
-    Destination, Error, FieldWatch, Insertion, Refusal,
+    Destination, Error, FieldWatch, Insertion, Permit, Refusal,
     apple_model::{self, Answering},
     microphone::Recording,
     permissions::{self, Microphone, Pane, Permissions},
@@ -32,6 +32,8 @@ use steno_speech::{Helper, ModelFile, download};
 /// Apple's model falls asleep about 5 seconds after it did something.
 const AWAKE: Duration = Duration::from_secs(3);
 
+/// How long the owner gets to let go of Option before the text can't go out any more.
+const LET_GO: Duration = Duration::from_secs(2);
 /// No dictation has this number.
 const OUT: Id = Id::MAX;
 
@@ -41,12 +43,13 @@ pub struct Mac {
     models: PathBuf,
     speech: Speech,
     recording: Option<Recording>,
-    /// What Apple's model answers now, for Talk and for a recovery.
-    answering: HashMap<bool, (u64, Answering)>,
+    /// What Apple's model answers now.
+    answering: HashMap<u64, Answering>,
     woken: Option<Instant>,
     places: Arc<Mutex<HashMap<Id, Destination>>>,
     /// The dictation whose text waits to go out, or [`OUT`] once it went.
     writing: Arc<AtomicU64>,
+    is_recording: Arc<AtomicBool>,
     /// The field that was written to last.
     field: String,
     watch: Option<FieldWatch>,
@@ -73,6 +76,7 @@ impl Mac {
             woken: None,
             places: Arc::default(),
             writing: Arc::new(AtomicU64::new(OUT)),
+            is_recording: Arc::default(),
             field: String::new(),
             watch: None,
             stops_download: Arc::default(),
@@ -85,29 +89,47 @@ impl Mac {
         let inbox = self.inbox.clone();
         thread::spawn(move || inbox.send(work()));
     }
+}
 
-    /// Remembers where the cursor is, if that `is_right`.
-    fn fix_place(&self, id: Id, is_right: impl FnOnce(&Destination) -> bool + Send + 'static) {
-        let places = self.places.clone();
-        self.aside(move || {
-            let found = Destination::at_cursor().map_err(why);
-            let found = found.and_then(|place| if is_right(&place) { Ok(place) } else { Err(Why::Moved) });
-            let place = found.map(|destination| {
-                let (field, around) = (destination.field(), destination.around());
-                let mut places = places.lock().expect("no panic inside");
-                // There is one dictation at a time, so an older one was thrown away.
-                places.clear();
-                places.insert(id, destination);
-                let (before, after) = around.map(|around| (around.before, around.after)).unwrap_or_default();
-                Around { field, before, after }
-            });
-            Input::Place { id, place }
-        });
+/// The text beside a cursor, as far as the app tells.
+fn around(destination: &Destination) -> Around {
+    destination.around().map(|around| Around { before: around.before, after: around.after }).unwrap_or_default()
+}
+
+/// Lets a text wait until the key of the next dictation is up, and stops it when Escape comes.
+struct MayWrite {
+    id: Id,
+    writing: Arc<AtomicU64>,
+    is_recording: Arc<AtomicBool>,
+    /// When somebody last held the key to talk.
+    recorded: Mutex<Instant>,
+    inbox: Sender<Input>,
+}
+
+impl Permit for MayWrite {
+    fn is_wanted(&self) -> bool {
+        self.writing.load(Ordering::SeqCst) == self.id
+    }
+
+    fn waits(&self) -> bool {
+        let mut recorded = self.recorded.lock().expect("no panic inside");
+        if self.is_recording.load(Ordering::SeqCst) {
+            *recorded = Instant::now();
+        }
+        recorded.elapsed() < LET_GO
+    }
+
+    fn goes(&self) -> bool {
+        let is_wanted = self.writing.compare_exchange(self.id, OUT, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+        if is_wanted {
+            let _ = self.inbox.send(Input::Writing { id: self.id });
+        }
+        is_wanted
     }
 }
 
 /// Says that a recording is over, once the last sound came out and its callback goes away.
-struct Ended(Sender<Input>, u32);
+struct Ended(Sender<Input>, Id);
 
 impl Drop for Ended {
     fn drop(&mut self) {
@@ -129,14 +151,16 @@ impl World for Mac {
         })
     }
 
-    fn record(&mut self, recording: u32) -> Result<(), Error> {
-        let ended = Ended(self.inbox.clone(), recording);
+    fn record(&mut self, id: Id) -> Result<(), Error> {
+        let ended = Ended(self.inbox.clone(), id);
         self.recording = Some(Recording::start(None, move |event| drop(ended.0.send(Input::Sound(ended.1, event))))?);
+        self.is_recording.store(true, Ordering::SeqCst);
         Ok(())
     }
 
     fn stop_recording(&mut self) {
         self.recording = None;
+        self.is_recording.store(false, Ordering::SeqCst);
     }
 
     fn load_speech(&mut self, models: &Path) {
@@ -147,20 +171,20 @@ impl World for Mac {
         self.speech.unload(&self.models);
     }
 
-    fn listen(&mut self, models: &Path, from: u64) {
-        self.speech.listen(models, from);
+    fn listen(&mut self, id: Id, models: &Path, from: u64) {
+        self.speech.listen(id, models, from);
     }
 
-    fn hear(&mut self, samples: &[f32]) {
-        self.speech.hear(samples);
+    fn hear(&mut self, id: Id, samples: &[f32]) {
+        self.speech.hear(id, samples);
     }
 
-    fn finish_live(&mut self) {
-        self.speech.finish_live();
+    fn finish_live(&mut self, id: Id) {
+        self.speech.finish_live(id);
     }
 
-    fn stop_live(&mut self) {
-        self.speech.stop_live();
+    fn stop_live(&mut self, id: Id) {
+        self.speech.stop_live(id);
     }
 
     fn transcribe(&mut self, id: Id, piece: usize, models: &Path, terms: Vec<String>, samples: &[f32]) {
@@ -181,12 +205,11 @@ impl World for Mac {
         let answer = apple_model::ask(INSTRUCTIONS, &prompt, move |answer| {
             let _ = inbox.send(Input::Cleaned { ask, answer });
         });
-        // Both ask for one thing at a time.
-        self.answering.insert(ask >= FIRST, (ask, answer));
+        self.answering.insert(ask, answer);
     }
 
     fn stop_cleaning(&mut self, ask: u64) {
-        self.answering.retain(|_, (other, _)| *other != ask);
+        self.answering.remove(&ask);
     }
 
     fn wake_cleaner(&mut self) {
@@ -204,33 +227,48 @@ impl World for Mac {
     }
 
     fn find_place(&mut self, id: Id) {
-        self.fix_place(id, |_| true);
-    }
-
-    fn find_place_again(&mut self, id: Id) {
-        let field = self.places.lock().expect("no panic inside").get(&id).map(Destination::field);
-        self.fix_place(id, move |destination| Some(destination.field()) == field);
+        let places = self.places.clone();
+        self.aside(move || {
+            let place = Destination::at_cursor().map_err(why).map(|destination| {
+                let around = around(&destination);
+                let mut places = places.lock().expect("no panic inside");
+                // Far fewer dictations than this are on their way at once, so the older ones were thrown away.
+                places.retain(|other, _| other + 16 > id);
+                places.insert(id, destination);
+                around
+            });
+            Input::Place { id, place }
+        });
     }
 
     fn write(&mut self, id: Id, text: String) {
         let destination = self.places.lock().expect("no panic inside").remove(&id);
         self.field = destination.as_ref().map(Destination::field).unwrap_or_default();
         self.writing.store(id, Ordering::SeqCst);
-        let (writing, inbox) = (self.writing.clone(), self.inbox.clone());
+        let permit = MayWrite {
+            id,
+            writing: self.writing.clone(),
+            is_recording: self.is_recording.clone(),
+            recorded: Mutex::new(Instant::now()),
+            inbox: self.inbox.clone(),
+        };
+        let (places, inbox) = (self.places.clone(), self.inbox.clone());
         self.aside(move || {
-            let may_go = || {
-                let is_wanted = writing.compare_exchange(id, OUT, Ordering::SeqCst, Ordering::SeqCst).is_ok();
-                if is_wanted {
-                    let _ = inbox.send(Input::Writing { id });
+            let Some(destination) = destination else { return Input::Written { id, result: Err(Why::Refused) } };
+            let trace = destination.trace(&text);
+            let result = match destination.insert_if(&text, &permit) {
+                Insertion::Confirmed => Ok(()),
+                Insertion::Uncertain => Err(Why::Unsure),
+                Insertion::Refused(refusal) => Err(why(refusal)),
+            };
+            if let Some(trace) = trace.filter(|_| matches!(result, Ok(()) | Err(Why::Unsure))) {
+                let mut places = places.lock().expect("no panic inside");
+                for (id, next) in places.iter_mut().filter(|(next, _)| **next > id) {
+                    if next.follow(&trace) {
+                        let _ = inbox.send(Input::Place { id: *id, place: Ok(around(next)) });
+                    }
                 }
-                is_wanted
-            };
-            let result = match destination.map(|destination| destination.insert_if(&text, may_go)) {
-                Some(Insertion::Confirmed) => Ok(()),
-                Some(Insertion::Uncertain) => Err(Why::Unsure),
-                Some(Insertion::Refused(refusal)) => Err(why(refusal)),
-                None => Err(Why::Refused),
-            };
+            }
             Input::Written { id, result }
         });
     }
@@ -239,13 +277,13 @@ impl World for Mac {
         self.writing.compare_exchange(id, OUT, Ordering::SeqCst, Ordering::SeqCst).is_ok()
     }
 
-    fn watch_field(&mut self) {
+    fn watch_field(&mut self, id: Id) {
         let (inbox, field) = (self.inbox.clone(), self.field.clone());
         self.watch = Some(FieldWatch::new(move || {
             let around = Destination::at_cursor().ok().and_then(|destination| destination.around());
             let around = around.filter(|around| around.field == field);
             let text = around.map(|around| around.before + &around.selected + &around.after);
-            let _ = inbox.send(Input::Field(text));
+            let _ = inbox.send(Input::Field { id, text });
         }));
     }
 

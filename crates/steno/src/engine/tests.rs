@@ -60,11 +60,6 @@ fn text(words: &[(&'static str, usize, usize)]) -> String {
     words.iter().map(|(word, ..)| *word).collect::<Vec<_>>().join(" ")
 }
 
-/// An empty text field.
-fn field(name: &str) -> Around {
-    Around { field: name.into(), ..Around::default() }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
     Works,
@@ -86,16 +81,20 @@ struct Fake {
     /// The end of a recording takes a while to come out.
     is_late: bool,
 
-    recording: Option<u32>,
+    recording: Option<Id>,
     /// How much of this recording came out.
     recorded: u64,
-    /// What the live words heard since they started afresh, where that was, and how many words of it were told.
-    live: Option<(Vec<f32>, u64, usize)>,
+    /// For each dictation: what the live words heard since they started afresh, where that was, and how many words of it
+    /// were told.
+    live: BTreeMap<Id, (Vec<f32>, u64, usize)>,
     terms: Vec<String>,
     is_loaded: bool,
     /// Every text that went to a field, and the one that still waits for that.
     written: Vec<String>,
     waiting: Option<(Id, String)>,
+    /// Where the cursor was at each press, and which text went where.
+    places: BTreeMap<Id, String>,
+    landed: Vec<(String, String)>,
     prompts: Vec<String>,
     is_watching: bool,
     downloads: usize,
@@ -105,14 +104,28 @@ struct Fake {
     keys: (bool, bool),
 }
 
+impl Fake {
+    fn lands(&mut self, id: Id, text: String) {
+        if let Some(field) = self.places.remove(&id) {
+            // The cursor of a later dictation in the same place moves along.
+            for (id, _) in self.places.iter().filter(|(next, other)| **next > id && **other == field) {
+                let place = Ok(Around { before: text.clone(), after: String::new() });
+                self.answers.push_back(Input::Place { id: *id, place });
+            }
+            self.landed.push((field, text.clone()));
+        }
+        self.written.push(text);
+    }
+}
+
 impl World for Fake {
     fn front_app(&mut self) -> Option<AppRule> {
         Some(AppRule { id: self.app.into(), name: "Notes".into(), path: String::new(), set: BTreeMap::new() })
     }
 
-    fn record(&mut self, recording: u32) -> Result<(), steno_mac::Error> {
+    fn record(&mut self, id: Id) -> Result<(), steno_mac::Error> {
         self.microphone.take().map_or(Ok(()), Err)?;
-        (self.recording, self.recorded) = (Some(recording), 0);
+        (self.recording, self.recorded) = (Some(id), 0);
         Ok(())
     }
 
@@ -130,12 +143,13 @@ impl World for Fake {
         self.is_loaded = false;
     }
 
-    fn listen(&mut self, _: &Path, from: u64) {
-        self.live = Some((Vec::new(), from, 0));
+    fn listen(&mut self, id: Id, _: &Path, from: u64) {
+        self.live.insert(id, (Vec::new(), from, 0));
     }
 
-    fn hear(&mut self, samples: &[f32]) {
-        let Some((sound, from, told)) = self.live.as_mut().filter(|_| self.helper == Part::Works) else { return };
+    fn hear(&mut self, id: Id, samples: &[f32]) {
+        let live = self.live.get_mut(&id).filter(|_| self.helper == Part::Works);
+        let Some((sound, from, told)) = live else { return };
         sound.extend(samples);
         // A word is only clear once it is over.
         let words = hear(sound).into_iter().filter(|(.., end)| *end < sound.len()).collect::<Vec<_>>();
@@ -146,21 +160,21 @@ impl World for Fake {
         let new: Vec<_> = words[*told..].iter().map(token).collect();
         *told = words.len();
         if !new.is_empty() {
-            self.answers.push_back(Input::Live(new));
+            self.answers.push_back(Input::Live { id, tokens: new });
         }
         if words.last().is_some_and(|(.., end)| sound.len() - end >= SECOND * 3 / 4) {
             *from += sound.len() as u64;
             (*told, *sound) = (0, Vec::new());
-            self.answers.push_back(Input::LiveAfresh(*from));
+            self.answers.push_back(Input::LiveAfresh { id, at: *from });
         }
     }
 
-    fn finish_live(&mut self) {
-        self.answers.extend(self.live.take().map(|_| Input::LiveEnded));
+    fn finish_live(&mut self, id: Id) {
+        self.answers.extend(self.live.remove(&id).map(|_| Input::LiveEnded(id)));
     }
 
-    fn stop_live(&mut self) {
-        self.live = None;
+    fn stop_live(&mut self, id: Id) {
+        self.live.remove(&id);
     }
 
     fn transcribe(&mut self, id: Id, piece: usize, _: &Path, terms: Vec<String>, samples: &[f32]) {
@@ -197,17 +211,14 @@ impl World for Fake {
     fn wake_cleaner(&mut self) {}
 
     fn find_place(&mut self, id: Id) {
+        self.places.insert(id, self.app.into());
         self.answers.extend(self.place.clone().map(|place| Input::Place { id, place }));
-    }
-
-    fn find_place_again(&mut self, id: Id) {
-        self.find_place(id);
     }
 
     fn write(&mut self, id: Id, text: String) {
         match self.writes {
             Some(result) => {
-                self.written.push(text);
+                self.lands(id, text);
                 self.answers.push_back(Input::Written { id, result });
             }
             // The key of the shortcut is still down.
@@ -219,7 +230,7 @@ impl World for Fake {
         self.waiting.take_if(|(waiting, _)| *waiting == id).is_some()
     }
 
-    fn watch_field(&mut self) {
+    fn watch_field(&mut self, _: Id) {
         self.is_watching = true;
     }
 
@@ -254,6 +265,7 @@ impl World for Fake {
             Update::Bar(bar, _) => self.bars.push(bar),
             Update::Level(level) => assert!((0. ..=1.).contains(&level)),
             Update::Keys { talk, escape } => self.keys = (talk, escape),
+            Update::Left => {}
         }
     }
 }
@@ -314,18 +326,20 @@ impl Desk {
             microphone: None,
             helper: Part::Works,
             cleaner: Part::Works,
-            place: Some(Ok(field("mail"))),
+            place: Some(Ok(Around::default())),
             writes: Some(Ok(())),
             app: "com.apple.Notes",
             is_slow: false,
             is_late: false,
             recording: None,
             recorded: 0,
-            live: None,
+            live: BTreeMap::new(),
             terms: Vec::new(),
             is_loaded: false,
             written: Vec::new(),
             waiting: None,
+            places: BTreeMap::new(),
+            landed: Vec::new(),
             prompts: Vec::new(),
             is_watching: false,
             downloads: 0,
@@ -425,7 +439,7 @@ impl Desk {
         let Some((id, text)) = self.play().waiting.take() else { return };
         self.send(Input::Writing { id });
         if result.is_ok() {
-            self.play().written.push(text);
+            self.play().lands(id, text);
         }
         self.send(Input::Written { id, result });
     }
@@ -520,7 +534,7 @@ fn escape_leaves_nothing_behind() {
 }
 
 #[test]
-fn a_press_during_the_finish_goes_on_with_the_same_text() {
+fn a_press_during_the_finish_starts_the_next_one() {
     let mut desk = Desk::new();
     desk.play().cleaner = Part::Hangs;
     desk.dictate("we meet on friday");
@@ -528,9 +542,10 @@ fn a_press_during_the_finish_goes_on_with_the_same_text() {
     assert!(matches!(desk.bar(), Some(Bar::Finishing { .. })));
     desk.play().cleaner = Part::Works;
     desk.dictate("at ten");
+    assert!(desk.world().written.is_empty(), "the first one goes first");
     desk.wait(3_000);
-    assert_eq!(desk.world().written, ["we meet on friday at ten"]);
-    assert_eq!(desk.home(), [("we meet on friday at ten", true)]);
+    assert_eq!(desk.world().written, ["we meet on friday", " at ten"], "it follows on the first");
+    assert_eq!(desk.home(), [("at ten", true), ("we meet on friday", true)]);
 }
 
 #[test]
@@ -543,7 +558,7 @@ fn a_press_while_the_text_is_written_starts_the_next_one() {
     desk.comes_up(Ok(()));
     desk.play().writes = Some(Ok(()));
     desk.release();
-    assert_eq!(desk.world().written, ["we meet on friday", "at ten"]);
+    assert_eq!(desk.world().written, ["we meet on friday", " at ten"]);
     assert_eq!(desk.home(), [("at ten", true), ("we meet on friday", true)]);
 }
 
@@ -552,9 +567,9 @@ fn a_text_that_cant_land_stays_and_is_never_written_twice() {
     for (place, writes, why) in [
         (Err(Why::NoField), Ok(()), Why::NoField),
         (Err(Why::Password), Ok(()), Why::Password),
-        (Ok(field("mail")), Err(Why::Moved), Why::Moved),
-        (Ok(field("mail")), Err(Why::Refused), Why::Refused),
-        (Ok(field("mail")), Err(Why::Unsure), Why::Unsure),
+        (Ok(Around::default()), Err(Why::Moved), Why::Moved),
+        (Ok(Around::default()), Err(Why::Refused), Why::Refused),
+        (Ok(Around::default()), Err(Why::Unsure), Why::Unsure),
     ] {
         let tries = usize::from(place.is_ok());
         let mut desk = Desk::new();
@@ -621,7 +636,9 @@ fn whenever_the_app_dies_the_words_are_kept_once() {
         // The last second may not be on the disk yet, and the key may not even have come up.
         let kept = home.first().map_or("", |(text, _)| text);
         assert!(home.len() <= 1 && whole.starts_with(kept), "{home:?} after a crash at {step}");
-        assert_eq!(home.len(), desk.stored().len(), "after a crash at {step}");
+        // Sound without a word in it stays, because it is the only copy.
+        let with_text = desk.stored().iter().filter(|dictation| !dictation.raw.is_empty()).count();
+        assert_eq!(home.len(), with_text, "after a crash at {step}");
         is_done |= kept == whole;
         assert!(
             kept == whole || !is_done,
@@ -656,7 +673,7 @@ fn a_dictation_goes_before_older_sound() {
     desk.engine = None;
     desk.start();
     // Until now it all went at once. Here the helper is still busy with the older sound.
-    let mut desk = Desk { engine: None, ..desk };
+    desk.engine = None;
     let store = Store::open(&desk.store, &*desk.keys).unwrap();
     let old = store.dictations(1).unwrap()[0].id;
     store.save_dictation(old, "", "").unwrap();
@@ -768,7 +785,7 @@ fn without_a_microphone_the_bar_says_so_and_nothing_stays() {
         desk.release();
         assert_eq!(desk.bar(), Some(&Bar::Notice(notice)));
         assert_eq!((desk.world().keys, desk.stored().len()), ((true, false), 0));
-        assert!(desk.world().live.is_none(), "live words still wait for sound");
+        assert!(desk.world().live.is_empty(), "live words still wait for sound");
         desk.wait(10_000);
         desk.dictate("we meet");
         assert_eq!(desk.world().written, ["we meet"]);
@@ -782,7 +799,9 @@ fn the_same_change_twice_makes_the_bar_ask() {
         desk.dictate("we meet the textile team");
         desk.wait(2_000);
         assert!(desk.world().is_watching);
-        desk.send(Input::Field(Some("we meet the Textile team".into())));
+        let id = desk.engine.as_ref().unwrap().last_id;
+        desk.send(Input::Field { id: id - 1, text: Some("we meet the Astra team".into()) });
+        desk.send(Input::Field { id, text: Some("we meet the Textile team".into()) });
         desk.wait(4_000);
     };
     change(&mut desk);
@@ -882,7 +901,7 @@ fn an_export_says_how_it_went() {
     assert_eq!(desk.state().export, Some(Export::Failed));
     assert_eq!(desk.state().trouble, None);
     desk.act(Action::Export(good.clone(), "secret".into()));
-    assert_eq!(desk.state().export, Some(Export::Done));
+    assert_eq!(desk.state().export, Some(Export::Done(0)));
     Store::import(&good, "secret", &desk.folder.path().join("copy"), &*desk.keys).unwrap();
 }
 
@@ -976,7 +995,7 @@ fn sound_of_a_cancelled_dictation_goes_nowhere() {
 }
 
 #[test]
-fn the_last_words_before_a_second_press_come_before_the_first_after_it() {
+fn the_last_words_before_a_second_press_stay_in_the_first_text() {
     let mut desk = Desk::new();
     desk.play().is_late = true;
     desk.press();
@@ -989,27 +1008,24 @@ fn the_last_words_before_a_second_press_come_before_the_first_after_it() {
     desk.send(Input::Stopped(old));
     desk.play().is_late = false;
     desk.release();
-    assert_eq!(desk.world().written, ["we meet again on friday"]);
+    assert_eq!(desk.world().written, ["we meet again", " on friday"]);
 }
 
 #[test]
-fn a_text_that_the_next_key_stopped_never_goes_to_another_app() {
-    for (place, written) in [("mail", vec!["we meet at ten"]), ("chat", vec!["at ten"])] {
+fn a_text_that_the_next_key_stopped_stays_and_never_joins_another() {
+    for app in ["com.apple.Notes", "chat"] {
         let mut desk = Desk::new();
         desk.play().writes = None;
         desk.dictate("we meet");
-        desk.play().place = Some(Ok(field(place)));
+        desk.play().app = app;
         desk.press();
         desk.talk("at ten");
         desk.comes_up(Err(Why::KeysHeld));
         desk.play().writes = Some(Ok(()));
         desk.release();
-        assert_eq!(desk.world().written, written);
-        let home = [("at ten", true), ("we meet", place == "mail")];
-        assert_eq!(desk.home(), home);
-        if place == "chat" {
-            assert_eq!(desk.bar(), Some(&Bar::NotWritten { why: Why::KeysHeld, text: "we meet".into() }));
-        }
+        assert_eq!(desk.world().written, ["at ten"]);
+        assert_eq!(desk.home(), [("at ten", true), ("we meet", false)]);
+        assert_eq!(desk.bar(), Some(&Bar::NotWritten { why: Why::KeysHeld, text: "we meet".into() }));
     }
 }
 
@@ -1025,4 +1041,205 @@ fn escape_right_before_the_text_goes_out_leaves_nothing() {
     assert!(desk.world().waiting.is_none(), "it can still be written");
     desk.restart();
     assert_eq!((desk.home().len(), desk.stored().len()), (0, 0));
+}
+
+/// Somebody who presses keys at any moment, in two apps. What they say in each app has its own words. The app dies now and
+/// then. `Err` tells what went wrong.
+fn quick_presses(seed: u64) -> Result<(), String> {
+    const MAIL: [&str; 4] = ["we", "meet", "friday", "team"];
+    const CHAT: [&str; 4] = ["lunch", "textile", "my", "address"];
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = |most: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 33) as usize % most
+    };
+    let mut desk = Desk::new();
+    desk.play().app = "mail";
+    let (mut is_mail, mut is_down) = (true, false);
+    let mut steps = Vec::new();
+    // What was thrown away with nothing else on its way, so nobody can doubt which one it was.
+    let mut discarded: Vec<String> = Vec::new();
+    for _ in 0..40 {
+        let step = next(12);
+        steps.push(step);
+        match step {
+            0..=2 => {
+                (if is_down { Desk::release } else { Desk::press })(&mut desk);
+                is_down = !is_down;
+            }
+            3..=5 => {
+                // The words belong to the app where the key went down.
+                let words = if is_mail { MAIL } else { CHAT };
+                desk.talk(&format!("{} {}", words[next(4)], words[next(4)]));
+            }
+            // The cursor only goes elsewhere between two dictations or while a text is on its way.
+            6 | 7 if !is_down && desk.engine.as_ref().is_some_and(|engine| engine.talk.starts_new()) => {
+                is_mail = !is_mail;
+                desk.play().app = if is_mail { "mail" } else { "chat" };
+            }
+            8 => {
+                let is_alone = desk.engine.as_ref().is_some_and(|engine| engine.talk.ids().count() == 1);
+                let before = desk.stored();
+                desk.send(Input::Escape);
+                if is_alone && desk.world().waiting.is_none() {
+                    let after = desk.stored();
+                    let gone = before.iter().filter(|old| !after.iter().any(|new| new.id == old.id));
+                    discarded.extend(gone.map(|gone| format!("{:?}", gone.id)));
+                }
+            }
+            9 => {
+                desk.play().writes = if next(2) == 0 { None } else { Some(Ok(())) };
+                let results = [Ok(()), Err(Why::KeysHeld), Err(Why::KeysHeld), Err(Why::Moved)];
+                desk.comes_up(results[next(4)]);
+            }
+            10 => desk.play().cleaner = [Part::Works, Part::Hangs][next(2)],
+            11 if next(4) == 0 => {
+                let landed = std::mem::take(&mut desk.play().landed);
+                let app = desk.world().app;
+                desk.restart();
+                (desk.play().landed, desk.play().app) = (landed, app);
+                is_down = false;
+            }
+            _ => desk.wait(next(1_500) as u64),
+        }
+    }
+    desk.wait(5_000);
+    desk.restart();
+    let foreign = |field: &str, text: &str| {
+        let others = if field == "mail" { CHAT } else { MAIL };
+        text.split(' ').any(|word| others.contains(&word.to_lowercase().as_str()))
+    };
+    for (field, text) in &desk.world().landed {
+        if foreign(field, text) {
+            return Err(format!("seed {seed}: {field} got {text:?} after {steps:?}"));
+        }
+    }
+    for dictation in desk.stored() {
+        if foreign(&dictation.app, &dictation.raw) || discarded.contains(&format!("{:?}", dictation.id)) {
+            return Err(format!("seed {seed}: Home has {:?} for {} after {steps:?}", dictation.raw, dictation.app));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn quick_presses_in_two_apps_never_mix_and_nothing_discarded_comes_back() {
+    let failed: Vec<_> = (0..200).filter_map(|seed| quick_presses(seed).err()).collect();
+    assert!(failed.is_empty(), "{} of 200, such as {}", failed.len(), failed[0]);
+}
+
+/// Damages the sound of the only recording, from the second second on.
+fn damage(desk: &Desk) {
+    let recordings = desk.store.join("store/recordings");
+    let path = fs::read_dir(recordings).unwrap().next().expect("a recording").unwrap().path();
+    let mut bytes = fs::read(&path).unwrap();
+    let second = bytes.len() / 2;
+    bytes[second..].fill(0);
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn recovery_keeps_the_only_copy() {
+    // It died in the middle of a dictation, and a part of the sound can't be read.
+    let mut desk = Desk::new();
+    desk.press();
+    desk.talk("we meet on friday ... ...");
+    desk.engine = None;
+    let whole = desk.store.join("store/recordings");
+    let copy: Vec<_> = fs::read_dir(&whole).unwrap().map(|file| file.unwrap().path()).collect();
+    let bytes = fs::read(&copy[0]).unwrap();
+    damage(&desk);
+    desk.start();
+    let part = desk.home()[0].0.to_owned();
+    assert!("we meet on friday".starts_with(&part) && part.len() < 17, "{part}");
+    // The next start tries again, and this time the disk gives everything.
+    fs::write(&copy[0], bytes).unwrap();
+    desk.restart();
+    assert_eq!(desk.home(), [("we meet on friday", false)]);
+    desk.restart();
+    assert_eq!(desk.home().len(), 1);
+
+    // Without a word in it, the sound stays too.
+    let mut desk = Desk::new();
+    desk.press();
+    desk.talk("... ... ...");
+    desk.restart();
+    desk.restart();
+    assert_eq!((desk.home().len(), desk.stored().len()), (0, 1));
+}
+
+#[test]
+fn a_text_that_misses_a_part_is_made_again_at_the_next_start() {
+    let mut desk = Desk::new();
+    desk.press();
+    desk.talk("we meet ...");
+    desk.play().helper = Part::Fails;
+    // The live words fail as well, so nothing is known of the end.
+    desk.talk("on friday");
+    desk.release();
+    assert!(matches!(desk.bar(), Some(Bar::NotWritten { why: Why::Incomplete, .. })));
+    assert_eq!(desk.home(), [("we meet", false)]);
+    desk.restart();
+    assert_eq!(desk.home(), [("we meet on friday", false)]);
+}
+
+#[test]
+fn quitting_keeps_the_last_words_and_a_text_on_its_way_lands() {
+    let mut desk = Desk::new();
+    desk.play().is_late = true;
+    desk.press();
+    desk.talk("we meet");
+    let id = desk.world().recording.unwrap();
+    desk.send(Input::Quit);
+    assert!(!desk.engine.as_ref().unwrap().has_left(desk.now), "the last sound still comes");
+    desk.send(Input::Sound(id, microphone::Event::Audio(Chunk { at: 12_800, samples: say("again") })));
+    desk.send(Input::Stopped(id));
+    assert!(desk.engine.as_ref().unwrap().has_left(desk.now));
+    desk.engine.take().unwrap().quit();
+    desk.start();
+    assert_eq!(desk.home(), [("we meet again", false)]);
+
+    desk.play().writes = None;
+    desk.dictate("at ten");
+    desk.send(Input::Quit);
+    assert!(!desk.engine.as_ref().unwrap().has_left(desk.now), "the clipboard isn't back yet");
+    desk.comes_up(Ok(()));
+    assert!(desk.engine.as_ref().unwrap().has_left(desk.now));
+
+    // Nothing holds it up forever.
+    let mut desk = Desk::new();
+    desk.play().writes = None;
+    desk.dictate("at ten");
+    desk.send(Input::Quit);
+    assert!(desk.engine.as_ref().unwrap().has_left(desk.now + LEAVING));
+}
+
+#[test]
+fn a_second_copy_leaves_the_dictation_of_the_first_alone() {
+    let mut desk = Desk::new();
+    desk.press();
+    desk.talk("we meet on friday");
+    let mut other = Desk::empty();
+    (other.store, other.keys) = (desk.store.clone(), desk.keys.clone());
+    other.get_models();
+    other.start();
+    assert_eq!((other.home().len(), other.state().trouble), (0, Some(Trouble::OpenTwice)));
+    desk.release();
+    assert_eq!(desk.home(), [("we meet on friday", true)]);
+    assert_eq!(desk.stored().len(), 1);
+    // Once the first is gone, the second one has everything.
+    desk.engine = None;
+    other.act(Action::TryAgain);
+    assert_eq!((other.home(), other.state().trouble), (vec![("we meet on friday", true)], None));
+}
+
+#[test]
+fn an_export_tells_what_it_left_out() {
+    let mut desk = Desk::new();
+    desk.dictate("we meet on friday at ten");
+    damage(&desk);
+    desk.act(Action::Export(desk.folder.path().join("all.steno"), "secret".into()));
+    assert_eq!(desk.state().export, Some(Export::Done(1)));
 }

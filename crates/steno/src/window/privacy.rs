@@ -48,7 +48,9 @@ impl Main {
         let detail = match state.export {
             None => megabytes(state.stored_bytes),
             Some(Export::Running) => "Exporting…".into(),
-            Some(Export::Done) => "Exported.".into(),
+            Some(Export::Done(0)) => "Exported.".into(),
+            Some(Export::Done(1)) => "Exported, without 1 recording that is damaged.".into(),
+            Some(Export::Done(count)) => format!("Exported, without {count} recordings that are damaged."),
             Some(Export::Failed) => "The export didn't work. Try another folder.".into(),
         };
         let stored = look.row(

@@ -1,9 +1,10 @@
 //! Makes text from dictations that were recorded before the app died. It goes to Home and nowhere else.
 use super::{Engine, entry_of, saved};
 use crate::{engine::World, state::Switch};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use steno_core::talk::{Cutter, Draft, Event, Id};
-use steno_store::{Audio, DictationId, Listener};
+use steno_mac::microphone::{Chunk, Loudness};
+use steno_store::{Audio, DictationId, Error, Listener};
 
 /// Far above the numbers of new dictations.
 pub const FIRST: Id = 1 << 62;
@@ -18,19 +19,28 @@ pub struct Recovery {
     kept: Vec<f32>,
     kept_from: u64,
     cutter: Cutter,
+    /// Raises a microphone that was too quiet, as during the dictation.
+    loudness: Loudness,
     draft: Draft,
     is_waiting: bool,
+    /// Whether all of the sound could be read.
+    is_whole: bool,
 }
 
 impl Recovery {
     /// The next piece of sound.
     fn next(&mut self) -> Option<Vec<f32>> {
         let mut found = None;
-        // A damaged second doesn't hide the ones after it.
-        for piece in self.sound.pieces_from(self.read_until).flatten() {
+        for piece in self.sound.pieces_from(self.read_until) {
+            // A damaged second doesn't hide the ones after it.
+            let Ok(piece) = piece else {
+                self.is_whole = false;
+                continue;
+            };
             self.read_until = piece.start + piece.samples.len() as u64;
-            self.kept.extend(&piece.samples);
-            found = self.cutter.hear(&piece.samples);
+            let samples = self.loudness.raise(&Chunk { at: piece.start, samples: piece.samples }).samples;
+            found = self.cutter.hear(&samples);
+            self.kept.extend(samples);
             if found.is_some() {
                 break;
             }
@@ -75,7 +85,7 @@ impl<W: World> Engine<W> {
     fn start_recovery(&mut self, dictation: DictationId) {
         let Some(store) = &self.store else { return };
         match store.listen(Audio::Dictation(dictation)) {
-            Ok(Some(sound)) => {
+            Ok(Some(sound)) if sound.end() > 0 => {
                 let cleans = self.state.is_on(Switch::CleanUp);
                 self.recovery = Some(Recovery {
                     id: FIRST + dictation.0 as u64,
@@ -85,25 +95,43 @@ impl<W: World> Engine<W> {
                     kept: Vec::new(),
                     kept_from: 0,
                     cutter: Cutter::default(),
+                    loudness: Loudness::default(),
                     draft: Draft::new(saved::word_lists(&self.state), cleans),
                     is_waiting: false,
+                    is_whole: true,
                 });
             }
-            // It died before anything was recorded, or its sound was cleared.
-            Ok(None) => self.delete(vec![dictation]),
+            // Its sound was cleared, so the text is what it is.
+            Ok(None) if self.incomplete.contains(&dictation.0) => self.set_incomplete(dictation, false),
+            // It died before anything was recorded.
+            Ok(_) => self.delete(vec![dictation]),
             Err(error) => self.folders.log.write(&format!("the sound of an earlier dictation can't be read: {error}")),
         }
     }
 
+    /// Keeps the text, and the sound as well: that is the only copy, and another start may hear more in it.
     fn recovered(&mut self, recovery: &Recovery) {
         let (raw, cleaned) = (recovery.draft.raw(), recovery.draft.text());
-        if raw.trim().is_empty() {
-            return self.delete(vec![recovery.dictation]);
-        }
         let Some(store) = &self.store else { return };
+        let old = match store.dictation(recovery.dictation) {
+            Ok(old) => old,
+            // The owner deleted it meanwhile.
+            Err(Error::NotFound) => return,
+            Err(error) => return self.store_failed(&error),
+        };
+        let count = |text: &str| text.split_whitespace().count();
+        let is_open = old.raw.is_empty() || self.incomplete.contains(&recovery.dictation.0);
+        if !is_open || count(raw) <= count(&old.raw) && !(recovery.is_whole && count(raw) > 0) {
+            return;
+        }
         let saved = store.save_dictation(recovery.dictation, raw, &cleaned);
         match saved.and_then(|()| store.dictation(recovery.dictation)) {
-            Ok(dictation) => self.add_entry(entry_of(dictation)),
+            Ok(dictation) => {
+                self.set_incomplete(recovery.dictation, !recovery.is_whole);
+                let entry = entry_of(dictation);
+                Arc::make_mut(&mut self.state.history).retain(|other| other.id != entry.id);
+                self.add_entry(entry);
+            }
             Err(error) => self.store_failed(&error),
         }
     }

@@ -127,7 +127,10 @@ fn real(cx: &mut App) -> Steno {
     let (inbox, input) = channel();
     let (window, mut updates) = mpsc::unbounded();
     let answers = inbox.clone();
-    let engine = std::thread::spawn(move || {
+    // Goes away together with the Engine.
+    let (is_there, has_left) = futures::channel::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        let _is_there = is_there;
         // The log needs the folder, and the store says so itself when that can't be made.
         let _ = std::fs::create_dir_all(&folder);
         let folders = Folders { log: Log::to(folder.join("steno.log")), store: folder, models: models.clone() };
@@ -135,16 +138,21 @@ fn real(cx: &mut App) -> Steno {
         let memory = NSProcessInfo::processInfo().physicalMemory() >> 30;
         Engine::new(world, folders, Arc::new(PasswordStore), memory).run(&input);
     });
-    let engine = RefCell::new(Some(engine));
+    // When the owner quits, `leave` came first and the Engine is gone already. When macOS ends Steno, such as at a
+    // restart, there are only some tenths of a second, and the next start makes the rest.
     let last = inbox.clone();
+    let has_left = RefCell::new(Some(has_left));
     cx.on_app_quit(move |_| {
         let _ = last.send(Input::Quit);
-        if let Some(engine) = engine.take() {
-            let _ = engine.join();
+        let has_left = has_left.take();
+        async move {
+            if let Some(has_left) = has_left {
+                let _ = has_left.await;
+            }
         }
-        async {}
     })
     .detach();
+    cx.set_global(Leaves(inbox.clone()));
 
     let state = cx.new(|_| State::default());
     let shown = cx.new(|_| Shown::default());
@@ -171,11 +179,33 @@ fn real(cx: &mut App) -> Steno {
                     cx.notify();
                 }),
                 Update::Keys { talk, escape } => keys.set(talk, escape),
+                Update::Left => cx.quit(),
             });
         }
     })
     .detach();
     Steno::new(state, shown, move |action, _| drop(inbox.send(Input::Action(action))))
+}
+
+/// Tells the Engine to finish. It can still need the main thread, to give the clipboard back.
+struct Leaves(Sender<Input>);
+
+impl Global for Leaves {}
+
+/// Quits once the last sound is kept and the text that is on its way has landed. The window goes at once.
+fn leave(cx: &mut App) {
+    let Some(Leaves(engine)) = cx.try_global::<Leaves>() else { return cx.quit() };
+    if engine.send(Input::Quit).is_err() {
+        return cx.quit();
+    }
+    close(cx);
+}
+
+fn close(cx: &mut App) {
+    if let Some((window, _)) = cx.global_mut::<Running>().window.take() {
+        cx.set_activation_policy(ActivationPolicy::Accessory);
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+    }
 }
 
 /// The keys that Steno takes from every other app. They belong to the main thread.
@@ -267,7 +297,7 @@ fn start(arguments: &[String], cx: &mut App) {
                 Line::Open => open(Page::Home, cx),
                 Line::Settings => open(Page::Settings, cx),
                 Line::Permission => open(Page::Setup, cx),
-                Line::Quit => cx.quit(),
+                Line::Quit => leave(cx),
                 line => {
                     if let Some(action) = line.action(sender.state.read(cx)) {
                         sender.send(action, cx);
@@ -286,15 +316,10 @@ fn start(arguments: &[String], cx: &mut App) {
 
 fn main_menu(cx: &mut App) {
     use component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| leave(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &OpenSettings, cx| open(Page::Settings, cx));
-    cx.on_action(|_: &CloseWindow, cx| {
-        if let Some((window, _)) = cx.global_mut::<Running>().window.take() {
-            cx.set_activation_policy(ActivationPolicy::Accessory);
-            let _ = window.update(cx, |_, window, _| window.remove_window());
-        }
-    });
+    cx.on_action(|_: &CloseWindow, cx| close(cx));
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),

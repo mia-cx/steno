@@ -55,6 +55,8 @@ const SPEECH_FILES: &[ModelFile] = &[ModelFile::WORDS, ModelFile::VOICE];
 const GAP: u64 = SAMPLE_RATE as u64;
 /// What couldn't be cleared or saved gets another try after this long.
 const AGAIN: Duration = Duration::from_secs(60);
+/// How long Steno may still work after the owner quit it, for a text that is on its way.
+const LEAVING: Duration = Duration::from_secs(10);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// More than anybody dictates in the longest time that texts stay.
 const MOST: usize = 100_000;
@@ -73,15 +75,22 @@ pub enum Input {
     /// From the window, the menu or the bar.
     Action(Action),
 
-    /// From the recording with this number.
-    Sound(u32, microphone::Event),
-    Stopped(u32),
+    /// From the recording of this dictation.
+    Sound(Id, microphone::Event),
+    /// All sound of this dictation has come.
+    Stopped(Id),
     Speech(steno_speech::Event),
     SpeechReady,
     SpeechBroken(String),
-    Live(Vec<Token>),
-    LiveAfresh(u64),
-    LiveEnded,
+    Live {
+        id: Id,
+        tokens: Vec<Token>,
+    },
+    LiveAfresh {
+        id: Id,
+        at: u64,
+    },
+    LiveEnded(Id),
     Heard {
         id: Id,
         piece: usize,
@@ -104,8 +113,11 @@ pub enum Input {
         id: Id,
         result: Result<(), Why>,
     },
-    /// The text around the cursor in the field that was written to. `None` when the cursor left it.
-    Field(Option<String>),
+    /// The text around the cursor in the field that this dictation was written to. `None` when the cursor left it.
+    Field {
+        id: Id,
+        text: Option<String>,
+    },
 
     Permissions(Permissions),
     Download {
@@ -117,7 +129,8 @@ pub enum Input {
         bytes: u64,
         trouble: Option<Error>,
     },
-    Exported(steno_store::Result<()>),
+    /// With how many recordings it had to leave out, because they are damaged.
+    Exported(steno_store::Result<usize>),
     Tick,
     Quit,
 }
@@ -140,8 +153,10 @@ pub struct Engine<W> {
     last_id: Id,
     /// The dictations that aren't done yet.
     rows: BTreeMap<Id, Row>,
-    sound: Option<Sound>,
-    noticing: Option<Noticing>,
+    /// The sound of the dictations that aren't text yet.
+    sounds: BTreeMap<Id, Sound>,
+    /// The text that is watched for changes, and in which dictation it was.
+    noticing: Option<(Id, Noticing)>,
     asking: Option<Pair>,
     /// The name of the app that got the last text.
     written_in: String,
@@ -150,6 +165,12 @@ pub struct Engine<W> {
     /// Dictations without text, from before a crash.
     unfinished: VecDeque<DictationId>,
     recovery: Option<Recovery>,
+    /// Dictations whose text misses a part. The next start tries those again.
+    incomplete: BTreeSet<i64>,
+    /// The dictation that the microphone records now.
+    recording: Option<Id>,
+    /// Until when Steno may still finish what it does before it quits.
+    leaves_by: Option<Duration>,
     clear_at: Duration,
     /// Entries on Home that aren't in the store yet, and when to try again.
     unsaved: BTreeSet<u64>,
@@ -165,6 +186,7 @@ struct Row {
     cleans: bool,
 }
 
+const INCOMPLETE: &str = "incomplete dictations";
 /// Entries on Home that the store doesn't know at all are numbered down from the last number.
 const UNSAVED: u64 = u64::MAX / 2;
 
@@ -175,20 +197,12 @@ impl Row {
     }
 }
 
-/// The sound of the dictation that is recorded now.
+/// The sound of one dictation.
 struct Sound {
-    id: Id,
-    /// The recording that it hears now. After a second press, the last of the one before comes first.
-    recording: u32,
-    /// What a newer recording gave meanwhile, and its number.
-    waiting: Vec<microphone::Event>,
-    next: Option<u32>,
-    has_stopped: bool,
     recorder: Option<Recorder>,
     /// The recorder can't write now. It keeps the sound, and tries again with the next.
     is_failing: bool,
-    /// Where the recording that runs now began, and where the sound so far ends.
-    began: u64,
+    /// Where the sound so far ends.
     end: u64,
     /// What the models hear, from the last cut on. Moments count without the long gaps.
     kept: Vec<f32>,
@@ -225,7 +239,7 @@ impl<W: World> Engine<W> {
             talk: Talk::default(),
             last_id: 0,
             rows: BTreeMap::new(),
-            sound: None,
+            sounds: BTreeMap::new(),
             noticing: None,
             asking: None,
             written_in: String::new(),
@@ -233,6 +247,9 @@ impl<W: World> Engine<W> {
             is_speech_loaded: false,
             unfinished: VecDeque::new(),
             recovery: None,
+            incomplete: BTreeSet::new(),
+            recording: None,
+            leaves_by: None,
             clear_at: Duration::ZERO,
             unsaved: BTreeSet::new(),
             save_at: Duration::ZERO,
@@ -257,10 +274,10 @@ impl<W: World> Engine<W> {
     }
 
     pub fn wake_at(&self) -> Option<Duration> {
-        let noticing = self.noticing.as_ref().map(Noticing::wake_at);
+        let noticing = self.noticing.as_ref().map(|(_, noticing)| noticing.wake_at());
         let clear = self.store.is_some().then_some(self.clear_at);
         let save = (self.store.is_some() && !self.unsaved.is_empty()).then_some(self.save_at);
-        [self.talk.wake_at(), noticing, clear, save].into_iter().flatten().min()
+        [self.talk.wake_at(), noticing, clear, save, self.leaves_by].into_iter().flatten().min()
     }
 
     pub fn hear(&mut self, input: Input, now: Duration) {
@@ -270,7 +287,8 @@ impl<W: World> Engine<W> {
                     self.hear(input, now);
                 }
             }
-            Input::Press => self.press(now),
+            Input::Press if self.leaves_by.is_none() => self.press(now),
+            Input::Press => {}
             Input::Release => self.tell(Event::Released, now),
             Input::Escape => self.tell(Event::Escaped, now),
             Input::ShortcutTaken(is_taken) => {
@@ -278,12 +296,12 @@ impl<W: World> Engine<W> {
                 self.is_changed = true;
             }
             Input::Action(action) => self.act(action, now),
-            Input::Sound(recording, event) => self.hear_recording(recording, event, now),
-            Input::Stopped(recording) => {
+            Input::Sound(id, event) => self.hear_sound(id, event, now),
+            Input::Stopped(id) => {
+                self.recording.take_if(|recording| *recording == id);
                 // The owner waits for the text now, and a busy disk can take half a second.
-                self.tell(Event::Stopped(recording), now);
-                self.flush_sound();
-                self.go_on_after(recording, now);
+                self.tell(Event::Stopped { id }, now);
+                self.flush_sound(id);
             }
             Input::SpeechReady => {
                 self.is_speech_loaded = true;
@@ -293,9 +311,9 @@ impl<W: World> Engine<W> {
                 self.folders.log.write(&format!("the speech model doesn't work: {reason}"));
                 self.tell(Event::Trouble(Notice::SpeechBroken), now);
             }
-            Input::Live(tokens) => self.tell(Event::Live(tokens), now),
-            Input::LiveAfresh(at) => self.tell(Event::LiveAfresh(at), now),
-            Input::LiveEnded => self.tell(Event::LiveEnded, now),
+            Input::Live { id, tokens } => self.tell(Event::Live { id, tokens }, now),
+            Input::LiveAfresh { id, at } => self.tell(Event::LiveAfresh { id, at }, now),
+            Input::LiveEnded(id) => self.tell(Event::LiveEnded { id }, now),
             Input::Heard { id, piece, text } => {
                 if text.is_none() {
                     self.folders.log.write("a piece of sound didn't become text");
@@ -314,6 +332,7 @@ impl<W: World> Engine<W> {
                 self.is_changed |= std::mem::replace(&mut self.state.model_trouble, trouble) != trouble;
             }
             Input::Cleaned { ask, answer } => {
+                self.world.stop_cleaning(ask);
                 if let Err(error) = &answer
                     && *error != steno_mac::Error::Stopped
                 {
@@ -331,7 +350,7 @@ impl<W: World> Engine<W> {
                 }
                 self.tell(Event::Written { id, result }, now);
             }
-            Input::Field(field) => self.hear_field(field, now),
+            Input::Field { id, text } => self.hear_field(id, text, now),
             Input::Permissions(permissions) => {
                 let mut granted = BTreeSet::new();
                 if permissions.microphone == Microphone::Allowed {
@@ -357,14 +376,19 @@ impl<W: World> Engine<W> {
                 }
             }
             Input::Exported(result) => {
-                self.state.export = Some(if result.is_ok() { Export::Done } else { Export::Failed });
+                self.state.export = Some(result.as_ref().map_or(Export::Failed, |left_out| Export::Done(*left_out)));
                 self.is_changed = true;
                 if let Err(error) = result {
                     self.folders.log.write(&format!("the export failed: {error}"));
                 }
             }
             Input::Tick => self.tell(Event::Tick, now),
-            Input::Quit => {}
+            Input::Quit => {
+                self.leaves_by = Some(now + LEAVING);
+                if self.recording.is_some() {
+                    self.world.stop_recording();
+                }
+            }
         }
         self.settle(now);
     }
@@ -379,22 +403,34 @@ impl<W: World> Engine<W> {
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match input {
-                Ok(Input::Quit) | Err(RecvTimeoutError::Disconnected) => return self.quit(),
+                Err(RecvTimeoutError::Disconnected) => return self.quit(),
                 Ok(input) => self.hear(input, began.elapsed()),
                 Err(RecvTimeoutError::Timeout) => self.hear(Input::Tick, began.elapsed()),
+            }
+            if self.has_left(began.elapsed()) {
+                return self.quit();
             }
         }
     }
 
+    /// Whether the last sound has come and the last text is written, or that takes too long.
+    fn has_left(&self, now: Duration) -> bool {
+        let is_busy = self.recording.is_some() || self.talk.is_finishing();
+        self.leaves_by.is_some_and(|by| !is_busy || by <= now)
+    }
+
     /// Finishes what may not wait until the next start.
     pub fn quit(mut self) {
-        self.flush_sound();
+        for id in self.sounds.keys().copied().collect::<Vec<_>>() {
+            self.flush_sound(id);
+        }
         self.save_what_is_late();
+        self.world.show(Update::Left);
     }
 
     /// Does what became possible, and shows what changed.
     fn settle(&mut self, now: Duration) {
-        if let Some(noticing) = &mut self.noticing {
+        if let Some((_, noticing)) = &mut self.noticing {
             let (found, is_over) = (noticing.look(now), noticing.is_over(now));
             if is_over {
                 self.stop_noticing();
@@ -440,8 +476,8 @@ impl<W: World> Engine<W> {
         if !self.has_speech {
             return self.tell(Event::Trouble(Notice::ModelNotThere), now);
         }
-        if self.store.is_none() && self.open_store().is_ok() {
-            self.state.trouble = None;
+        if self.store.is_none() || self.state.trouble == Some(Trouble::OpenTwice) {
+            self.state.trouble = self.open_store().err().map(|error| trouble(&error));
         }
         self.stop_noticing();
         let app = self.world.front_app();
@@ -458,7 +494,7 @@ impl<W: World> Engine<W> {
         }
         let id = self.last_id + 1;
         let press = Press { id, lists: saved::word_lists(&self.state), cleans };
-        if self.talk.current().is_none() {
+        if self.talk.starts_new() {
             self.last_id = id;
             let id_of_app = app.as_ref().map(|app| app.id.clone()).unwrap_or_default();
             self.rows.insert(id, Row { saved: None, app: id_of_app, at: SystemTime::now(), cleans });
@@ -491,33 +527,36 @@ impl<W: World> Engine<W> {
         match action {
             Load => self.world.load_speech(&self.folders.models),
             Unload => self.world.unload_speech(),
-            Record { id, recording } => return self.record(id, recording, now),
+            Record { id } => return self.record(id, now),
             StopRecording => self.world.stop_recording(),
-            Listen { from, .. } => self.world.listen(&self.folders.models, from),
-            FinishLive => self.world.finish_live(),
-            StopLive => self.world.stop_live(),
+            Listen { id, from } => self.world.listen(id, &self.folders.models, from),
+            FinishLive { id } => self.world.finish_live(id),
+            StopLive { id } => self.world.stop_live(id),
             Transcribe { id, piece, from, until } => self.transcribe(id, piece, from, until),
             Clean { ask, piece } => {
                 let language = self.world.language(&piece);
-                if let Some(draft) = self.talk.draft() {
+                if let Some(draft) = self.talk.draft(ask) {
                     self.world.clean(ask, draft.prompt(language.as_deref()));
                 }
             }
             StopCleaning { ask } => self.world.stop_cleaning(ask),
             FindPlace { id } => self.world.find_place(id),
-            FindPlaceAgain { id } => self.world.find_place_again(id),
-            Save { id, raw, cleaned, is_whole: _ } => return self.keep(id, raw, cleaned, now),
+            Save { id, raw, cleaned, is_whole } => {
+                let saved = self.rows.get(&id).and_then(|row| row.saved).filter(|_| !is_whole);
+                saved.into_iter().for_each(|saved| self.set_incomplete(saved, true));
+                return self.keep(id, raw, cleaned, now);
+            }
             Keep { id } => {
-                self.flush_sound();
-                self.sound.take_if(|sound| sound.id == id);
+                self.flush_sound(id);
+                self.sounds.remove(&id);
                 let saved = self.rows.remove(&id).and_then(|row| row.saved);
                 self.unfinished.extend(saved);
             }
             Write { id, text } => self.world.write(id, text),
             StopWriting { id } => return self.world.stop_writing(id).then_some(Event::NotWritten { id }),
-            Landed { ids, text } => self.landed(&ids, text, now),
+            Landed { id, text } => self.landed(id, text, now),
             Delete { id } => {
-                self.sound.take_if(|sound| sound.id == id);
+                self.sounds.remove(&id);
                 if let Some(row) = self.rows.remove(&id) {
                     let number = row.number(id);
                     // It is on Home already when Escape came right before the text went out.
@@ -544,8 +583,8 @@ impl<W: World> Engine<W> {
     }
 
     /// The microphone goes first, because the first word is on its way. The rest takes some hundredths of a second.
-    fn record(&mut self, id: Id, recording: u32, now: Duration) -> Option<Event<'static>> {
-        if let Err(error) = self.world.record(recording) {
+    fn record(&mut self, id: Id, now: Duration) -> Option<Event<'static>> {
+        if let Err(error) = self.world.record(id) {
             self.folders.log.write(&format!("no recording: {error}"));
             let notice = match error {
                 steno_mac::Error::NoMicrophonePermission => Notice::NoMicrophonePermission,
@@ -553,33 +592,21 @@ impl<W: World> Engine<W> {
             };
             return Some(Event::NoSound(notice));
         }
-        if let Some(sound) = self.sound.as_mut().filter(|sound| sound.id == id) {
-            sound.next = Some(recording);
-            // Usually the one before has given everything.
-            if sound.has_stopped {
-                self.go_on_with(recording, now);
-            }
-            return None;
-        }
         let (recorder, trouble) = match self.start_recording(id) {
             Ok(recorder) => (Some(recorder), None),
             Err(error) => (None, Some(self.recording_failed(&error))),
         };
-        self.sound = Some(Sound {
-            id,
-            recording,
-            waiting: Vec::new(),
-            next: None,
-            has_stopped: false,
+        let sound = Sound {
             recorder,
             is_failing: false,
-            began: 0,
             end: 0,
             kept: Vec::new(),
             kept_from: 0,
             loudness: Loudness::default(),
             metered: now,
-        });
+        };
+        self.sounds.insert(id, sound);
+        self.recording = Some(id);
         trouble
     }
 
@@ -598,50 +625,22 @@ impl<W: World> Engine<W> {
     }
 
     /// Sound only goes to the dictation that it was recorded for. The last of a cancelled one can come after the next began.
-    fn hear_recording(&mut self, recording: u32, event: microphone::Event, now: Duration) {
-        let Some(sound) = &mut self.sound else { return };
-        if sound.recording == recording {
-            self.hear_sound(event, now);
-        } else if sound.next == Some(recording) {
-            sound.waiting.push(event);
-        }
-    }
-
-    /// The last of this recording has come, so the next one of the same dictation follows on it.
-    fn go_on_after(&mut self, recording: u32, now: Duration) {
-        let Some(sound) = self.sound.as_mut().filter(|sound| sound.recording == recording) else { return };
-        sound.has_stopped = true;
-        if let Some(next) = sound.next {
-            self.go_on_with(next, now);
-        }
-    }
-
-    fn go_on_with(&mut self, recording: u32, now: Duration) {
-        let Some(sound) = &mut self.sound else { return };
-        (sound.recording, sound.next, sound.has_stopped) = (recording, None, false);
-        (sound.began, sound.loudness) = (sound.end, Loudness::default());
-        for event in std::mem::take(&mut sound.waiting) {
-            self.hear_sound(event, now);
-        }
-    }
-
-    fn hear_sound(&mut self, event: microphone::Event, now: Duration) {
+    fn hear_sound(&mut self, id: Id, event: microphone::Event, now: Duration) {
+        let Some(sound) = self.sounds.get_mut(&id) else { return };
         let chunk = match event {
             microphone::Event::Audio(chunk) => chunk,
             microphone::Event::Device(name) => return self.tell(Event::Deaf(name.is_none()), now),
         };
-        let Some(sound) = &mut self.sound else { return };
-        if self.rows.get(&sound.id).is_some_and(|row| row.cleans) {
+        if self.rows.get(&id).is_some_and(|row| row.cleans) {
             self.world.wake_cleaner();
         }
         // The disk comes before the models.
         let failed = sound.keep(&chunk);
         let chunk = sound.loudness.raise(&chunk);
-        let start = sound.began + chunk.at;
-        let gap = start.saturating_sub(sound.end).min(GAP) as usize;
+        let gap = chunk.at.saturating_sub(sound.end).min(GAP) as usize;
         let mut samples = vec![0.; gap];
         samples.extend(&chunk.samples);
-        sound.end = start + chunk.samples.len() as u64;
+        sound.end = chunk.end();
         sound.kept.extend(&samples);
         let level = (now >= sound.metered + METER).then(|| {
             sound.metered = now;
@@ -650,15 +649,15 @@ impl<W: World> Engine<W> {
         if let Some(level) = level {
             self.world.show(Update::Level(level));
         }
-        self.world.hear(&samples);
-        self.tell(Event::Sound(&samples), now);
+        self.world.hear(id, &samples);
+        self.tell(Event::Sound { id, samples: &samples }, now);
         if let Some(error) = failed {
             self.tell(self.recording_failed(&error), now);
         }
     }
 
     fn transcribe(&mut self, id: Id, piece: usize, from: u64, until: u64) {
-        let Some(sound) = self.sound.as_mut().filter(|sound| sound.id == id) else { return };
+        let Some(sound) = self.sounds.get_mut(&id) else { return };
         let place = |moment: u64| (moment.saturating_sub(sound.kept_from) as usize).min(sound.kept.len());
         let (start, end) = (place(from), place(until));
         let terms = saved::terms(&self.state);
@@ -668,16 +667,16 @@ impl<W: World> Engine<W> {
     }
 
     /// Everything that was recorded goes to the disk, so that the next start has it if this one makes no text.
-    fn flush_sound(&mut self) {
-        let recorder = self.sound.as_mut().and_then(|sound| sound.recorder.as_mut());
+    fn flush_sound(&mut self, id: Id) {
+        let recorder = self.sounds.get_mut(&id).and_then(|sound| sound.recorder.as_mut());
         if let Some(Err(error)) = recorder.map(Recorder::finish) {
             self.folders.log.write(&format!("the end of the sound isn't kept: {error}"));
         }
     }
 
     fn keep(&mut self, id: Id, raw: String, cleaned: String, now: Duration) -> Option<Event<'static>> {
-        self.flush_sound();
-        self.sound.take_if(|sound| sound.id == id);
+        self.flush_sound(id);
+        self.sounds.remove(&id);
         let row = self.rows.get(&id)?;
         let saved = match (&self.store, row.saved) {
             (Some(store), Some(saved)) => store.save_dictation(saved, &raw, &cleaned),
@@ -700,9 +699,8 @@ impl<W: World> Engine<W> {
         self.is_changed = true;
     }
 
-    fn landed(&mut self, ids: &[Id], text: String, now: Duration) {
-        for id in ids {
-            let Some(row) = self.rows.remove(id) else { continue };
+    fn landed(&mut self, id: Id, text: String, now: Duration) {
+        if let Some(row) = self.rows.remove(&id) {
             self.written_in = self.state.app(&row.app).map(|app| app.name.clone()).unwrap_or_default();
             if let (Some(store), Some(saved)) = (&self.store, row.saved)
                 && let Err(error) = store.mark_inserted(saved)
@@ -710,19 +708,20 @@ impl<W: World> Engine<W> {
                 self.folders.log.write(&format!("Home doesn't know that a text was inserted: {error}"));
             }
             let history = Arc::make_mut(&mut self.state.history);
-            if let Some(entry) = history.iter_mut().find(|entry| entry.id == row.number(*id))
+            if let Some(entry) = history.iter_mut().find(|entry| entry.id == row.number(id))
                 && let Kind::Dictated { inserted, .. } = &mut entry.kind
             {
                 *inserted = true;
             }
         }
         self.is_changed = true;
-        self.noticing = Some(Noticing::new(text, now));
-        self.world.watch_field();
+        self.noticing = Some((id, Noticing::new(text, now)));
+        self.world.watch_field(id);
     }
 
-    fn hear_field(&mut self, field: Option<String>, now: Duration) {
-        let Some(noticing) = &mut self.noticing else { return };
+    /// A look at the field can take a while, so it says for which text it was.
+    fn hear_field(&mut self, id: Id, field: Option<String>, now: Duration) {
+        let Some((_, noticing)) = self.noticing.as_mut().filter(|(watched, _)| *watched == id) else { return };
         match field {
             Some(text) => noticing.hear(text, now),
             None => noticing.leave(now),
@@ -781,7 +780,8 @@ impl<W: World> Engine<W> {
                 let (folder, keys) = (self.folders.store.clone(), self.keys.clone());
                 self.world.later(Box::new(move || {
                     let store = Store::open(&folder, &*keys);
-                    Some(Input::Exported(store.and_then(|store| store.export(&file, &password).map(drop))))
+                    let left_out = store.and_then(|store| store.export(&file, &password));
+                    Some(Input::Exported(left_out.map(|left_out| left_out.len())))
                 }));
             }
             Action::DeleteEverything => {
@@ -831,19 +831,27 @@ impl<W: World> Engine<W> {
         self.save_late(&store)?;
         saved::load(&mut self.state, Some(&store))?;
         let dictations = store.dictations(MOST)?;
-        self.unfinished = dictations
-            .iter()
-            .filter(|dictation| dictation.raw.is_empty() && dictation.memo.is_none())
-            .map(|dictation| dictation.id)
-            .collect();
+        self.incomplete = store.setting(INCOMPLETE)?.unwrap_or_default();
+        // Another copy of Steno that runs has dictations of its own, and they only look as if a crash cut them off.
+        let is_alone = match store.share() {
+            Ok(_) => true,
+            Err(Error::InUse) => false,
+            Err(error) => return Err(error),
+        };
+        let running: Vec<_> = self.rows.values().filter_map(|row| row.saved).collect();
+        let is_unfinished = |dictation: &&Dictation| {
+            let is_open = dictation.raw.is_empty() || self.incomplete.contains(&dictation.id.0);
+            is_alone && is_open && dictation.memo.is_none() && !running.contains(&dictation.id)
+        };
+        self.unfinished = dictations.iter().filter(is_unfinished).map(|dictation| dictation.id).collect();
         // What was discarded right before the last time that Steno stopped.
-        let discarded = store.discarded()?;
+        let discarded = if is_alone { store.discarded()? } else { Vec::new() };
         let known = dictations.into_iter().filter(|dictation| !dictation.raw.is_empty());
         self.state.history = Arc::new(known.map(entry_of).collect());
         (self.store, self.is_changed) = (Some(store), true);
         self.delete(discarded);
         self.look_at_size();
-        Ok(())
+        if is_alone { Ok(()) } else { Err(Error::InUse) }
     }
 
     /// Saves the texts that are only on Home, because the store was locked or the disk was full.
@@ -871,6 +879,17 @@ impl<W: World> Engine<W> {
         Ok(())
     }
 
+    /// Remembers whether the text of this dictation misses a part.
+    fn set_incomplete(&mut self, dictation: DictationId, is_incomplete: bool) {
+        let has_changed =
+            if is_incomplete { self.incomplete.insert(dictation.0) } else { self.incomplete.remove(&dictation.0) };
+        if has_changed
+            && let Some(Err(error)) = self.store.as_ref().map(|store| store.set_setting(INCOMPLETE, &self.incomplete))
+        {
+            self.folders.log.write(&format!("nobody remembers that a text misses a part: {error}"));
+        }
+    }
+
     fn save_what_is_late(&mut self) {
         let Some(store) = self.store.take() else { return };
         if let Err(error) = self.save_late(&store) {
@@ -881,21 +900,16 @@ impl<W: World> Engine<W> {
 
     fn store_failed(&mut self, error: &Error) {
         self.folders.log.write(&format!("the store: {error}"));
-        self.state.trouble = Some(match error {
-            Error::KeyLocked(_) => Trouble::KeyLocked,
-            Error::KeyMissing => Trouble::KeyMissing,
-            Error::DiskFull => Trouble::DiskFull,
-            _ => Trouble::CantOpen,
-        });
+        self.state.trouble = Some(trouble(error));
         self.is_changed = true;
     }
 
     /// Everything except what somebody says right now. `false` when it didn't work, and then all of it is still there.
     fn delete_everything(&mut self) -> bool {
-        let running = self.talk.current().and_then(|id| self.rows.get(&id)?.saved);
+        let running: Vec<_> = self.talk.ids().filter_map(|id| self.rows.get(&id)?.saved).collect();
         if let Some(store) = &self.store {
             let all = store.dictations(MOST).map(|all| all.into_iter().map(|dictation| dictation.id));
-            let all = all.map(|all| all.chain(self.deleted()).filter(|id| Some(*id) != running).collect::<Vec<_>>());
+            let all = all.map(|all| all.chain(self.deleted()).filter(|id| !running.contains(id)).collect::<Vec<_>>());
             let result = all.and_then(|all| store.set_discarded(&all, true).map(|()| all));
             let _ = noticing::forget(store);
             match result {
@@ -993,12 +1007,22 @@ impl Sound {
     /// Writes the chunk to the recording. Gives an error the first time that it doesn't work.
     fn keep(&mut self, chunk: &microphone::Chunk) -> Option<Error> {
         let recorder = self.recorder.as_mut()?;
-        let start = self.began + chunk.at;
         // The gap before a device gets going is in the recording too.
-        let gap = if start > self.end { recorder.skip_to(start) } else { Ok(()) };
+        let gap = if chunk.at > self.end { recorder.skip_to(chunk.at) } else { Ok(()) };
         let result = recorder.append(&chunk.samples).and(gap);
         let was_failing = std::mem::replace(&mut self.is_failing, result.is_err());
         result.err().filter(|_| !was_failing)
+    }
+}
+
+/// What an error of the store means to the owner.
+fn trouble(error: &Error) -> Trouble {
+    match error {
+        Error::KeyLocked(_) => Trouble::KeyLocked,
+        Error::KeyMissing => Trouble::KeyMissing,
+        Error::DiskFull => Trouble::DiskFull,
+        Error::InUse => Trouble::OpenTwice,
+        _ => Trouble::CantOpen,
     }
 }
 

@@ -68,7 +68,8 @@ pub struct Shown {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Export {
     Running,
-    Done,
+    /// Without this many recordings, because they are damaged.
+    Done(usize),
     Failed,
 }
 
@@ -79,6 +80,8 @@ pub enum Trouble {
     KeyLocked,
     KeyMissing,
     DiskFull,
+    /// Another copy of Steno records with this database.
+    OpenTwice,
     /// The database is damaged, or something else is wrong with it.
     CantOpen,
 }

@@ -74,6 +74,7 @@ impl Main {
                 "Its key isn't in the Keychain. The data stays as it is, and nothing new is kept.",
             ),
             Trouble::DiskFull => ("The disk is full", "Nothing new is kept."),
+            Trouble::OpenTwice => ("Steno is open twice", "Quit the other one. Until then, the sound here isn't kept."),
             Trouble::CantOpen => ("Steno can't open its data", "Nothing new is kept."),
         };
         let again = push("try again", "Try Again").on_click(self.sends(Action::TryAgain));
