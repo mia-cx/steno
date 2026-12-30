@@ -50,7 +50,7 @@ fn decision(request: &Request, words: &str, replaces: &str, text: &str) -> Strin
     answer(json!([]), json!([]), json!([{ "from": [from], "replaces": replaces, "text in English": text }]))
 }
 
-const NOTHING: &str = r#"{"todos": [], "open": [], "decisions": []}"#;
+const NOTHING: &str = r#"{"outcome in English": "They talk.", "todos": [], "open": [], "decisions": []}"#;
 
 fn texts(notes: &Notes) -> Vec<String> {
     notes.lines().iter().map(Line::to_string).collect()
@@ -64,7 +64,7 @@ const TRIP: [&str; 4] = [
 ];
 
 #[test]
-fn a_line_follows_people_who_change_their_minds_and_the_last_pass_does_not_bring_the_old_one_back() {
+fn a_line_follows_people_who_change_their_minds() {
     let (turns, lists) = (turns(&TRIP), WordLists::default());
     let mut notes = Notes::default();
     let request = notes.during(&call(&turns[..2], &lists), 2 * MINUTE).unwrap();
@@ -74,10 +74,6 @@ fn a_line_follows_people_who_change_their_minds_and_the_last_pass_does_not_bring
     notes.take(&request, &decision(&request, "Friday is even", "N1", "Meet in the park on Friday")).unwrap();
     assert_eq!(texts(&notes), ["Meet in the park on Friday"]);
     assert_eq!(notes.lines()[0].turns, [id(1), id(3)]);
-
-    let request = notes.after(&call(&turns, &lists)).unwrap();
-    notes.take(&request, &decision(&request, "Yes, the park", "new", "They will meet on Thursday")).unwrap();
-    assert_eq!(texts(&notes), ["Meet in the park on Friday"]);
 }
 
 #[test]
@@ -93,47 +89,74 @@ fn a_mind_can_change_within_one_long_turn() {
     assert_eq!(texts(&notes), ["Take the bus"]);
 }
 
-/// A small model forgets to say that a line replaces another, and the shorter of two may be the newer.
-#[test]
-fn the_newest_of_two_lines_with_the_same_words_stays() {
-    let turns = turns(&[
-        "Ann: Then we don't book the photographer, that is too much money.",
-        "Bo: No, wait. Let's book the photographer after all.",
-    ]);
-    let lists = WordLists::default();
-    let mut notes = Notes::default();
-    let request = notes.during(&call(&turns[..1], &lists), MINUTE).unwrap();
-    notes.take(&request, &decision(&request, "Ann", "new", "Don't book the photographer.")).unwrap();
-    let request = notes.during(&call(&turns, &lists), 2 * MINUTE).unwrap();
-    notes.take(&request, &decision(&request, "Bo", "new", "Book the photographer.")).unwrap();
-    assert_eq!(texts(&notes), ["Book the photographer."]);
+/// Notes with these lines, each from the turn with this number, and the first request of the last pass.
+fn before_the_last_pass(call: &Call, lines: &[(u64, &str)]) -> (Notes, Request) {
+    lines_before_the_last_pass(call, lines, Kind::Decision)
 }
 
+fn lines_before_the_last_pass(call: &Call, lines: &[(u64, &str)], kind: Kind) -> (Notes, Request) {
+    let mut notes = Notes::default();
+    let request = notes.during(call, 9 * MINUTE).unwrap();
+    let line = |(from, text): &(u64, &str)| json!({ "from": [from], "replaces": "new", "text in English": text });
+    let lines = lines.iter().map(line).collect();
+    let [mut todos, mut open, mut decisions] = [json!([]), json!([]), json!([])];
+    *match kind {
+        Kind::ToDo => &mut todos,
+        Kind::Question => &mut open,
+        Kind::Decision => &mut decisions,
+    } = lines;
+    notes.take(&request, &answer(todos, open, decisions)).unwrap();
+    let request = notes.after(call).unwrap();
+    (notes, request)
+}
+
+/// A handful is quickly read.
 #[test]
-fn doubles_become_one_line_with_all_turns() {
+fn a_few_lines_stay_without_asking() {
     let (turns, lists) = (turns(&TRIP), WordLists::default());
     let call = call(&turns, &lists);
     let mut notes = Notes::default();
-    let request = notes.after(&call).unwrap();
-    let line =
-        |words, text| json!({ "from": [number_of(&request, words)], "replaces": "new", "text in English": text });
-    let found = json!([
-        line("Can we do Friday", "Meet on Friday"),
-        line("Friday is even", "They will meet on Friday."),
-        line("Bo: Yes", "The park is where they get together"),
-        line("Friday is even", "They get together in the big park"),
-        line("Can we do", "Ann works on Thursday"),
-    ]);
-    notes.take(&request, &answer(json!([]), json!([]), found)).unwrap();
-    assert_eq!(notes.lines().len(), 4);
-    assert_eq!(notes.lines()[0].turns, [id(2), id(3)]);
+    let request = notes.during(&call, 9 * MINUTE).unwrap();
+    let line = json!({ "from": [4], "replaces": "new", "text in English": "Meet on Friday" });
+    let lines = json!(vec![line; 4]);
+    notes.take(&request, &answer(lines.clone(), lines.clone(), lines)).unwrap();
+    assert!(notes.after(&call).is_none());
+    assert_eq!(notes.lines().len(), 12);
+}
 
-    // Only a model sees that the next two are the same. It also pairs lines that have nothing in common.
-    let request = notes.after(&call).unwrap();
-    notes.take(&request, r#"{"pairs": [["N2", "N3"], ["N1", "N4"]]}"#).unwrap();
-    let expected = ["They will meet on Friday.", "They get together in the big park", "Ann works on Thursday"];
+fn entries(entries: &[(&[&str], &str)]) -> String {
+    let entry = |(notes, keep): &(&[&str], &str)| json!({ "about": "it", "notes": notes, "keep": keep });
+    json!({ "entries": entries.iter().map(entry).collect::<Vec<_>>() }).to_string()
+}
+
+#[test]
+fn the_last_pass_makes_one_line_of_all_that_say_the_same() {
+    let (turns, lists) = (turns(&TRIP), WordLists::default());
+    let call = call(&turns, &lists);
+    let lines = [
+        (1, "Meet on Thursday"),
+        (3, "Ann works on Thursday"),
+        (2, "Meet in the park"),
+        (4, "They get together on Friday"),
+        (4, "Bo hates Fridays"),
+    ];
+    let (mut notes, request) = before_the_last_pass(&call, &lines);
+    // Every turn was read already, so the lines are all that the model gets.
+    assert!(request.text.starts_with("N1: Meet on Thursday\nN2: ") && !request.text.contains("Let's meet"));
+    let answer = entries(&[(&["N4", "N1"], "yes"), (&["N2", "N9"], "no"), (&["N1", "N3"], "yes")]);
+    let (mut todos, same_request) = lines_before_the_last_pass(&call, &lines, Kind::ToDo);
+    notes.take(&request, &answer).unwrap();
+    todos.take(&same_request, &answer).unwrap();
+    // The later one counts, a line belongs to the first entry that names it, and what the model forgot stays.
+    assert_eq!(texts(&todos), ["They get together on Friday", "Meet in the park", "Bo hates Fridays"]);
+    // A decision is only joined with others, because a small model can't tell which ones matter.
+    let expected = ["They get together on Friday", "Ann works on Thursday", "Meet in the park", "Bo hates Fridays"];
     assert_eq!(texts(&notes), expected);
-    assert_eq!(notes.lines()[1].turns, [id(1), id(3)]);
+    let turns_of: Vec<_> = todos.lines().iter().map(|line| line.turns.clone()).collect();
+    assert_eq!(turns_of, [vec![id(0), id(3)], vec![id(1)], vec![id(3)]]);
+    // The window leads to the last turn and shows its time.
+    assert!(todos.lines().iter().all(|line| line.turns.last() == Some(&id((line.at / MINUTE) as u32))));
+    assert!(notes.after(&call).is_none(), "one request was enough");
 }
 
 /// A model answers while the owner's change is on its way.
@@ -158,30 +181,45 @@ fn a_change_to_a_line_that_just_went_away_is_a_line_of_the_owner() {
 fn a_model_never_changes_or_removes_what_the_owner_wrote() {
     let (turns, lists) = (turns(&TRIP), WordLists::default());
     let call = call(&turns, &lists);
-    let mut notes = Notes::default();
-    let request = notes.during(&call, 4 * MINUTE).unwrap();
-    notes.take(&request, &decision(&request, "Friday is even", "new", "Meet on Friday")).unwrap();
+    let lines =
+        [(4, "Meet on Friday"), (3, "Meet at noon"), (2, "Go to the park"), (1, "Take the bus"), (1, "Be there early")];
+    let (mut notes, request) = lines_before_the_last_pass(&call, &lines, Kind::ToDo);
     let mut line = notes.lines()[0].clone();
     line.text = "Meet on Friday at noon".into();
     notes.edit(line);
-    notes.add(Kind::ToDo, "Bring cake");
-    let gone = notes.add(Kind::ToDo, "Buy a ball");
-    notes.remove(gone);
-    let owners = notes.lines().to_vec();
+    let all = entries(&[(&["N1", "N2"], "yes"), (&["N3"], "yes"), (&["N4"], "no")]);
+    assert_eq!(notes.take(&request, &all), Err(Error::Late), "it was about the old line");
+    let mut gone = notes.clone();
 
     let request = notes.after(&call).unwrap();
-    assert!(request.text.contains("Meet on Friday at noon") && request.text.contains("Bring cake"));
-    // It takes the owner's line over, finds the version from before, and brings back what the owner removed.
-    let line = |words, replaces: &str, text| json!([{ "from": [number_of(&request, words)], "replaces": replaces, "text in English": text }]);
-    let mut found = line("Can we do Friday", "N1", "Ann can meet at noon");
-    found.as_array_mut().unwrap().extend(line("Friday is even", "new", "Meet on Friday").as_array().unwrap().clone());
-    notes.take(&request, &answer(line("Bo: Yes", "new", "Buy a ball"), json!([]), found)).unwrap();
-    assert_eq!(notes.lines()[..2], owners);
-    assert_eq!(texts(&notes)[2..], ["Ann can meet at noon"]);
+    assert!(request.text.starts_with("N1: Meet on Friday at noon\n"));
+    // What says the same as the owner isn't needed beside it.
+    notes.take(&request, &all).unwrap();
+    assert_eq!(texts(&notes), ["Meet on Friday at noon", "Go to the park", "Be there early"]);
+    gone.take(&request, &entries(&[(&["N1"], "no")])).unwrap();
+    assert_eq!(gone.lines()[0], notes.lines()[0]);
+}
 
-    let request = notes.after(&call).unwrap();
-    notes.take(&request, r#"{"pairs": [["N1", "N2"], ["N1", "N4"]]}"#).unwrap();
-    assert_eq!(notes.lines(), owners);
+/// While people talk, a model without a schema can name any line.
+#[test]
+fn a_new_line_stands_beside_the_one_of_the_owner() {
+    let (turns, lists) = (turns(&TRIP), WordLists::default());
+    let mut notes = Notes::default();
+    notes.add(Kind::Decision, "Meet on Thursday");
+    let request = notes.during(&call(&turns, &lists), 4 * MINUTE).unwrap();
+    notes.take(&request, &decision(&request, "Friday is even", "N1", "Meet on Friday")).unwrap();
+    assert_eq!(texts(&notes), ["Meet on Thursday", "Meet on Friday"]);
+}
+
+#[test]
+fn a_broken_answer_of_the_last_pass_loses_nothing() {
+    let (turns, lists) = (turns(&TRIP), WordLists::default());
+    let call = call(&turns, &lists);
+    let (mut notes, request) = before_the_last_pass(&call, &[(1, "Meet on Thursday"); 5]);
+    let before = notes.lines().to_vec();
+    assert_eq!(notes.take(&request, r#"{"entries": [{"notes": ["N1"#), Err(Error::Broken));
+    assert_eq!(notes.lines(), before);
+    assert!(notes.after(&call).is_none(), "the same question would get the same answer");
 }
 
 #[test]
@@ -253,8 +291,9 @@ fn a_call_without_anything_to_note_has_a_title_and_no_lines() {
     let call = call(&turns, &lists);
     let mut notes = Notes::default();
     let request = notes.after(&call).unwrap();
-    notes.take(&request, NOTHING).unwrap();
+    notes.take(&request, &NOTHING.replace("They talk.", "They like the weather.")).unwrap();
     let request = notes.after(&call).unwrap();
+    assert!(request.text.contains("They like the weather."));
     notes.take(&request, r#"{"title": "The weather", "summary": "It is a lovely day."}"#).unwrap();
     assert!(notes.after(&call).is_none());
     assert_eq!((notes.title.as_str(), notes.summary.as_str()), ("The weather", "It is a lovely day."));
@@ -284,16 +323,30 @@ fn the_last_pass_reads_two_hours_in_parts_that_fit() {
     let call = call(&turns, &lists);
 
     let (mut notes, mut seen) = (Notes::default(), String::new());
+    let (mut found, mut judged) = (0, 0);
     while let Some(request) = notes.after(&call) {
         let size = request.system.len() + request.text.len();
         assert!(size / 3 + request.max_tokens as usize <= ROOM, "{size} bytes");
-        if request.schema.as_ref().unwrap()["properties"]["title"].is_null() {
-            seen += request.text.split_once("New:\n").unwrap().1;
-            notes.take(&request, NOTHING).unwrap();
-        } else {
+        let fields = &request.schema.as_ref().unwrap()["properties"];
+        if fields["todos"].is_object() {
+            let new = request.text.split_once("New:\n").unwrap().1;
+            seen += new;
+            // Many lines, and a long outcome.
+            let from = new.split_once('.').unwrap().0.parse::<u64>().unwrap();
+            let line = |number| json!({ "from": [from], "replaces": "new", "text in English": format!("Line {number}. {}", "x".repeat(80)) });
+            let lines: Value = (0..8).map(line).collect();
+            let mut all: Value = serde_json::from_str(&answer(json!([]), json!([]), lines)).unwrap();
+            all["outcome in English"] = "They talk on. ".repeat(20).into();
+            found += 8;
+            notes.take(&request, &all.to_string()).unwrap();
+        } else if fields["title"].is_object() {
             notes.take(&request, r#"{"title": "Numbers", "summary": "Many."}"#).unwrap();
+        } else {
+            judged += request.text.lines().count();
+            notes.take(&request, r#"{"entries": []}"#).unwrap();
         }
     }
+    assert_eq!((judged, notes.lines().len()), (found, found));
     let mut counts = HashMap::new();
     for word in seen.split(|char: char| !char.is_alphanumeric()) {
         *counts.entry(word).or_insert(0) += 1;
@@ -323,6 +376,18 @@ fn writes_in_the_language_that_was_spoken_most_and_spells_terms_like_the_diction
     assert!(chosen.system.contains("in English") && !chosen.system.contains("Dutch"));
 }
 
+/// The app has Notes in its store from before.
+#[test]
+fn opens_notes_from_an_earlier_version() {
+    let line = r#"{"id":0,"kind":"todo","text":"Call Sam","who":"","when":"","turns":[],"at":0,"is_from_owner":true}"#;
+    let old = format!(
+        r#"{{"title":"","summary":"","lines":[{line}],"past":[{{"line":{line},"until":null}}],"line_count":1,
+            "reader":{{"position":{{}},"round":3,"limit":null}},"asked_at":0,"step":"Tidy"}}"#
+    );
+    let notes: Notes = serde_json::from_str(&old).unwrap();
+    assert_eq!(texts(&notes), ["Call Sam"]);
+}
+
 #[test]
 fn goes_on_from_what_was_stored() {
     let (turns, lists) = (turns(&TRIP), WordLists::default());
@@ -336,7 +401,7 @@ fn goes_on_from_what_was_stored() {
 
 /// A question with an answer that nobody has to do anything with, and a to-do that nobody has to do any more.
 #[test]
-fn what_is_settled_leaves_the_notes_and_stays_away() {
+fn what_is_settled_leaves_the_notes() {
     let turns = turns(&[
         "Ann: How many people fit in the hall? And I'll print the flyers.",
         "Bo: Let me look that up. It says that two hundred people fit in there.",
@@ -366,10 +431,6 @@ fn what_is_settled_leaves_the_notes_and_stays_away() {
     let right = json!([{ "from": [flyers], "note": "N1" }, { "from": [hall], "note": "N2" }]);
     notes.take(&request, &settled(right)).unwrap();
     assert_eq!(texts(&notes), ["Is there a piano?"]);
-    // The last pass reads the first turn again.
-    let request = notes.after(&call(&turns, &lists)).unwrap();
-    notes.take(&request, &found).unwrap();
-    assert_eq!(texts(&notes), ["Is there a piano?"]);
 }
 
 #[test]
@@ -393,78 +454,7 @@ fn an_answer_worth_keeping_takes_the_place_of_its_question() {
     assert_eq!(notes.lines()[0].turns, [id(0), id(1)]);
 }
 
-/// The same line, once found without its day or its name.
-#[test]
-fn a_line_that_is_found_again_keeps_and_gains_who_and_when() {
-    let turns = turns(&["Ann: I will send the budget on Friday.", "Bo: Nice, so Ann sends the budget."]);
-    let lists = WordLists::default();
-    let todo = |request: &Request, words, who, when| {
-        let from = number_of(request, words);
-        let line = json!({
-            "from": [from], "replaces": "new", "text in English": "Send the budget", "who": who, "when": when,
-        });
-        answer(json!([line]), json!([]), json!([]))
-    };
-    let mut notes = Notes::default();
-    let request = notes.during(&call(&turns[..1], &lists), MINUTE).unwrap();
-    notes.take(&request, &todo(&request, "I will send", "Ann", "")).unwrap();
-    let request = notes.after(&call(&turns, &lists)).unwrap();
-    let mut later = notes.clone();
-    notes.take(&request, &todo(&request, "I will send", "", "Friday")).unwrap();
-    assert_eq!(texts(&notes), ["Send the budget (Ann, Friday)"]);
-    later.take(&request, &todo(&request, "Bo: Nice", "", "")).unwrap();
-    assert_eq!(texts(&later), ["Send the budget (Ann)"]);
-}
-
-/// The live pass missed that somebody repeated the first choice, and the last pass finds it.
-#[test]
-fn a_choice_that_was_repeated_before_it_was_replaced_stays_away() {
-    let turns = turns(&[
-        "Ann: Let's travel by train, that is the easiest.",
-        "Bo: Yes, travel by train, I like that.",
-        "Ann: The train is full. We hire a minibus.",
-        "Bo: No, wait, there is room again. We travel by train.",
-    ]);
-    let lists = WordLists::default();
-    let mut notes = Notes::default();
-    let request = notes.during(&call(&turns[..1], &lists), MINUTE).unwrap();
-    notes.take(&request, &decision(&request, "Let's travel", "new", "Travel by train")).unwrap();
-    let request = notes.during(&call(&turns[..3], &lists), 3 * MINUTE).unwrap();
-    notes.take(&request, &decision(&request, "hire a minibus", "N1", "Hire a minibus")).unwrap();
-    let mut back = notes.clone();
-
-    let request = notes.after(&call(&turns[..3], &lists)).unwrap();
-    notes.take(&request, &decision(&request, "Yes, travel", "new", "Travel by train")).unwrap();
-    assert_eq!(texts(&notes), ["Hire a minibus"]);
-    // Somebody who really goes back to it later is heard.
-    let request = back.during(&call(&turns, &lists), 4 * MINUTE).unwrap();
-    back.take(&request, &decision(&request, "there is room", "N1", "Travel by train")).unwrap();
-    assert_eq!(texts(&back), ["Travel by train"]);
-}
-
-/// The live pass missed the day that was named first, and dropped later. The last pass finds it.
-#[test]
-fn the_last_pass_does_not_bring_back_a_dropped_day() {
-    let turns = turns(&[
-        "Ann: Somebody has to send the budget on Friday.",
-        "Bo: Send the budget whenever you like, there is no hurry any more.",
-    ]);
-    let lists = WordLists::default();
-    let todo = |request: &Request, words, when| {
-        let from = number_of(request, words);
-        let line = json!({ "from": [from], "replaces": "new", "text in English": "Send the budget", "when": when });
-        answer(json!([line]), json!([]), json!([]))
-    };
-    let mut notes = Notes::default();
-    let request = notes.during(&call(&turns, &lists), 2 * MINUTE).unwrap();
-    notes.take(&request, &todo(&request, "whenever", "")).unwrap();
-    let request = notes.after(&call(&turns, &lists)).unwrap();
-    notes.take(&request, &todo(&request, "Somebody has to", "Friday")).unwrap();
-    assert_eq!(texts(&notes), ["Send the budget"]);
-    assert_eq!(notes.lines()[0].turns, [id(0), id(1)]);
-}
-
-/// Two settled at once, of which one gets something in its place, and a task that shares its turn with a settled one.
+/// Two settled at once, of which one gets something in its place.
 #[test]
 fn settling_one_line_leaves_the_others_alone() {
     let turns = turns(&[
@@ -488,11 +478,6 @@ fn settling_one_line_leaves_the_others_alone() {
     notes.take(&request, &both.to_string()).unwrap();
     assert_eq!(texts(&notes), ["Send the budget on Friday"]);
     assert_eq!(notes.lines()[0].turns, [id(0), id(1)]);
-
-    let request = notes.after(&call(&turns, &lists)).unwrap();
-    let again = json!([todo(1, "new", "Print all the flyers"), todo(1, "new", "Book the hall")]);
-    notes.take(&request, &answer(again, json!([]), json!([]))).unwrap();
-    assert_eq!(texts(&notes), ["Send the budget on Friday", "Book the hall"]);
 }
 
 /// An answer that names a line is about that line alone, whatever the others say.
@@ -531,49 +516,31 @@ fn a_named_line_changes_by_itself() {
         notes.take(&request, &answer(json!(changes), json!([]), json!([]))).unwrap();
         assert_eq!(texts(&notes), expected);
     }
-
-    // Nobody knows whose budget this is, so nobody's changes.
-    let unclear = json!([line(last, "new", "Send the budget", "", "Friday")]);
-    notes.take(&request, &answer(unclear, json!([]), json!([]))).unwrap();
-    assert_eq!(texts(&notes)[2..], ["Send the budget (Bo)", "Send the budget (Ann)", "Send the budget (Friday)"]);
 }
 
-/// Two results of one question, and a task that looks like one that was replaced.
 #[test]
-fn what_only_looks_like_an_old_line_is_still_added() {
-    let turns = turns(&[
-        "Ann: Who tells Legal? And please send the draft to Legal and to Finance.",
-        "Bo: I'll book a review with Legal instead. Finance still needs the draft. We tell Legal on Monday, by mail.",
-    ]);
+fn two_results_of_one_question_are_two_lines() {
+    let turns = turns(&["Ann: Who tells Legal?", "Bo: They hear it on Monday, and I'll mail them."]);
     let lists = WordLists::default();
-    let line = |from: &[u64], replaces: &str, text: &str| json!({ "from": from, "replaces": replaces, "text in English": text });
     let mut notes = Notes::default();
-    let request = notes.during(&call(&turns[..1], &lists), MINUTE).unwrap();
-    let todo = json!([line(&[1], "new", "Send the draft to Legal")]);
-    let open = json!([line(&[1], "new", "Who tells Legal?")]);
-    notes.take(&request, &answer(todo, open, json!([]))).unwrap();
-    let ids: Vec<_> = notes.lines().iter().map(|line| (line.kind, line.id.to_string())).collect();
-    assert_eq!(ids, [(Kind::ToDo, "N1".into()), (Kind::Question, "N2".into())]);
-
-    let request = notes.during(&call(&turns, &lists), 2 * MINUTE).unwrap();
-    let from = [number_of(&request, "book a review")];
-    let todos = json!([line(&from, "N1", "Book a review with Legal"), line(&from, "N2", "Mail them")]);
-    let decisions = json!([line(&from, "N2", "Legal hears it on Monday")]);
-    notes.take(&request, &answer(todos, json!([]), decisions)).unwrap();
-    assert_eq!(texts(&notes), ["Book a review with Legal", "Legal hears it on Monday", "Mail them"]);
-
-    let request = notes.after(&call(&turns, &lists)).unwrap();
-    let missed = json!([line(&[1, 2], "new", "Send the draft to Finance")]);
-    notes.take(&request, &answer(missed, json!([]), json!([]))).unwrap();
-    assert_eq!(texts(&notes)[3..], ["Send the draft to Finance"]);
+    let request = notes.during(&call(&turns[..1], &lists), MINUTE);
+    assert!(request.is_none(), "too short to ask about");
+    let request = notes.during(&call(&turns, &lists), MINUTE).unwrap();
+    let line = |replaces: &str, text: &str| json!([{ "from": [2], "replaces": replaces, "text in English": text }]);
+    notes.take(&request, &answer(json!([]), line("new", "Who tells Legal?"), json!([]))).unwrap();
+    let both = answer(line("N1", "Mail Legal"), json!([]), line("N1", "Legal hears it on Monday"));
+    let more = [Said { turn: id(2), start: 9 * MINUTE, speaker: "Bo", text: "So Monday it is, and a mail." }];
+    let turns = [&turns[..], &more].concat();
+    let request = notes.during(&call(&turns, &lists), 10 * MINUTE).unwrap();
+    notes.take(&request, &both.replace("[2]", "[3]")).unwrap();
+    assert_eq!(texts(&notes), ["Mail Legal", "Legal hears it on Monday"]);
 }
 
-/// A model that answers anything, and which lines it named.
+/// A model that answers anything.
 struct Nonsense {
     random: Random,
-    /// The ones that get something in their place, and the ones that it wants gone.
-    replaced: Vec<String>,
-    dropped: Vec<String>,
+    /// Every line that it named.
+    named: HashSet<String>,
     /// How many lines of the transcript it sees.
     seen: usize,
 }
@@ -586,12 +553,8 @@ impl Nonsense {
     }
 
     fn note(&mut self) -> String {
-        format!("N{}", self.random.below(12))
-    }
-
-    fn dropped(&mut self) -> String {
-        let note = self.note();
-        self.dropped.push(note.clone());
+        let note = format!("N{}", self.random.below(12));
+        self.named.insert(note.clone());
         note
     }
 
@@ -604,7 +567,6 @@ impl Nonsense {
         let count = self.random.below(4);
         let line = |_| {
             let replaces = if self.random.below(2) == 0 { "new".into() } else { self.note() };
-            self.replaced.push(replaces.clone());
             let (who, when) = (self.random.one_of(&["", "Ann", "Bo"]), self.random.one_of(&["", "Friday"]));
             json!({
                 "from": self.from(), "replaces": replaces, "text in English": self.text(), "who": who, "when": when,
@@ -613,85 +575,73 @@ impl Nonsense {
         (0..count).map(line).collect()
     }
 
-    /// Something for every kind of request, and sometimes for none.
-    fn answer(&mut self) -> String {
-        self.replaced.clear();
-        self.dropped.clear();
-        if self.random.below(8) == 0 {
-            return "{".into();
-        }
-        let (settled_count, pair_count) = (self.random.below(3), self.random.below(3));
-        let settled = |_| json!({ "from": self.from(), "note": self.dropped() });
-        let settled: Value = (0..settled_count).map(settled).collect();
-        let pairs: Value = (0..pair_count).map(|_| json!([self.dropped(), self.dropped()])).collect();
-        let (todos, decisions, open) = (self.lines(), self.lines(), self.lines());
-        json!({
-            "todos": todos, "decisions": decisions, "open": open, "settled": settled, "pairs": pairs,
-            "title": "Plan", "summary": "A plan",
-        })
-        .to_string()
+    fn answer(&mut self, request: &Request) -> String {
+        self.named.clear();
+        self.seen = request.text.lines().filter(|line| line.starts_with(|char: char| char.is_ascii_digit())).count();
+        let fields = &request.schema.as_ref().unwrap()["properties"];
+        let settled_count = self.random.below(3);
+        let answer = if fields["todos"].is_object() {
+            let settled = |_| json!({ "from": self.from(), "note": self.note() });
+            let settled: Value = (0..settled_count).map(settled).collect();
+            json!({
+                "outcome in English": "They talk.",
+                "todos": self.lines(), "decisions": self.lines(), "open": self.lines(), "settled": settled,
+            })
+        } else if fields["title"].is_object() {
+            json!({ "title": "Plan", "summary": "A plan" })
+        } else {
+            let count = self.random.below(5);
+            let entry = |_| {
+                let notes: Vec<_> = (0..self.random.below(4)).map(|_| self.note()).collect();
+                json!({ "about": "it", "notes": notes, "keep": self.random.one_of(&["yes", "yes", "no", "what?"]) })
+            };
+            json!({ "entries": (0..count).map(entry).collect::<Vec<_>>() })
+        };
+        if self.random.below(8) == 0 { "{".into() } else { answer.to_string() }
     }
 }
 
-/// Whatever a model answers, a line only goes when the answer wants it gone by its id, and gives nothing in its place. A line
-/// of the owner stays as it is, and what they removed stays away. Nobody gets the to-do of somebody else, and nothing new
-/// gets there twice.
+/// Whatever a model answers, a line that it doesn't name stays exactly as it was, and so does every line of the owner. What
+/// is there stands on something that was said.
 #[test]
-fn random_answers_never_lose_change_or_double_a_line() {
+fn random_answers_only_touch_the_lines_that_they_name() {
     let said: Vec<_> = (0..12).map(|number| format!("Ann: On Friday Bo does thing {number} with the hall.")).collect();
     let (turns, lists) = (turns(&said.iter().map(String::as_str).collect::<Vec<_>>()), WordLists::default());
-    let words = |line: &Line| line.to_string().to_lowercase().replace(['(', ')', ','], "");
-    // Without the lines that the answer changed, because it can make two the same on purpose.
-    let doubles = |notes: &Notes, changed: &[String]| {
-        let lines = notes.lines().iter().filter(|line| !changed.contains(&line.id.to_string()));
-        let lines: Vec<_> = lines.map(words).collect();
-        lines.len() - lines.iter().collect::<HashSet<_>>().len()
-    };
-    let mut gone = 0;
+    let (mut gone, mut changed) = (0, 0);
     for seed in 0..400 {
-        let mut model = Nonsense { random: Random(seed), replaced: Vec::new(), dropped: Vec::new(), seen: 0 };
-        let (mut notes, mut removed) = (Notes::default(), Vec::new());
+        let mut model = Nonsense { random: Random(seed), named: HashSet::new(), seen: 0 };
+        let mut notes = Notes::default();
         for step in 1..60 {
             let now = call(&turns[..turns.len().min(step)], &lists);
             let is_over = step > turns.len();
             let request = if is_over { notes.after(&now) } else { notes.during(&now, step as u64 * MINUTE) };
             let Some(request) = request else { break };
             // The owner does something while the model thinks.
-            if let Some(line) = notes.lines().get(model.random.below(20)).cloned() {
+            if let Some(line) = notes.lines().get(model.random.below(40)).cloned() {
                 match model.random.below(3) {
-                    0 => {
-                        notes.remove(line.id);
-                        removed.push(words(&line));
-                    }
+                    0 => notes.remove(line.id),
                     1 => notes.edit(Line { text: format!("Mine {step}"), ..line }),
                     _ => drop(notes.add(Kind::ToDo, &format!("Also mine {step}"))),
                 }
             }
-            let is_said = |line: &&str| line.starts_with(|char: char| char.is_ascii_digit());
-            let is_tidying = !request.schema.as_ref().unwrap()["properties"]["pairs"].is_null();
-            model.seen = request.text.lines().filter(is_said).count();
-            let (before, answer) = (notes.clone(), model.answer());
-            // Broken ones too.
-            let _ = notes.take(&request, &answer);
+            let (before, answer) = (notes.clone(), model.answer(&request));
+            // Broken and late ones too.
+            let is_taken = notes.take(&request, &answer).is_ok();
 
             for line in before.lines() {
                 let after = notes.lines().iter().find(|after| after.id == line.id);
-                let id = line.id.to_string();
-                let is_replaced = !is_tidying && model.replaced.contains(&id);
-                let is_right = match after {
-                    Some(after) if line.is_from_owner => after == line,
-                    Some(after) => is_replaced || line.who.is_empty() || after.who == line.who,
-                    None => !line.is_from_owner && !is_replaced && model.dropped.contains(&id),
-                };
-                assert!(is_right, "seed {seed}, step {step}: {line:?} became {after:?} after {answer}");
-                gone += usize::from(after.is_none());
+                let can_change = is_taken && !line.is_from_owner && model.named.contains(&line.id.to_string());
+                assert!(
+                    after == Some(line) || can_change,
+                    "seed {seed}, step {step}: {line:?} is {after:?} by {answer}"
+                );
+                (gone, changed) = (gone + usize::from(after.is_none()), changed + usize::from(after != Some(line)));
             }
-            let (now, then) = (doubles(&notes, &model.replaced), doubles(&before, &model.replaced));
-            assert!(now <= then, "seed {seed}, step {step}: {:?} after {answer}", texts(&notes));
-            let was_there = |line: &Line| before.lines().iter().any(|before| words(before) == words(line));
-            let is_back = |line: &&Line| !line.is_from_owner && removed.contains(&words(line)) && !was_there(line);
-            assert_eq!(notes.lines().iter().find(is_back), None, "seed {seed}, step {step}");
+            let is_main = |line: &Line| line.turns.last() == Some(&id((line.at / MINUTE) as u32));
+            let is_said = |line: &Line| line.is_from_owner || is_main(line) && !line.text.is_empty();
+            assert!(notes.lines().iter().all(is_said), "seed {seed}, step {step}");
         }
+        assert!(notes.after(&call(&turns, &lists)).is_none(), "seed {seed} never ends");
     }
-    assert!(gone > 300, "only {gone} lines went, so this proves little");
+    assert!(gone > 500 && changed > 1_000, "{gone} and {changed}, so this proves little");
 }

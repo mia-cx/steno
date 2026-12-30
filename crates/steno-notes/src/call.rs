@@ -23,7 +23,7 @@ const PIECE: usize = 1_500;
 /// How many bytes a line takes beside its text, for its number.
 pub(crate) const NUMBER: usize = 6;
 /// How many bytes the app's own words around a part take, at most.
-const FRAME: usize = 200;
+pub(crate) const FRAME: usize = 200;
 /// How many bytes from before a part are shown with it, so that "yes, let's do that" makes sense.
 const CONTEXT: usize = 500;
 
