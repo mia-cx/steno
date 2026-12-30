@@ -15,6 +15,6 @@ One app for the words you type, say and hear. Steno runs on local models by defa
 
 ## Status
 
-Being built. There is nothing to install yet. [DIRECTION.md](DIRECTION.md) says where Steno is going.
+Being built. Talk works on macOS 15 and later on Apple Silicon, for its owner first. There is no release yet. [DIRECTION.md](DIRECTION.md) says where Steno is going.
 
 Until Steno's Tab mode replaces it, [StenoTab](https://github.com/mia-cx/stenotab) is the autocomplete app for macOS.

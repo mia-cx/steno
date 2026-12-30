@@ -4,9 +4,11 @@ Steno is one app for autocomplete, dictation and call transcription. The three s
 
 ## Current state
 
-Building. The parts and the rules between them are in [docs/architecture.md](docs/architecture.md), and each part is an issue labelled `slice`. Product choices that the owner still has to check are in [QUESTIONS.md](QUESTIONS.md).
+Talk works on the Mac from key press to text, and the owner is trying it. The iPhone app is built and has not run on a phone yet. The parts of a Call are ready, and its window is being made. Tab can show its suggestion and still has to be joined to its model in the app.
 
-The order is: a recording that survives a crash, Talk, the iPhone app, Call, Tab. Whiteboards, PDF, automatic Speaker names and overnight training come last.
+The parts and the rules between them are in [docs/architecture.md](docs/architecture.md), and each piece of work is an issue labelled `slice`. Product choices that the owner still has to check are in [QUESTIONS.md](QUESTIONS.md).
+
+Next come the Call window, Tab in the app, and then whiteboards, PDF and automatic Speaker names. Training Tab on the owner's writing waits for a test of whether it helps ([issue 25](https://github.com/mia-cx/steno/issues/25)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
 
 ## Direction
 
@@ -30,7 +32,7 @@ The order is: a recording that survives a crash, Talk, the iPhone app, Call, Tab
 - The first version does two things: dictated notes and in-person Calls.
 - For a dictated note, the owner speaks and a cleaned note lands in Obsidian or Apple Notes. Recording starts at once, also while the models still load. Steno then catches up and goes on live.
 - An in-person Call records the people around the phone. It transcribes and separates the Speakers on the phone itself.
-- Speech models on the iPhone run as Core ML on the Neural Engine, because iOS blocks the graphics chip while an app is in the background or the phone is locked. The models are the same as on the Mac: Nemotron Labs Unified for words and Nemotron 3 Diarization for Speakers. This still needs a test on a real iPhone ([issue 26](https://github.com/mia-cx/steno/issues/26)).
+- Speech models on the iPhone run as Core ML on the Neural Engine, because iOS blocks the graphics chip while an app is in the background or the phone is locked. The models are the same as on the Mac: Nemotron Labs Unified for words and Nemotron 3 Diarization for Speakers. They ran on a real iPhone, also with the phone locked. A group and a long recording are still to be tested ([issue 26](https://github.com/mia-cx/steno/issues/26)).
 - The Action button is the main way to start a note, from any app and without opening Steno. This still needs a test on a real iPhone.
 - An Obsidian community plugin puts the text at the cursor. Apple Notes has no known plugin system, so Shortcuts adds the text to the end of a chosen note.
 - The Steno app does the recording, because an Obsidian plugin stops recording when the phone locks or Obsidian leaves the screen.
@@ -48,6 +50,8 @@ The order is: a recording that survives a crash, Talk, the iPhone app, Call, Tab
 - The default models fit an 8 GB MacBook Air. The candidates are in the [small-model research](https://github.com/mia-cx/steno/blob/research/small-models/docs/research/small-models/small-models.md).
 - For text models, Steno uses a llama server that already runs on this Mac and starts its own when there is none. It checks that the port really answers as llama. A shared llama service gets asked to load Steno's model. A plain server without that model is left alone, and Steno starts its own beside it. Settings can force either choice or name an OpenAI-compatible server elsewhere.
 - Speech models always run inside Steno.
+- Talk writes its text from finished pieces of sound, between two pauses. The live words are only for the bar, because finished pieces have fewer mistakes and take the dictionary ([study](docs/research/talk.md)). A Call uses the live words ([study](docs/research/speech-on-the-mac.md)).
+- Notes use Ministral 3 3B, during the Call with 16 GB or more and after it with less. Drafts need a cloud model or a Harness, because small local models make them worse.
 - Every Stage has its own setting, such as local transcription with cloud Artifacts.
 - The Models page is one table of supported Hugging Face models. It greys out or hides what doesn't work for a Mode or doesn't fit the Mac, and shows which models can learn the owner's style on it.
 - On the Mac, local speech and text models run from GGUF files, with many models to choose from. Apple Silicon is supported from the start.
