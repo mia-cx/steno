@@ -318,6 +318,10 @@ fn a_draft_is_asked_for_in_one_line_and_can_be_edited(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
     assert_eq!(shown.page(cx).papers[0].work, Work::Done);
+    shown.tab_to("Save as PDF", cx);
+    shown.press("enter", cx);
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
     shown.tab_to("Edit", cx);
     shown.press("enter", cx);
     shown.press("cmd-a", cx);

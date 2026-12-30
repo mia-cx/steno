@@ -54,7 +54,7 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 - A selection highlights exactly what Copy gives, names included. A turn that is cleaned while the selection ends in it keeps its raw text until the selection is gone.
 - A line of the Notes is plain text until it is clicked, and then a field. The blue time beside it goes to where it was said, and selects that.
 - The panes are the transcript and the Notes, and every draft and whiteboard gets one beside the Notes. They can be dragged by their title. The View menu does the same for the keyboard. None of them closes, because nothing would bring it back.
-- A draft shows as finished text. Edit shows its Markdown.
+- A draft shows as finished text. Edit shows its Markdown, and PDF saves it for paper once it is written.
 - New asks in one line what it should be, for a draft and for a whiteboard.
 - A whiteboard has boxes, groups and arrows, and nothing else to choose from. It opens at a size that can be read, from the top left corner. Scrolling moves it, a pinch zooms, and Show All shrinks it until everything is in sight.
 - A double click writes in a box, on an arrow or on the name of a group, and beside them it adds a box. A box that is hovered or selected shows a dot on every side, and dragging one draws an arrow. A click with the other button has the same things in words.

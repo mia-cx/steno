@@ -15,6 +15,7 @@ mod insert;
 mod keys;
 pub mod microphone;
 mod notices;
+pub mod pdf;
 pub mod permissions;
 mod shortcuts;
 mod sound;
