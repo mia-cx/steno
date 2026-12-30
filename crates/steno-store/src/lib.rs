@@ -143,7 +143,8 @@ impl From<serde_json::Error> for Error {
 ///
 /// Several can be open on one folder, also in several processes. For slow work beside a running Call, such as an export or
 /// clearing, open a second one in another thread. But only one records and continues Calls: the first that starts with
-/// that, until it and its [`Recorder`]s are dropped. The others get [`Error::InUse`] for it, and can still read.
+/// that, until it and its [`Recorder`]s are dropped. The others get [`Error::InUse`] for it, and can still read. Within one
+/// app, [`share`](Store::share) gives a connection that may do it too.
 pub struct Store {
     folder: PathBuf,
     key: Key,
@@ -161,6 +162,15 @@ impl Store {
         let key = Key::read(keys, &id_of(&folder::database(folder))?)?;
         let store = Self::open_with(folder, key)?;
         store.remove_abandoned()?;
+        Ok(store)
+    }
+
+    /// A second connection for another thread, which may record at the same time as this one. The first of the two to ask
+    /// takes that right for both.
+    pub fn share(&self) -> Result<Self> {
+        let lock = self.lock_recording()?;
+        let store = Self::open_with(&self.folder, self.key.clone())?;
+        store.recording_lock.get_or_init(|| lock);
         Ok(store)
     }
 
