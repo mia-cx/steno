@@ -150,6 +150,14 @@ fn find([from, to]: [Point; 2], [leaves, arrives]: [Way; 2], boxes: &[Rect]) -> 
     None
 }
 
+/// Puts an end of a way somewhere else, and takes the corner next to it along, so that the piece between them stays straight.
+pub(crate) fn put_end(points: &mut [Point], at: usize, to: Point) {
+    let next = if at == 0 { 1 } else { at - 1 };
+    let axis = usize::from((points[at][1] - points[next][1]).abs() < (points[at][0] - points[next][0]).abs());
+    points[at] = to;
+    points[next][axis] = to[axis];
+}
+
 /// Without the points that lie on a straight line.
 pub(crate) fn straightened(points: Vec<Point>) -> Vec<Point> {
     let mut all: Vec<Point> = Vec::new();

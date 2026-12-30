@@ -572,3 +572,104 @@ fn undo_of_the_order_knows_what_was_moved() {
         assert_eq!(names(&now), names(&start), "{id}, {layer:?}");
     }
 }
+
+/// The arrow leaves a diamond or an ellipse beside its middle, where the box around that shape is further out.
+#[test]
+fn an_arrow_from_beside_the_middle_goes_around_boxes() {
+    use steno_board::Grip;
+    let mut random = Random(21);
+    let mut beside = 0;
+    for round in 0..300 {
+        let mut drawing = Drawing::default();
+        for (at, id) in ["a", "b", "c", "d", "e", "f"].into_iter().enumerate() {
+            let kind = if id == "a" || id == "f" { [Kind::Ellipse, Kind::Diamond][random.below(2)] } else { Kind::Box };
+            let place = [at as f64 % 3. * 400. + random.about(60), (at / 3) as f64 * 300. + random.about(60)];
+            drawing.draw(id, kind, Rect::new(place, [100. + random.below(100) as f64, 60. + random.below(60) as f64]));
+        }
+        drawing.connect("x", ["a", "f"]);
+        drawing.corner(&ids(["x"]), true);
+        for (end, id) in [(0, "a"), (1, "f")] {
+            let to =
+                rect(&drawing, id).at([0.3 + random.below(41) as f64 / 100., 0.3 + random.below(41) as f64 / 100.]);
+            let end = if end == 0 { 0 } else { drawing.thing("x").unwrap().points().len() - 1 };
+            drawing.pull(&ids(["x"]), Grip::Point(end), [[0., 0.], to], Default::default());
+        }
+        let told = format!("{round}: {:?}", drawing.thing("x").unwrap().points());
+        check_corners(&drawing, "x", &told);
+        let arrow = drawing.thing("x").unwrap();
+        for id in ["b", "c", "d", "e"] {
+            assert!(!arrow.outline().touches(rect(&drawing, id).wider(-1.)), "{told} runs through {id}");
+        }
+        for id in ["a", "f"] {
+            let shape = drawing.thing(id).unwrap().outline();
+            assert!(
+                arrow.outline().lines().all(|line| shape.crossings(line).next().is_none()),
+                "{told} runs through {id}"
+            );
+        }
+        beside += usize::from(arrow.points().len() > 2);
+    }
+    assert!(beside > 200, "{beside}");
+}
+
+#[test]
+fn a_piece_stays_straight_when_a_free_end_moves() {
+    use steno_board::Grip;
+    let mut start = Drawing::default();
+    add_box(&mut start, "a", "a", [0., 0.]);
+    add_box(&mut start, "other", "other", [600., 0.]);
+    start.draw_line("x", Kind::Arrow, [[50., 30.], [400., 130.]]);
+    let one = ids(["x"]);
+    start.pull(&one, Grip::Point(0), [[0., 0.], [95., 30.]], Default::default());
+    start.corner(&one, true);
+    start.pull(&one, Grip::Between(1), [[0., 0.], [250., 0.]], Default::default());
+    let piece = |drawing: &Drawing| {
+        check_corners(drawing, "x", "a free end");
+        let points = drawing.thing("x").unwrap().points();
+        (points[1][0], points[2][0], *points.last().unwrap())
+    };
+    assert_eq!(piece(&start), (250., 250., [400., 130.]));
+    let drawing = step(&start, |drawing| drawing.shift(&ids(["x", "other"]), [0., 200.]));
+    assert_eq!(piece(&drawing), (250., 250., [400., 330.]));
+    let drawing = step(&start, |drawing| {
+        drawing.pull(&one, Grip::Point(3), [[0., 0.], [420., 500.]], Default::default());
+    });
+    assert_eq!(piece(&drawing), (250., 250., [420., 500.]));
+}
+
+#[test]
+fn a_turn_leads_loose_arrows_at_the_end_and_only_when_it_turns() {
+    use steno_board::{Grip, Keys};
+    let mut start = Drawing::default();
+    start.draw_line("x", Kind::Arrow, [[0., 0.], [200., 0.]]);
+    start.corner(&ids(["x"]), true);
+    start.draw("box", Kind::Box, Rect::new([130., 30.], [90., 70.]));
+    let both = ids(["x", "box"]);
+    let turned = step(&start, |drawing| drawing.turn(&both, std::f64::consts::FRAC_PI_2));
+    check_corners(&turned, "x", "turned");
+    // Nothing is in its way before or after that.
+    assert_eq!(turned.thing("x").unwrap().points().len(), 2, "{:?}", turned.thing("x").unwrap().points());
+
+    let mut start = Drawing::default();
+    start.draw_line("x", Kind::Arrow, [[0., 0.], [300., 200.]]);
+    start.corner(&ids(["x"]), true);
+    start.pull(&ids(["x"]), Grip::Between(1), [[0., 0.], [60., 0.]], Default::default());
+    start.draw("box", Kind::Box, Rect::new([500., 0.], [90., 70.]));
+    let mut same = start.clone();
+    let keys = Keys { keeps_shape: true, ..Keys::default() };
+    same.pull(&both, Grip::Turn, [[290., -200.], [330., -200.]], keys);
+    assert_eq!(same, start);
+}
+
+#[test]
+fn a_transparent_stroke_has_a_transparent_background() {
+    let mut drawing = Drawing::default();
+    let mut pen = Pen::new(Weight::Thin, [0., 0.], None);
+    [[100., 0.], [100., 100.], [0., 100.], [0., 3.]].into_iter().for_each(|to| pen.pull(to, None));
+    pen.lift(&mut drawing, "s");
+    drawing.look(&ids(["s"]), Look { fill: Some(Fill::Solid), ..Look::default() });
+    let file = drawing.file().replace("\"opacity\": 100", "\"opacity\": 40");
+    let picture = Drawing::open(&file).unwrap().picture(&[]);
+    assert_eq!(picture.matches("<path").count(), 2);
+    assert_eq!(picture.matches("opacity=\"0.4\"").count(), 2, "{picture}");
+}

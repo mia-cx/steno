@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Error, Result,
-    corners::{self, WAYS, Way},
+    corners::{self, WAYS},
     image::File,
     shape::{Outline, Point, Rect, along, distance, turn},
     thing::{Kind, SIDES, Thing, number},
@@ -544,7 +544,7 @@ impl Drawing {
             parts = self.sides(from, to).map(Some);
         }
         // Right before the nearest side of its box, and straight away from that.
-        let end = |at: usize, loose: Point, other: Point| -> (Point, Way, Option<Point>) {
+        let end = |at: usize, loose: Point, other: Point| {
             let Some((thing, part)) = bound[at].zip(parts[at]) else {
                 let far = [other[0] - loose[0], other[1] - loose[1]];
                 let way = if far[0].abs() >= far[1].abs() {
@@ -552,7 +552,7 @@ impl Drawing {
                 } else {
                     1 + usize::from(far[1] < 0.) * 2
                 };
-                return (loose, way, None);
+                return (loose, loose, way, None);
             };
             let (rect, spot) = (thing.rect(), thing.spot(part));
             let bounds = thing.bounds();
@@ -560,7 +560,8 @@ impl Drawing {
             let way = (0..4).min_by(|a, b| far[*a].total_cmp(&far[*b])).unwrap_or_default();
             let gap = GAP + thing.number_of("strokeWidth") / 2.;
             let step = far[way] + gap;
-            let mut out = [spot[0] + WAYS[way][0] * step, spot[1] + WAYS[way][1] * step];
+            let away = [spot[0] + WAYS[way][0] * step, spot[1] + WAYS[way][1] * step];
+            let mut out = away;
             // The side of an ellipse or a diamond is further in, but in its middle.
             let back = [
                 out[0] - WAYS[way][0] * (step + rect.size()[0].max(rect.size()[1])),
@@ -572,31 +573,30 @@ impl Drawing {
             }
             let own = turn(out, -thing.angle(), rect.middle());
             let part = [(own[0] - rect.x) / rect.size()[0].max(1.), (own[1] - rect.y) / rect.size()[1].max(1.)];
-            (out, way, Some(part.map(|part| if (part - 0.5).abs() < 1e-4 { 0.5001 } else { part })))
+            (out, away, way, Some(part.map(|part| if (part - 0.5).abs() < 1e-4 { 0.5001 } else { part })))
         };
-        let (start, leaves, start_part) = end(0, first, last);
-        let (stop, arrives, stop_part) = end(1, last, first);
+        // Where it starts, where that is outside of the box around its shape, and which way it goes to there.
+        let (start, out, leaves, start_part) = end(0, first, last);
+        let (stop, back, arrives, stop_part) = end(1, last, first);
         let is_put = arrow.get("fixedSegments").and_then(Value::as_array).is_some_and(|all| !all.is_empty());
         let points = if is_put && old.len() >= 4 {
             let mut points = old.clone();
             let last = points.len() - 1;
-            for (at, next, end) in [(0, 1, start), (last, last - 1, stop)] {
-                let axis = usize::from((old[at][1] - old[next][1]).abs() < (old[at][0] - old[next][0]).abs());
-                points[at] = end;
-                points[next][axis] = end[axis];
-            }
+            corners::put_end(&mut points, 0, start);
+            corners::put_end(&mut points, last, stop);
             points
         } else {
             let own = bound.into_iter().flatten().map(Thing::bounds);
             // Nobody gets around a box from the inside.
-            let is_around = |rect: Rect| rect.wider(1.).has(start) || rect.wider(1.).has(stop);
+            let is_around = |rect: Rect| rect.wider(1.).has(out) || rect.wider(1.).has(back);
             let ends = arrow.ends();
             let others = self.things().filter(|thing| {
                 let kind = thing.kind();
                 (kind.is_shape() || kind == Kind::Picture) && !ends.contains(&Some(thing.id()))
             });
             let others = others.map(Thing::bounds).filter(|rect| !is_around(*rect)).collect();
-            corners::way([start, stop], [leaves, arrives], own.collect(), others)
+            let way = corners::way([out, back], [leaves, arrives], own.collect(), others);
+            corners::straightened([start].into_iter().chain(way).chain([stop]).collect())
         };
         self.change(id, |arrow| {
             for (field, part) in ["startBinding", "endBinding"].into_iter().zip([start_part, stop_part]) {

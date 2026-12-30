@@ -309,7 +309,7 @@ fn the_lines_are_where_the_sides_end_up() {
             let size = [40. + random.below(200) as f64, 40. + random.below(200) as f64];
             drawing.draw(&format!("b{at}"), Kind::Box, Rect::new(place, size));
         }
-        let size = [100. + random.below(200) as f64, 100. + random.below(200) as f64];
+        let size = [20. + random.below(200) as f64, 20. + random.below(200) as f64];
         drawing.draw_image("photo", "x", PIXEL, size, [0., 0.]).unwrap();
         let id = ids([random.one_of(&["photo", "b0"]).unwrap()]);
         let keys = Keys { keeps_shape: random.below(2) == 0, from_middle: random.below(3) == 0 };
@@ -330,4 +330,47 @@ fn the_lines_are_where_the_sides_end_up() {
         }
     }
     assert!(count > 150, "{count}");
+}
+
+#[test]
+fn flat_lines_survive_a_resize_beside_a_guide() {
+    let mut drawing = Drawing::default();
+    drawing.draw_line("a", Kind::Line, [[0., 20.], [100., 20.]]);
+    drawing.draw_line("b", Kind::Line, [[150., 20.], [250., 20.]]);
+    drawing.draw("box", Kind::Box, Rect::new([600., 23.], [100., 60.]));
+    let both = ids(["a", "b"]);
+    for keeps_shape in [true, false] {
+        let mut drawing = drawing.clone();
+        let (keys, corner) = (Keys { keeps_shape, ..Keys::default() }, Grip::Size([1, 1]));
+        let snap = drawing.snap_pull(&both, corner, [50., 0.], keys, VIEW, 6.);
+        assert_eq!(snap, Snap { by: [50., 0.], lines: vec![] });
+        drawing.pull(&both, corner, [[0., 0.], snap.by], keys);
+        assert_eq!(drawing.thing("b").unwrap().points(), [[180., 20.], [300., 20.]]);
+    }
+}
+
+#[test]
+fn a_box_that_lines_up_out_of_its_frame_leaves_that() {
+    let mut start = Drawing::default();
+    start.draw("frame", Kind::Group, Rect::new([0., 0.], [200., 200.]));
+    start.draw("in", Kind::Box, Rect::new([20., 20.], [20., 20.]));
+    start.draw("out", Kind::Box, Rect::new([300., 20.], [100., 60.]));
+    start.draw("far", Kind::Box, Rect::new([1_000., 300.], [100., 60.]));
+    assert_eq!(start.thing("in").unwrap().group(), Some("frame"));
+    start.bundle(&ids(["in", "out"]), "pair");
+    start.align(&ids(["in", "out", "frame", "far"]), Align::Right);
+    assert_eq!(["in", "frame"].map(|id| rect(&start, id).x), [720., 900.]);
+    assert_eq!(start.thing("in").unwrap().group(), None);
+}
+
+#[test]
+fn a_photo_snaps_past_its_other_side() {
+    let mut drawing = Drawing::default();
+    drawing.draw_image("photo", "x", PIXEL, [100., 100.], [50., 50.]).unwrap();
+    drawing.draw("box", Kind::Box, Rect::new([-20., 400.], [15., 60.]));
+    let (one, side) = (ids(["photo"]), Grip::Size([1, 0]));
+    let snap = drawing.snap_pull(&one, side, [-98., 0.], Keys::default(), VIEW, 8.);
+    assert_eq!(snap.lines.len(), 1);
+    drawing.pull(&one, side, [[0., 0.], snap.by], Keys::default());
+    assert_eq!((rect(&drawing, "photo").x, rect(&drawing, "photo").right), (-5., 0.));
 }
