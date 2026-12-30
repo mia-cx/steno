@@ -145,7 +145,7 @@ fn a_file_that_nobody_wants_any_more_gets_no_name() {
 }
 
 fn board(store: &Store, call: CallId, name: &str, words: &str) {
-    let content = format!("{{\n  \"nodes\": [{{ \"text\": \"{words}\" }}],\n  \"edges\": []\n}}").into_bytes();
+    let content = format!("{{\n  \"elements\": [{{ \"text\": \"{words}\" }}],\n  \"files\": {{}}\n}}").into_bytes();
     store.save_draft(call, &Artifact { name: name.into(), content }, &()).unwrap();
 }
 
@@ -157,15 +157,15 @@ fn a_whiteboard_goes_beside_its_call_and_is_never_touched_again_once_somebody_ch
     let vault = folder.path().join("vault");
     let there = || files(&vault).into_iter().map(|(path, text)| (path, String::from_utf8(text).unwrap()));
     let texts = || there().map(|(_, text)| text).collect::<Vec<_>>();
-    board(&store, call, "the plan.canvas", "one");
+    board(&store, call, "the plan.excalidraw", "one");
     board(&store, call, "a mail.md", "no copy of this");
     store.write_boards(call, &vault, || true).unwrap();
     let (path, text) = there().next().unwrap();
-    assert!(path.to_str().unwrap().ends_with(" the plan.canvas") && text.contains("one"), "{path:?}");
+    assert!(path.to_str().unwrap().ends_with(" the plan.excalidraw") && text.contains("one"), "{path:?}");
     let file: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(file["nodes"][0]["text"], "one");
+    assert_eq!(file["elements"][0]["text"], "one");
     // The next version takes its place.
-    board(&store, call, "the plan.canvas", "two");
+    board(&store, call, "the plan.excalidraw", "two");
     store.write_boards(call, &vault, || false).unwrap();
     assert!(texts()[0].contains("one"), "nobody wants it any more");
     store.write_boards(call, &vault, || true).unwrap();
@@ -175,15 +175,23 @@ fn a_whiteboard_goes_beside_its_call_and_is_never_touched_again_once_somebody_ch
     for theirs in [text.replace("one", "theirs"), text[..text.len() / 2].into(), String::new()] {
         fs::write(&path, &theirs).unwrap();
         for words in ["three", "four"] {
-            board(&store, call, "the plan.canvas", words);
+            board(&store, call, "the plan.excalidraw", words);
             store.write_boards(call, &vault, || true).unwrap();
             assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
             assert!(texts().len() == 2 && texts().iter().any(|text| text.contains(words)));
         }
     }
+    // One from before there was a drawing board gets its file when it changes.
+    let old = Artifact { name: "old.canvas".into(), content: b"{\n  \"nodes\": []\n}".into() };
+    store.save_draft(call, &old, &()).unwrap();
+    store.write_boards(call, &vault, || true).unwrap();
+    assert_eq!(texts().len(), 2);
+    board(&store, call, "old.canvas", "five");
+    store.write_boards(call, &vault, || true).unwrap();
+    assert!(there().any(|(path, text)| path.to_str().unwrap().ends_with(" old.excalidraw") && text.contains("five")));
     // Deleting the Call leaves the copies, as with its Markdown file.
     store.stop_call(call, day(0)).unwrap();
     store.complete_call(call).unwrap();
     store.delete_call(call).unwrap();
-    assert_eq!(texts().len(), 2);
+    assert_eq!(texts().len(), 3);
 }

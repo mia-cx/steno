@@ -22,7 +22,10 @@ use crate::{
 /// How the name of every file begins.
 const MOMENT: &str = "%Y-%m-%d %H.%M";
 /// The end of the name of a whiteboard, and how its file begins.
-const BOARD: &str = ".canvas";
+const BOARD: &str = ".excalidraw";
+/// The end of the name that a whiteboard got before there was a drawing board. It keeps that name, and its content from then
+/// until it changes.
+const OLD_BOARD: &str = ".canvas";
 const BOARD_START: &str = "{\n  \"steno\": \"";
 /// In characters. File systems allow 255 bytes, and one character can take four.
 const LONGEST_TITLE: usize = 50;
@@ -57,10 +60,13 @@ impl Store {
             self.moment(call)?.strftime(MOMENT).to_string(),
         );
         for Artifact { name, content } in self.artifacts(call)? {
-            let Some(title) = name.strip_suffix(BOARD) else { continue };
+            let Some(title) = name.strip_suffix(BOARD).or(name.strip_suffix(OLD_BOARD)) else { continue };
             // Every board has a mark of its own, or two with the same name would take each other's file.
             let mark = [&mark[..], name.as_bytes()].concat();
             let text = String::from_utf8_lossy(&content);
+            if !text.contains("\"elements\"") {
+                continue;
+            }
             let rest = text.strip_prefix('{').ok_or(Error::Damaged)?;
             let text = format!("{BOARD_START}{}\",{rest}", fingerprint(rest, &mark));
             let is_ours = |there: &[u8]| {
