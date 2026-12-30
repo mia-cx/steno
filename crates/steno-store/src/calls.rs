@@ -38,6 +38,8 @@ pub enum CallState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     pub id: SourceId,
+    /// See [`NewSource`].
+    pub key: String,
     pub name: String,
     /// See [`Recorded`] for both.
     pub is_owner: bool,
@@ -193,6 +195,7 @@ impl Store {
             let sources = sources.query_map([id.0], |row| {
                 Ok(Source {
                     id: SourceId(row.get("number")?),
+                    key: row.get("key")?,
                     name: row.get("name")?,
                     is_owner: row.get("is_owner")?,
                     is_steady: row.get("is_steady")?,
