@@ -180,6 +180,7 @@ impl Tab {
             deleted,
             inserted: inserted.into(),
             at: now,
+            is_there: false,
             record: self.failed_reads == 0,
             learned: Vec::new(),
         };
@@ -235,7 +236,8 @@ impl Tab {
         if let Some(last) = newest.or_else(|| unseen.iter().rposition(shown)) {
             let missing = unseen.split_off(last);
             self.record(unseen, &focus.field, &old.place, &mut step);
-            if missing.last().is_some_and(|change| !lost && now - change.at <= SLOWEST_APP) {
+            let is_gone = missing.iter().any(|change| change.is_there);
+            if missing.last().is_some_and(|change| !lost && !is_gone && now - change.at <= SLOWEST_APP) {
                 let unsure = missing.iter().any(|change| change.by == By::Typed);
                 self.unseen = missing;
                 self.focus = Some(Focus { composing: false, ..old });
@@ -282,6 +284,7 @@ impl Tab {
             deleted,
             inserted,
             at: now,
+            is_there: false,
             record: typed,
             learned: vec![],
         };
@@ -354,36 +357,48 @@ impl Tab {
     /// Takes the next word of the suggestion, with the punctuation behind it. `None` when there is no suggestion, so the
     /// key is for the app that has the cursor.
     pub fn take_word(&mut self, now: Time) -> Option<Taken> {
-        let left = self.suggestion()?;
-        let word = left[..end_of_word(left, 1)].to_string();
-        self.take(word, now)
+        let left = self.suggestion()?.to_owned();
+        self.take(&left[..end_of_word(&left, 1)], now)
     }
 
     /// Takes the whole suggestion, like [`Tab::take_word`].
     pub fn take_all(&mut self, now: Time) -> Option<Taken> {
-        let left = self.suggestion()?.to_string();
-        self.take(left, now)
+        let left = self.suggestion()?.to_owned();
+        self.take(&left, now)
     }
 
-    fn take(&mut self, text: String, now: Time) -> Option<Taken> {
+    /// Takes the next word of what showed when the owner pressed the key, or all of it. The suggestion can have got longer
+    /// since. `None` when it is another one.
+    pub fn take_shown(&mut self, shown: &str, is_all: bool, now: Time) -> Option<Taken> {
+        self.suggestion().filter(|left| left.starts_with(shown) && !shown.is_empty())?;
+        self.take(if is_all { shown } else { &shown[..end_of_word(shown, 1)] }, now)
+    }
+
+    fn take(&mut self, text: &str, now: Time) -> Option<Taken> {
         let (focus, current) = (self.focus.as_mut()?, self.current.as_mut()?);
         current.learned = true;
         let old = focus.field.clone();
-        let passage = passage(How::Taken, &old.before, &text, &focus.place, now);
+        let passage = passage(How::Taken, &old.before, text, &focus.place, now);
         self.unseen.push(Change {
             by: By::Suggestion,
-            deleted: focus.field.insert(&text),
-            inserted: text.clone(),
+            deleted: focus.field.insert(text),
+            inserted: text.into(),
             from: old.clone(),
             to: focus.field.clone(),
             at: now,
+            is_there: false,
             record: self.failed_reads == 0,
             learned: vec![Learned::Suggestion(passage.clone())],
         });
         self.taken = Some((old, passage));
         let mut step = Step::default();
         self.follow(true, now, &mut step);
-        Some(Taken { text, ask: step.ask })
+        Some(Taken { text: text.into(), ask: step.ask })
+    }
+
+    /// Notes that taken text is in the field for sure. Until then, a read without it only means that the app is slow.
+    pub fn write_confirmed(&mut self) {
+        self.unseen.iter_mut().filter(|change| change.by == By::Suggestion).for_each(|change| change.is_there = true);
     }
 
     /// Notes that nobody can tell whether taken text got into this field. What the owner wrote before that still counts.

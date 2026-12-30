@@ -219,6 +219,20 @@ fn text_that_did_not_get_into_the_field_leaves_no_trace() {
 }
 
 #[test]
+fn what_was_there_and_is_gone_was_deleted() {
+    let (mut tab, _) = tab_with("thank", " you very much", true);
+    tab.reads_only = true;
+    tab.take_word(1.0);
+    // The app is slow, so the rest still waits behind it.
+    assert_eq!(tab.read(focus("thank"), 1.1).ask, None);
+    assert_eq!(tab.suggestion(), Some(" very much"));
+    tab.write_confirmed();
+    let step = tab.read(focus("thank"), 1.2);
+    assert!(step.ask.is_some() && step.learned.is_empty());
+    assert_eq!(tab.suggestion(), None);
+}
+
+#[test]
 fn after_a_write_that_nobody_is_sure_of_the_field_teaches_nothing() {
     let (mut tab, _) = tab_with("thank", " you very much", true);
     tab.reads_only = true;
