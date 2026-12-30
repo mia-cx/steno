@@ -2,14 +2,14 @@
 use super::{Look, pane};
 use crate::{
     calls::{Change, Page, Paper, Wish, Work},
-    look::{BODY, push},
+    look::{BODY, push, symbol},
     state::{Action, Steno},
 };
 use gpui_kit::{
     base::dock::PanelEvent,
     component::{
         Sizable,
-        button::Button,
+        button::{Button, ButtonVariants},
         clipboard::Clipboard,
         input::{InputEvent, Textarea, TextareaState},
         scroll::ScrollableElement,
@@ -20,8 +20,9 @@ use gpui_kit::{
 };
 use objc2::MainThreadMarker;
 use std::{
-    fs::{self, File},
+    fs::Permissions,
     io::{self, Write},
+    os::unix::fs::PermissionsExt,
     path::Path,
 };
 
@@ -120,7 +121,14 @@ impl PaperPane {
             .pr(px(4.))
             .when(is_writing, |all| all.child(look.caption("Writing…")));
         let has_text = !text.is_empty();
-        (has_text || is_writing).then(|| {
+        let (steno, delete) = (self.steno.clone(), Wish::DeleteDraft(self.page.read(cx).id, self.name.clone()));
+        let delete = Button::new("delete draft")
+            .ghost()
+            .xsmall()
+            .child(symbol("trash", 12., look.secondary))
+            .accessibility_label("Delete the draft")
+            .on_click(move |_, _, cx| steno.send(Action::Call(delete.clone()), cx));
+        Some(
             controls
                 .when(has_text, |all| {
                     all.child(Clipboard::new("copy draft").xsmall().accessibility_label("Copy the draft").value(text))
@@ -130,22 +138,20 @@ impl PaperPane {
                     let save = button("pdf", "PDF").accessibility_label("Save as PDF");
                     all.child(save.on_click(cx.listener(|this, _, _, cx| this.save_pdf(cx))))
                 })
-        })
+                .child(delete),
+        )
     }
 }
 
 /// Writes it beside the old file, which then makes room for it. So a full disk costs nothing.
 fn put(path: &Path, content: &[u8]) -> io::Result<()> {
-    let beside = path.with_file_name(format!(".steno-{}.pdf", std::process::id()));
-    let written = File::create(&beside).and_then(|mut file| {
-        file.write_all(content)?;
-        file.sync_all()
-    });
-    let result = written.and_then(|()| fs::rename(&beside, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&beside);
-    }
-    result
+    // Others may read it as far as the owner's own rule for new files says.
+    let mut new = tempfile::Builder::new();
+    let mut beside = new.permissions(Permissions::from_mode(0o666)).tempfile_in(path.with_file_name(""))?;
+    beside.write_all(content)?;
+    beside.as_file().sync_all()?;
+    beside.persist(path)?;
+    Ok(())
 }
 
 /// Pictures stay out, because loading one would tell its server something.
@@ -202,6 +208,7 @@ mod tests {
     use super::*;
     use crate::{Running, call_window::tests::screen, made_up::Disk};
     use core::prelude::v1::test;
+    use std::fs;
 
     #[gpui_kit::test]
     fn a_pdf_has_the_letters_that_the_engine_does_not_have_yet(cx: &mut TestAppContext) {
@@ -225,12 +232,14 @@ mod tests {
         let path = disk.path().join("plan.pdf");
         put(&path, b"the first").unwrap();
         put(&path, b"the second").unwrap();
+        fs::write(disk.path().join("other"), "").unwrap();
         disk.fill();
         assert!(put(&path, &[1; 1 << 20]).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"the second");
         let names = || fs::read_dir(disk.path()).unwrap().map(|entry| entry.unwrap().file_name());
-        let ours: Vec<_> = names().filter(|name| name.to_string_lossy().contains("pdf")).collect();
-        assert_eq!(ours, ["plan.pdf"], "nothing else is left");
+        assert!(names().all(|name| !name.to_string_lossy().starts_with(".tmp")), "nothing else is left");
+        let mode = |name| fs::metadata(disk.path().join(name)).unwrap().permissions().mode();
+        assert_eq!(mode("plan.pdf"), mode("other"), "others may read it like any new file");
     }
 
     /// macOS loads whatever this names, so it may name nothing.

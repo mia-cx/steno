@@ -1,10 +1,14 @@
 //! What each Mode does, where text models run, and what is on in which app.
 use super::Main;
 use crate::{
+    agents::command,
     look::{app_icon, choice, field, push, symbol, toggle},
     state::{Action, AppRule, AppSwitch, Mode, ModelTrouble, Server, Service, Switch},
 };
-use gpui_kit::*;
+use gpui_kit::{
+    component::{Sizable, clipboard::Clipboard},
+    *,
+};
 
 /// The widths of the two columns with switches.
 const COLUMN: f32 = 84.;
@@ -39,8 +43,30 @@ impl Main {
         if has_call || has_tab {
             sections.push(look.section("Text Models", [self.server(cx)]));
         }
+        if has_call {
+            sections.push(look.section("Agents", self.agents(cx)));
+        }
         sections.push(self.apps(cx));
         self.sections(sections)
+    }
+
+    fn agents(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = vec![self.switch("Let my agents read Calls and add documents", "", Switch::Agents, cx)];
+        let state = self.state(cx);
+        let Some(key) = state.agent_key.as_ref().filter(|_| state.is_on(Switch::Agents)) else { return rows };
+        rows.extend([Service::ClaudeCode, Service::Codex].map(|service| {
+            let copy = Clipboard::new(service.name())
+                .small()
+                .label("Copy Command")
+                .accessibility_label(format!("Copy the command for {}", service.name()))
+                .value(command(service, key));
+            let title = format!("Add Steno to {}", service.name());
+            self.look.row(title, "", [copy.into_any_element()]).into_any_element()
+        }));
+        let replace = push("replace key", "Replace Key").on_click(self.sends(Action::ReplaceAgentKey));
+        let detail = "Agents that have the old one can't get in any more";
+        rows.push(self.look.row("Key", detail, [replace.into_any_element()]).into_any_element());
+        rows
     }
 
     fn sentence(&self) -> AnyElement {
@@ -100,7 +126,7 @@ impl Main {
         let name = |server: &Server| match server {
             Server::Automatic => "Automatic",
             Server::Own => "Steno's Own",
-            Server::Other(_) => "Another Server",
+            Server::Other(_) => "Another Server on This Mac",
         };
         let options = [Server::Automatic, Server::Own, Server::Other(address)]
             .map(|server| (name(&server).to_string(), Action::SetServer(server)));

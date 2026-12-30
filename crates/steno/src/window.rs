@@ -97,7 +97,7 @@ impl Main {
         };
         let search = input(page.search_hint(), window, cx);
         let word = input("Name or term", window, cx);
-        let server = input("http://192.168.1.20:8080/v1", window, cx);
+        let server = input("http://localhost:8080/v1", window, cx);
         if let Server::Other(address) = steno.state.read(cx).server.clone() {
             server.update(cx, |server, cx| server.set_value(address, window, cx));
         }
@@ -282,24 +282,7 @@ impl Main {
             Deleted::Entries(entries) if entries.len() == 1 => "Deleted 1 text".into(),
             Deleted::Entries(entries) => format!("Deleted {} texts", entries.len()),
         };
-        Some(
-            div().absolute().bottom(px(20.)).left(px(look::SIDEBAR_WIDTH)).right_0().flex().justify_center().child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .pl(px(16.))
-                    .pr(px(8.))
-                    .py(px(8.))
-                    .rounded(px(14.))
-                    .bg(look.sidebar)
-                    .border_1()
-                    .border_color(look.divider)
-                    .shadow_lg()
-                    .child(component::live_region::LiveRegion::new("deleted", what))
-                    .child(look::push("undo", "Undo").on_click(self.sends(Action::Undo))),
-            ),
-        )
+        Some(look::undo(look, what, self.sends(Action::Undo)).left(px(look::SIDEBAR_WIDTH)))
     }
 }
 

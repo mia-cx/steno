@@ -1,5 +1,5 @@
 //! The documents and whiteboards that the owner asks for, in a Call or afterwards. A model works on one at a time.
-use super::{Answer, Change, Desk, Failure, Paper, Parts, Question, Sheet, Work, restore, step::Step};
+use super::{Answer, Change, Desk, Failure, Paper, Parts, Question, Sheet, Work, Written, restore, step::Step};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use steno_notes::{Draft, Request, Whiteboard};
@@ -8,6 +8,8 @@ use steno_store::{Artifact, CallId};
 
 /// Questions about papers have this bit, so they never look like those of a Call.
 const OURS: u64 = 1 << 63;
+/// An agent that goes round in circles can't fill the list.
+const MOST_FROM_AGENTS: usize = 20;
 
 pub fn is_ours(ask: u64) -> bool {
     ask & OURS != 0
@@ -37,6 +39,8 @@ pub struct Kept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     board: Option<Whiteboard>,
     hidden: Vec<(Kind, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written: Option<Written>,
 }
 
 impl Kept {
@@ -45,7 +49,7 @@ impl Kept {
             Sheet::Document(draft) => (Some(draft), None),
             Sheet::Board(board) => (None, Some(*board)),
         };
-        Self { draft, board, hidden: paper.hidden.clone() }
+        Self { draft, board, hidden: paper.hidden.clone(), written: paper.written.clone() }
     }
 
     pub fn paper(self, name: String) -> Option<Paper> {
@@ -55,7 +59,7 @@ impl Kept {
             Sheet::Board(Box::new(board))
         });
         let sheet = self.draft.map(Sheet::Document).or(board)?;
-        Some(Paper { name, sheet, hidden: self.hidden, work: Work::Done, steps: 0 })
+        Some(Paper { name, sheet, hidden: self.hidden, work: Work::Done, steps: 0, written: self.written })
     }
 }
 
@@ -74,12 +78,10 @@ impl Papers {
         if asked.trim().is_empty() || !desk.open(call) {
             return;
         }
-        let page = &desk.pages[&call];
-        let first = file_name(asked);
-        let names = (1..).map(|n| if n == 1 { format!("{first}{end}") } else { format!("{first} {n}{end}") });
-        let name = names.into_iter().find(|name| page.papers.iter().all(|paper| paper.name != *name));
-        let name = name.expect("there is always a next number");
-        desk.save_paper(call, Paper { name: name.clone(), sheet, hidden: Vec::new(), work: Work::Waits, steps: 0 });
+        let papers = &desk.pages[&call].papers;
+        let name = free_name(&file_name(asked), end, |name| papers.iter().any(|paper| paper.name == name));
+        let paper = Paper { name: name.clone(), sheet, hidden: Vec::new(), work: Work::Waits, steps: 0, written: None };
+        desk.save_paper(call, paper);
         self.waiting.push_back((call, name));
     }
 
@@ -88,6 +90,7 @@ impl Papers {
             && let Sheet::Document(draft) = &mut paper.sheet
         {
             draft.edit(text);
+            paper.written.iter_mut().for_each(|written| written.text = None);
             desk.save_paper(call, paper);
         }
     }
@@ -107,6 +110,26 @@ impl Papers {
         if let Some(paper) = desk.paper(call, name) {
             desk.change(call, Change::Paper(Paper { work: Work::Waits, ..paper }));
             self.wait(call, name);
+        }
+    }
+
+    pub fn delete<P: Parts>(&mut self, call: CallId, name: &str, desk: &mut Desk<P>) {
+        let Some(paper) = desk.paper(call, name) else { return };
+        let is_it = |other: &CallId, there: &str| *other == call && there == name;
+        self.waiting.retain(|(other, there)| !is_it(other, there));
+        if let Some(running) = self.running.take_if(|running| is_it(&running.call, &running.name)) {
+            desk.parts.stop(running.ask);
+        }
+        let gone = name.to_owned();
+        desk.keep(call, saved_as(name), move |store| store.delete_artifact(call, &gone));
+        desk.change(call, Change::NoPaper(Box::new(paper)));
+    }
+
+    /// Undoes that, unless another one has its name by now.
+    pub fn bring_back<P: Parts>(&mut self, call: CallId, paper: Paper, desk: &mut Desk<P>) {
+        if desk.open(call) && desk.paper(call, &paper.name).is_none() {
+            self.wait(call, &paper.name);
+            desk.save_paper(call, paper);
         }
     }
 
@@ -154,7 +177,9 @@ impl Papers {
                 continue;
             }
             let Some(paper) = desk.paper(call, &name) else { continue };
-            let request = desk.with_call(call, |shown, notes| paper.sheet.next(shown, notes));
+            let is_ours = paper.written.is_none();
+            let request =
+                is_ours.then(|| desk.with_call(call, |shown, notes| paper.sheet.next(shown, notes))).flatten();
             let Some(request) = request else {
                 if paper.work != Work::Done {
                     desk.change(call, Change::Paper(Paper { work: Work::Done, ..paper }));
@@ -204,6 +229,39 @@ impl Papers {
     }
 }
 
+/// Keeps a document that an agent wrote, as a new one. The agent hears nothing about its name for the owner, because a number
+/// behind that would tell what is there already.
+pub fn add_written<P: Parts>(
+    call: CallId,
+    name: &str,
+    text: &str,
+    hidden: Vec<(Kind, String)>,
+    written: Written,
+    desk: &mut Desk<P>,
+) -> Result<(), String> {
+    if !desk.open(call) {
+        return Err(format!("There is no Call {}.", call.0));
+    }
+    let papers = &desk.pages[&call].papers;
+    if papers.iter().filter(|paper| paper.written.is_some()).count() >= MOST_FROM_AGENTS {
+        return Err(format!("This Call has {MOST_FROM_AGENTS} documents from agents. The owner can delete some."));
+    }
+    let name = free_name(&file_name(name.trim().trim_end_matches(".md")), ".md", |name| {
+        papers.iter().any(|paper| paper.name == name)
+    });
+    let mut draft = Draft::new("");
+    draft.edit(text);
+    let sheet = Sheet::Document(draft);
+    desk.save_paper(call, Paper { name, sheet, hidden, work: Work::Done, steps: 0, written: Some(written) });
+    Ok(())
+}
+
+/// The first of "name.md", "name 2.md" and so on that isn't taken.
+pub fn free_name(name: &str, end: &str, is_taken: impl Fn(&str) -> bool) -> String {
+    let mut names = (1..).map(|n| if n == 1 { format!("{name}{end}") } else { format!("{name} {n}{end}") });
+    names.find(|name| !is_taken(name)).expect("there is always a next number")
+}
+
 impl<P: Parts> Desk<P> {
     fn paper(&self, call: CallId, name: &str) -> Option<Paper> {
         self.pages.get(&call)?.papers.iter().find(|paper| paper.name == name).cloned()
@@ -212,13 +270,17 @@ impl<P: Parts> Desk<P> {
     fn save_paper(&mut self, call: CallId, paper: Paper) {
         let artifact = Artifact { name: paper.name.clone(), content: paper.sheet.text().into_bytes() };
         let kept = Kept::new(&paper);
-        let what = format!("document {}", paper.name);
-        self.keep(call, what, move |store| store.save_draft(call, &artifact, &kept));
+        self.keep(call, saved_as(&paper.name), move |store| store.save_draft(call, &artifact, &kept));
         if paper.sheet.board().is_some() {
             self.write_file_after(call);
         }
         self.change(call, Change::Paper(paper));
     }
+}
+
+/// Stands for a paper among the changes that wait for the disk.
+fn saved_as(name: &str) -> String {
+    format!("document {name}")
 }
 
 /// The owner's words as a file name.

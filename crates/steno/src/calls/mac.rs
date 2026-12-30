@@ -228,6 +228,7 @@ impl Parts for Mac {
     }
 
     fn use_servers(&mut self, servers: Vec<String>) {
+        self.thinker.local.leave();
         self.thinker.local = local(&self.thinker.texts, servers);
     }
 

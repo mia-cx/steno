@@ -5,6 +5,7 @@ use gpui_kit::{
         Sizable,
         button::Button,
         input::{Input, InputState},
+        live_region::LiveRegion,
         menu::{DropdownMenu, PopupMenuItem},
         switch::Switch as Toggle,
         theme::{Theme, ThemeSet},
@@ -108,6 +109,26 @@ impl Look {
             .child(div().flex().flex_col().flex_1().min_w_0().gap(px(2.)).child(self.headline(title)).children(detail))
             .children(controls)
     }
+}
+
+/// Says what was deleted, and brings it back. It floats over a window that is `relative`, so nothing moves.
+pub fn undo(look: Look, what: String, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+    div().absolute().bottom(px(20.)).left_0().right_0().flex().justify_center().child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .pl(px(16.))
+            .pr(px(8.))
+            .py(px(8.))
+            .rounded(px(14.))
+            .bg(look.sidebar)
+            .border_1()
+            .border_color(look.divider)
+            .shadow_lg()
+            .child(LiveRegion::new("deleted", what))
+            .child(push("undo", "Undo").on_click(on_click)),
+    )
 }
 
 /// Gives GPUI Kit's own controls the same colours, in the mode that macOS is in.

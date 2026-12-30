@@ -182,7 +182,14 @@ fn named(speakers: &Speakers, speaker: u32, name: &str) -> Speakers {
 fn paper(text: &str, work: Work) -> Paper {
     let mut draft = Draft::new("a mail to Sam");
     draft.edit(text);
-    Paper { name: "a mail to Sam.md".into(), sheet: Sheet::Document(draft), hidden: Vec::new(), work, steps: 0 }
+    Paper {
+        name: "a mail to Sam.md".into(),
+        sheet: Sheet::Document(draft),
+        hidden: Vec::new(),
+        work,
+        steps: 0,
+        written: None,
+    }
 }
 
 /// A whiteboard as a model draws it, with everything in the place that the real one gets.
@@ -215,7 +222,7 @@ fn board(work: Work) -> Paper {
     let request = board.next(&call, &Notes::default()).expect("something was said");
     board.take(&request, &answer).expect("a good answer");
     let name = "how the water gets to the beds.canvas".into();
-    Paper { name, sheet: Sheet::Board(Box::new(board)), hidden: Vec::new(), work, steps: 0 }
+    Paper { name, sheet: Sheet::Board(Box::new(board)), hidden: Vec::new(), work, steps: 0, written: None }
 }
 
 const MAIL: &str = "# The garden\n\nHi Sam,\n\nThis is what we decided:\n\n- The beds go **along the wall**, so the path stays free.\n- I order larch for three beds before Friday.\n- The pond waits until next year.\n\nCould you keep track of the sun in that corner every weekend?\n";
@@ -416,6 +423,7 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
                 hidden: Vec::new(),
                 work: Work::Runs,
                 steps: 0,
+                written: None,
             };
             change_call(call, Change::Paper(new.clone()), cx);
             cx.spawn(async move |cx| {
@@ -451,6 +459,11 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             },
             cx,
         ),
+        Wish::DeleteDraft(call, name) => {
+            let paper = shown(call, cx).and_then(|page| page.papers.into_iter().find(|paper| paper.name == name));
+            paper.into_iter().for_each(|paper| change_call(call, Change::NoPaper(Box::new(paper)), cx));
+        }
+        Wish::KeepDraft(call, paper) => change_call(call, Change::Paper(*paper), cx),
         Wish::DraftAgain(call, name) => edit_paper(call, &name, |paper| paper.work = Work::Runs, cx),
     }
 }

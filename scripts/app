@@ -20,7 +20,7 @@ if [[ -z "$identity" ]]; then
 fi
 
 # The speech models run in a helper, so that a crash there doesn't take Steno down.
-programs=$(./scripts/cargo build --release -p steno -p steno-speech --bin steno --bin steno-speech-helper --message-format=json-render-diagnostics |
+programs=$(./scripts/cargo build --release -p steno -p steno-speech -p steno-mcp --bin steno --bin steno-speech-helper --bin steno-mcp --message-format=json-render-diagnostics |
   sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
 app=dist/Steno.app
 rm -rf "$app"

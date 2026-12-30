@@ -1,6 +1,7 @@
 //! The real microphone, models and apps.
 use super::{Chore, Input, Log, Progress, Update, World, speech::Speech};
 use crate::{
+    agents::{self, Agents},
     calls::{
         self, Calls, Gate,
         mac::{Links, Older},
@@ -79,6 +80,7 @@ pub struct Mac {
     tabs: Sender<tab::Input>,
     tabs_inbox: Option<Receiver<tab::Input>>,
     older: Older,
+    agents: Option<Agents>,
     log: PathBuf,
     guard: Option<Guard>,
     /// `None` until a Call or Tab needs a text model.
@@ -122,6 +124,7 @@ impl Mac {
             tabs: tabs.0,
             tabs_inbox: Some(tabs.1),
             older,
+            agents: None,
             log,
             guard: None,
             texts: None,
@@ -468,6 +471,15 @@ impl World for Mac {
 
     fn tell_tabs(&mut self, input: tab::Input) {
         let _ = self.tabs.send(input);
+    }
+
+    fn start_agents(&mut self, store: Store, settings: agents::Settings) {
+        let socket = self.log.with_file_name(steno_mcp::SOCKET);
+        self.agents = Some(Agents::new(store, socket, self.calls.clone(), Log::to(self.log.clone()), settings));
+    }
+
+    fn tell_agents(&mut self, settings: agents::Settings) {
+        self.agents.iter_mut().for_each(|agents| agents.set(settings.clone()));
     }
 
     fn guard(&mut self, is_on: bool) {

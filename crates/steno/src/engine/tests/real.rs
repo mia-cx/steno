@@ -98,6 +98,10 @@ impl World for Real {
 
     fn tell_tabs(&mut self, _: crate::tab::Input) {}
 
+    fn start_agents(&mut self, _: Store, _: crate::agents::Settings) {}
+
+    fn tell_agents(&mut self, _: crate::agents::Settings) {}
+
     fn guard(&mut self, _: bool) {}
 
     fn countries(&self) -> Vec<String> {

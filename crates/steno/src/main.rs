@@ -2,6 +2,7 @@
 //!
 //! `--demo` fills it with made-up data, and `--demo <state>` also shows the bar (see `demo::bar`).
 //! `--demo first-start` is a new installation, and `--demo call-…` opens the window of a Call (see `demo::calls`).
+mod agents;
 mod bar;
 mod call_window;
 mod calls;
@@ -250,7 +251,14 @@ fn real(again: u32, cx: &mut App) -> Steno {
         let _ = std::fs::create_dir_all(&folder);
         let log = folder.join("steno.log");
         let folders = Folders { log: Log::to(log.clone()), store: folder, models: models.clone() };
-        let world = Mac::new(Paths { helper: helper(), models, log }, again, for_engine, tabs, answers, window);
+        let world = Mac::new(
+            Paths { helper: helper("steno-speech-helper"), models, log },
+            again,
+            for_engine,
+            tabs,
+            answers,
+            window,
+        );
         let memory = NSProcessInfo::processInfo().physicalMemory() >> 30;
         Engine::new(world, folders, keys, memory).run(&input);
     });
@@ -477,12 +485,11 @@ fn escape() -> Shortcut {
 }
 
 /// The speech helper, inside the bundle or beside the bare program during development.
-fn helper() -> PathBuf {
-    const NAME: &str = "steno-speech-helper";
+fn helper(name: &str) -> PathBuf {
     let program = std::env::current_exe().unwrap_or_default();
     let folder = program.parent().unwrap_or(Path::new("."));
-    let bundled = folder.with_file_name("Helpers").join(NAME);
-    if bundled.exists() { bundled } else { folder.join(NAME) }
+    let bundled = folder.with_file_name("Helpers").join(name);
+    if bundled.exists() { bundled } else { folder.join(name) }
 }
 
 fn start(arguments: &[String], cx: &mut App) {

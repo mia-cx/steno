@@ -22,7 +22,8 @@ pub mod step;
 mod tests;
 
 pub use gate::Gate;
-pub use page::{Change, Page, Paper, Sheet, Work};
+pub use page::{Change, Page, Paper, Sheet, Work, Written};
+pub use papers::free_name;
 pub use parts::{Answer, Failure, Now, Parts, Pressure, Question, Settings, TextModel, Update, Wish};
 
 use crate::{
@@ -37,7 +38,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::{
         Arc,
-        mpsc::{Receiver, RecvTimeoutError},
+        mpsc::{Receiver, RecvTimeoutError, Sender},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -93,6 +94,17 @@ pub enum Input {
     Damaged(CallId, Gap),
     /// These Calls were deleted.
     Deleted(Vec<CallId>),
+    /// An agent wrote a document. It hears why it isn't there when it isn't.
+    Document {
+        call: CallId,
+        name: String,
+        text: String,
+        /// The private details in it, which the agent only knows as stand-ins.
+        hidden: Vec<(Detail, String)>,
+        /// The same as the agent wrote it.
+        written: Written,
+        answer: Sender<Result<(), String>>,
+    },
     Tick,
     /// `loses` when what isn't on the disk by now may go.
     Quit {
@@ -312,6 +324,9 @@ impl<P: Parts> Calls<P> {
                 }
             }
             Input::Deleted(calls) => calls.into_iter().for_each(|call| self.deleted(call)),
+            Input::Document { call, name, text, hidden, written, answer } => {
+                let _ = answer.send(papers::add_written(call, &name, &text, hidden, written, &mut self.desk));
+            }
             Input::Quit { loses } => {
                 self.leaves = Some(Leaves { by: now + LEAVING, loses, has_asked: false });
                 self.next = None;
@@ -412,6 +427,8 @@ impl<P: Parts> Calls<P> {
             Wish::EditBoard(call, name, step) => self.papers.change(call, &name, &step, &mut self.desk),
             Wish::EditDraft(call, name, text) => self.papers.edit(call, &name, &text, &mut self.desk),
             Wish::DraftAgain(call, name) => self.papers.again(call, &name, &mut self.desk),
+            Wish::DeleteDraft(call, name) => self.papers.delete(call, &name, &mut self.desk),
+            Wish::KeepDraft(call, paper) => self.papers.bring_back(call, *paper, &mut self.desk),
             wish => {
                 let is_live = |call| self.live.as_ref().is_some_and(|live| live.id == call);
                 if let Some(call) = self.desk.edit(wish) {
@@ -673,8 +690,8 @@ impl<P: Parts> Desk<P> {
         });
     }
 
-    /// Hides private details from a model that isn't on this Mac, and gives the way back. Somebody whom the owner named is
-    /// private because of who they are, and `hidden` is what the same text hid before.
+    /// Hides private details from a model that isn't on this Mac, and gives the way back. `hidden` is what the same text hid
+    /// before.
     fn hide(
         &mut self,
         call: CallId,
@@ -686,12 +703,36 @@ impl<P: Parts> Desk<P> {
             return (text.into(), None);
         }
         let session = self.sessions.entry(call).or_insert_with(|| self.redactor.session());
-        let page = self.pages.get(&call);
-        let names = page.into_iter().flat_map(|page| page.people.iter().filter_map(|who| page.speakers.name(*who)));
-        names.for_each(|name| session.insist(name, Detail::Name));
-        hidden.iter().for_each(|(kind, detail)| session.insist(detail, *kind));
-        (session.hide(text), Some(session.clone()))
+        self.pages.get(&call).into_iter().for_each(|page| insist_on_names(session, page));
+        (hide_all(session, text, hidden), Some(session.clone()))
     }
+}
+
+/// Somebody whom the owner named is private because of who they are.
+pub fn insist_on_names(session: &mut Session, page: &Page) {
+    let names = page.people.iter().filter_map(|who| page.speakers.name(*who));
+    names.for_each(|name| session.insist(name, Detail::Name));
+}
+
+/// Hides what a text has for private details, and these in any case.
+pub fn hide_all(session: &mut Session, text: &str, details: &[(Detail, String)]) -> String {
+    /// It is in no text, and no part of a word.
+    const EDGE: char = '\u{e000}';
+    let mut apart = text.to_owned();
+    for (kind, detail) in details.iter().filter(|(_, detail)| !detail.is_empty()) {
+        session.insist(detail, *kind);
+        // Somebody can write a stand-in right against another letter. What it stands for is only recognised by itself.
+        let glued = |at: usize, text: &str| {
+            let (before, after) = (text[..at].chars().next_back(), text[at + detail.len()..].chars().next());
+            [before, after].into_iter().flatten().any(char::is_alphanumeric)
+        };
+        let places: Vec<_> = apart.match_indices(detail).map(|(at, _)| at).filter(|at| glued(*at, &apart)).collect();
+        for at in places.into_iter().rev() {
+            apart.insert(at + detail.len(), EDGE);
+            apart.insert(at, EDGE);
+        }
+    }
+    session.hide(&apart).replace(EDGE, "")
 }
 
 /// Puts the private details back that this question hid, and gives those that it put back.
@@ -725,7 +766,7 @@ fn restore_in(value: &mut serde_json::Value, put_back: &mut impl FnMut(&str) -> 
 }
 
 /// A Call as the store has it.
-fn load(store: &Store, call: CallId) -> steno_store::Result<Page> {
+pub fn load(store: &Store, call: CallId) -> steno_store::Result<Page> {
     let Call { id, title, started_at, sources, misses_words, wants_notes, state, .. } = store.call(call)?;
     let transcripts = sources.iter().map(|source| Ok((source.id, store.transcript(call, source.id)?)));
     let transcripts: BTreeMap<_, _> = transcripts.collect::<steno_store::Result<_>>()?;
@@ -798,13 +839,18 @@ pub const CALL: u64 = 1 << 61;
 
 impl Settings {
     fn redactor(&self) -> Redactor {
-        let countries: Vec<_> = self.countries.iter().filter_map(|code| Country::from_code(code)).collect();
-        Redactor::new(&self.hides, &countries)
+        redactor(&self.hides, &self.countries)
     }
 }
 
+/// Finds these kinds of details as people write them in these countries.
+pub fn redactor(hides: &[Detail], countries: &[String]) -> Redactor {
+    let countries: Vec<_> = countries.iter().filter_map(|code| Country::from_code(code)).collect();
+    Redactor::new(hides, &countries)
+}
+
 /// What the Notes say, for search and the Markdown file.
-fn notes_text(notes: &Notes) -> NotesText {
+pub fn notes_text(notes: &Notes) -> NotesText {
     use steno_notes::Kind;
     let lines = |kind| {
         let lines = notes.lines().iter().filter(|line| line.kind == kind);
@@ -825,7 +871,7 @@ fn first_title(page: &Page) -> &str {
 
 const IN_ROOM: &str = "In the room";
 
-fn time(samples: u64) -> Duration {
+pub fn time(samples: u64) -> Duration {
     Duration::from_secs_f64(samples as f64 / f64::from(SAMPLE_RATE))
 }
 

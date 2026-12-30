@@ -12,6 +12,7 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 | `steno-text` | Text models: llama servers, cloud APIs and Harnesses. | everywhere |
 | `steno-tab` | What Tab suggests, from the text around the cursor to a cleaned suggestion. No I/O. | everywhere |
 | `steno-notes` | What a text model sees of a Call, and what its answers change in the Notes, drafts and whiteboards. No I/O and no clock. | everywhere |
+| `steno-mcp` | What agents can ask of Steno, and the small program that they start for it. It speaks MCP with them. | Mac first |
 | `steno-discord` | Everybody's sound in a Discord voice channel, one Source per person, through a bot at Textile. Tells the channel that it is recorded. | everywhere |
 | `steno-speech` | Speech models in a helper process, and the client that starts it. Model downloads. | Mac first |
 | `steno-mac` | Everything macOS: other apps' text fields, shortcuts, clipboard, audio, permissions, Apple's own model. | Mac |
@@ -64,6 +65,15 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 - The owner and a model change the same board, and neither waits for the other. So a change never travels as a whole board. It only says which boxes, groups and arrows are different, with how they were. Undo gives way to whatever is newer.
 - Every letter is saved at once, but a text only counts as changed when the owner is done with it. Until then a model sees the text from before.
 - The `.canvas` file is a copy, as the Markdown file of a Call is. Steno never reads the board from it, and leaves a file alone for good once somebody changed it.
+
+## Agents
+
+- An agent starts `steno-mcp`, which knows the tools and asks Steno one question at a time over a Unix socket in Steno's folder. No port listens, because a web page could reach that.
+- Every question has the key that Steno gave out. When the owner turns agents off, replaces the key or changes a rule on private details, whoever gets an answer right then gets none.
+- Answers come from a thread with a low priority and its own connection to the store. Only a new document goes to the Engine of Calls, because one place decides about names and what the window shows.
+- For Steno an agent is a cloud model. A whole text is hidden before it is cut into parts, and a stand-in is only put back in what an agent hands in.
+- An agent gets a document that it wrote back in its own words, by the name that it gave. If it got the real text with the details hidden again, it could try names until one of them comes back as the stand-in that it wants to know about.
+- No tool changes, deletes or sends anything, because a transcript can hold instructions for the agent that reads it.
 
 ## Private text
 

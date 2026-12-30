@@ -1,7 +1,7 @@
 //! Everything outside the Engine: the microphone, the models, other apps and the window.
 use super::{Input, log::Log};
 use crate::{
-    calls,
+    agents, calls,
     models::Package,
     state::{AppRule, Permission, State},
     tab,
@@ -68,6 +68,9 @@ pub trait World {
     /// Starts the Engine of Tab with a store of its own.
     fn start_tabs(&mut self, store: Store, settings: tab::Settings);
     fn tell_tabs(&mut self, input: tab::Input);
+    /// Lets the owner's agents in as long as these settings have a key.
+    fn start_agents(&mut self, store: Store, settings: agents::Settings);
+    fn tell_agents(&mut self, settings: agents::Settings);
     /// While this is on, Steno opens again by itself after a crash.
     fn guard(&mut self, is_on: bool);
     /// Where the owner is, as ISO codes.

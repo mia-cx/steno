@@ -56,6 +56,7 @@ struct Fake {
     /// The same for the Engine of Tab.
     tabs: Vec<tab::Input>,
     tab_settings: Option<tab::Settings>,
+    agent_settings: Option<agents::Settings>,
     /// The disk doesn't take the last of this Call, and the question about that.
     unsaved: Option<CallId>,
     /// They don't answer, because they wait for the disk themselves.
@@ -241,6 +242,14 @@ impl World for Fake {
         self.tabs.push(input);
     }
 
+    fn start_agents(&mut self, _: Store, settings: agents::Settings) {
+        self.agent_settings = Some(settings);
+    }
+
+    fn tell_agents(&mut self, settings: agents::Settings) {
+        self.agent_settings = Some(settings);
+    }
+
     fn guard(&mut self, is_on: bool) {
         self.is_guarded = is_on;
     }
@@ -338,6 +347,7 @@ impl Desk {
             calls_settings: None,
             tabs: Vec::new(),
             tab_settings: None,
+            agent_settings: None,
             unsaved: None,
             is_calls_stuck: false,
             asks: None,
@@ -1314,6 +1324,38 @@ fn call_entry(desk: &Desk, title: &str) -> (steno_store::CallId, Option<Entry>) 
     store.stop_call(call, SystemTime::now()).unwrap();
     store.complete_call(call).unwrap();
     (call, calls::entry(store, call).unwrap())
+}
+
+#[test]
+fn agents_get_in_with_the_key_of_now_and_by_the_rules_for_cloud_models() {
+    let mut desk = Desk::new();
+    let told = |desk: &Desk| desk.world().agent_settings.clone().unwrap();
+    assert_eq!(told(&desk).key, None, "off until the owner turns it on");
+    let on = |is_on| Action::Set(Switch::Agents, is_on);
+    desk.act(on(true));
+    let first = told(&desk).key.unwrap();
+    assert!(first.len() == 64 && first != crate::agents::new_key());
+    desk.restart();
+    assert_eq!(told(&desk).key.as_ref(), Some(&first));
+    desk.act(Action::ReplaceAgentKey);
+    let second = told(&desk).key.unwrap();
+    assert_ne!(first, second);
+    desk.act(on(false));
+    assert_eq!(told(&desk).key, None);
+    desk.restart();
+    assert_eq!(told(&desk).key, None);
+    desk.act(on(true));
+    assert_eq!(told(&desk).key, Some(second));
+
+    assert!(told(&desk).hides.contains(&Hidden::Card) && !told(&desk).hides.contains(&Hidden::Name));
+    desk.act(Action::Set(Switch::Hide(Detail::Names), true));
+    assert!(told(&desk).hides.contains(&Hidden::Name));
+    let (call, entry) = call_entry(&desk, "Garden plans");
+    desk.send(Input::CallSaved(call));
+    desk.act(Action::DeleteEntry(entry.unwrap().id));
+    assert_eq!(told(&desk).gone, [call], "also while Undo can still bring it back");
+    desk.act(Action::Undo);
+    assert_eq!(told(&desk).gone, []);
 }
 
 #[test]

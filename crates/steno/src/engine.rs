@@ -15,6 +15,7 @@ pub use log::Log;
 pub use world::{Chore, Folders, Update, World};
 
 use crate::{
+    agents,
     calls::{self, CALL, TextModel},
     models::{self, Package},
     state::{
@@ -200,6 +201,8 @@ pub struct Engine<W> {
     call_settings: Option<calls::Settings>,
     /// What the Engine of Tab knows. `None` until that runs.
     tab_settings: Option<tab::Settings>,
+    /// What those know who answer agents. `None` until they are there.
+    agent_settings: Option<agents::Settings>,
     /// The dictation that the microphone records now.
     recording: Option<Id>,
     /// Until when Steno may still finish what it does before it quits.
@@ -286,6 +289,7 @@ impl<W: World> Engine<W> {
             has_calls: false,
             call_settings: None,
             tab_settings: None,
+            agent_settings: None,
             recording: None,
             leaves: None,
             clear_at: Duration::ZERO,
@@ -552,6 +556,7 @@ impl<W: World> Engine<W> {
         self.is_changed |= self.state.modes.insert(Mode::Call, mode) != Some(mode);
         self.tell_settings();
         self.tell_tab_settings();
+        self.tell_agent_settings();
         if std::mem::take(&mut self.is_changed) {
             self.world.show(Update::State(Box::new(self.state.clone())));
         }
@@ -975,6 +980,7 @@ impl<W: World> Engine<W> {
         let is_alone = for_calls.is_some();
         // Only one Steno learns, and the keys of the two would get in each other's way.
         let for_tab = is_alone.then(|| store.share()).transpose()?;
+        let for_agents = is_alone.then(|| store.share()).transpose()?;
         let running: Vec<_> = self.rows.values().filter_map(|row| row.saved).collect();
         let is_unfinished = |dictation: &&Dictation| {
             let is_open = dictation.raw.is_empty() || self.incomplete.contains_key(&dictation.id.0);
@@ -998,6 +1004,13 @@ impl<W: World> Engine<W> {
             let settings = tab::Settings::of(&self.state, &self.folders.models);
             self.tab_settings = Some(settings.clone());
             self.world.start_tabs(store, settings);
+        }
+        if self.agent_settings.is_none()
+            && let Some(store) = for_agents
+        {
+            let settings = self.settings_for_agents();
+            self.agent_settings = Some(settings.clone());
+            self.world.start_agents(store, settings);
         }
         self.load_calls(None);
         self.delete(discarded);
@@ -1073,6 +1086,28 @@ impl<W: World> Engine<W> {
             hides: hides.flat_map(|(_, kinds)| kinds.iter().copied()).collect(),
             countries: self.world.countries(),
             folder: state.call_folder.clone(),
+        }
+    }
+
+    /// The rules on private details are those for the models of a Call.
+    fn settings_for_agents(&self) -> agents::Settings {
+        let calls = self.call_settings.clone().unwrap_or_default();
+        agents::Settings {
+            key: self.state.agent_key.clone().filter(|_| self.state.is_on(Switch::Agents)),
+            hides: calls.hides,
+            countries: calls.countries,
+            gone: deleted_calls(&self.state),
+        }
+    }
+
+    fn tell_agent_settings(&mut self) {
+        if self.agent_settings.is_none() {
+            return;
+        }
+        let settings = self.settings_for_agents();
+        if self.agent_settings.as_ref() != Some(&settings) {
+            self.agent_settings = Some(settings.clone());
+            self.world.tell_agents(settings);
         }
     }
 
