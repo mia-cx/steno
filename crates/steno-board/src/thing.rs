@@ -1,0 +1,302 @@
+//! One thing on the board, as it is in the file. What this code doesn't know stays in it.
+
+use std::f64::consts::PI;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::{
+    shape::{Outline, Point, Rect, curved, turn},
+    words::{Font, LINE},
+};
+
+/// A box, a line, a text and so on, with every field that the file has for it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Thing(pub(crate) Map<String, Value>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Box,
+    Ellipse,
+    Diamond,
+    Text,
+    Arrow,
+    Line,
+    Stroke,
+    Picture,
+    /// The frame of a group.
+    Group,
+    /// Something that Steno doesn't know. It keeps its place and can be moved.
+    Other,
+}
+
+/// The sides of a box where arrows start and end, as parts of its width and height. Excalidraw doesn't want an exact half.
+pub(crate) const SIDES: [(&str, Point); 4] =
+    [("top", [0.5001, 0.]), ("right", [1., 0.5001]), ("bottom", [0.5001, 1.]), ("left", [0., 0.5001])];
+
+/// Whole numbers stay whole, and others get a few places, so a file is easy to read and to compare.
+pub(crate) fn number(number: f64) -> Value {
+    let number = (number * 10_000.).round() / 10_000.;
+    if number.fract() == 0. && number.abs() < 1e15 { json!(number as i64) } else { json!(number) }
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Box => "rectangle",
+            Self::Ellipse => "ellipse",
+            Self::Diamond => "diamond",
+            Self::Text => "text",
+            Self::Arrow => "arrow",
+            Self::Line => "line",
+            Self::Stroke => "freedraw",
+            Self::Picture => "image",
+            Self::Group => "frame",
+            Self::Other => "",
+        }
+    }
+
+    /// Whether a text can be in it.
+    pub fn is_shape(self) -> bool {
+        matches!(self, Self::Box | Self::Ellipse | Self::Diamond)
+    }
+
+    /// Whether it is made of points.
+    pub fn has_points(self) -> bool {
+        matches!(self, Self::Arrow | Self::Line | Self::Stroke)
+    }
+}
+
+impl Thing {
+    /// Something new that looks as everything new does in Steno: straight lines and Helvetica, so that all programs draw it the
+    /// same way.
+    pub(crate) fn new(id: &str, kind: Kind, place: Rect) -> Self {
+        // A number that is always the same for the same thing.
+        let seed = id.bytes().fold(7_u32, |seed, byte| seed.wrapping_mul(31).wrapping_add(byte.into())) >> 1;
+        let roundness = match kind {
+            Kind::Box => json!({ "type": 3 }),
+            Kind::Arrow | Kind::Line => json!({ "type": 2 }),
+            _ => Value::Null,
+        };
+        let Value::Object(mut fields) = json!({
+            "id": id, "type": kind.name(), "x": 0, "y": 0, "width": 0, "height": 0, "angle": 0,
+            "strokeColor": if kind == Kind::Group { "#bbb" } else { "#1e1e1e" }, "backgroundColor": "transparent",
+            "fillStyle": "solid", "strokeWidth": 2, "strokeStyle": "solid", "roughness": 0, "opacity": 100,
+            "groupIds": [], "frameId": null, "roundness": roundness, "seed": seed, "version": 1, "versionNonce": seed,
+            "isDeleted": false, "boundElements": [], "updated": 1, "link": null, "locked": false,
+        }) else {
+            unreachable!()
+        };
+        let more = match kind {
+            Kind::Arrow | Kind::Line => json!({
+                "points": [], "startBinding": null, "endBinding": null, "startArrowhead": null,
+                "endArrowhead": if kind == Kind::Arrow { json!("arrow") } else { Value::Null },
+            }),
+            Kind::Stroke => json!({ "points": [], "pressures": [], "simulatePressure": true }),
+            Kind::Group => json!({ "name": null }),
+            _ => json!({}),
+        };
+        fields.extend(more.as_object().cloned().unwrap_or_default());
+        if kind == Kind::Arrow {
+            fields.insert("elbowed".into(), false.into());
+        }
+        let mut thing = Self(fields);
+        thing.set_rect(place);
+        thing
+    }
+
+    pub fn id(&self) -> &str {
+        self.text_of("id")
+    }
+
+    pub fn kind(&self) -> Kind {
+        match self.text_of("type") {
+            "rectangle" | "stickynote" => Kind::Box,
+            "ellipse" => Kind::Ellipse,
+            "diamond" => Kind::Diamond,
+            "text" => Kind::Text,
+            "arrow" => Kind::Arrow,
+            "line" => Kind::Line,
+            "freedraw" => Kind::Stroke,
+            "image" => Kind::Picture,
+            "frame" | "magicframe" => Kind::Group,
+            _ => Kind::Other,
+        }
+    }
+
+    /// A field of the file.
+    pub fn get(&self, field: &str) -> Option<&Value> {
+        self.0.get(field)
+    }
+
+    pub(crate) fn set(&mut self, field: &str, value: impl Into<Value>) {
+        self.0.insert(field.into(), value.into());
+    }
+
+    pub fn text_of(&self, field: &str) -> &str {
+        self.get(field).and_then(Value::as_str).unwrap_or_default()
+    }
+
+    pub fn number_of(&self, field: &str) -> f64 {
+        self.get(field).and_then(Value::as_f64).filter(|number| number.is_finite()).unwrap_or_default()
+    }
+
+    /// Whether it is on the board at all. Excalidraw keeps what somebody deleted for a while.
+    pub fn is_there(&self) -> bool {
+        !self.is("isDeleted")
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.is("locked")
+    }
+
+    fn is(&self, field: &str) -> bool {
+        self.get(field).and_then(Value::as_bool).unwrap_or_default()
+    }
+
+    /// What it was typed as. A text also has a field with its lines as they are drawn.
+    pub(crate) fn words(&self) -> &str {
+        match self.kind() {
+            Kind::Group => self.text_of("name"),
+            _ if self.get("originalText").is_some() => self.text_of("originalText"),
+            _ => self.text_of("text"),
+        }
+    }
+
+    pub(crate) fn font(&self) -> Font {
+        Font { family: self.number_of("fontFamily") as u64, size: self.number_of("fontSize") }
+    }
+
+    /// From one line of a text to the next, as a part of its size.
+    pub(crate) fn line(&self) -> f64 {
+        Some(self.number_of("lineHeight")).filter(|line| *line > 0.).unwrap_or(LINE)
+    }
+
+    /// The box or arrow that this is the text of.
+    pub fn holder(&self) -> Option<&str> {
+        self.get("containerId").and_then(Value::as_str)
+    }
+
+    /// The frame that it is in.
+    pub fn group(&self) -> Option<&str> {
+        self.get("frameId").and_then(Value::as_str)
+    }
+
+    /// The things at the ends of an arrow.
+    pub fn ends(&self) -> [Option<&str>; 2] {
+        ["startBinding", "endBinding"].map(|end| self.get(end)?.get("elementId")?.as_str())
+    }
+
+    /// Everything that it can't be without.
+    pub(crate) fn needs(&self) -> impl Iterator<Item = &str> {
+        self.holder().into_iter().chain(self.ends().into_iter().flatten())
+    }
+
+    /// The ids of the arrows and the text that belong to it.
+    pub(crate) fn bound(&self) -> impl Iterator<Item = &str> {
+        let all = self.get("boundElements").and_then(Value::as_array).into_iter().flatten();
+        all.filter_map(|bound| bound.get("id")?.as_str())
+    }
+
+    /// Where it is before it is turned.
+    pub fn rect(&self) -> Rect {
+        let [x, y, width, height] = ["x", "y", "width", "height"].map(|field| self.number_of(field));
+        if self.kind().has_points() {
+            let points = self.points();
+            return Rect::around(points).unwrap_or(Rect::new([x, y], [0., 0.]));
+        }
+        Rect::new([x, y], [width, height])
+    }
+
+    /// Something with points gets their size, and goes along with its first one.
+    pub(crate) fn set_rect(&mut self, rect: Rect) {
+        let [width, height] = rect.size();
+        for (field, value) in [("x", rect.x), ("y", rect.y), ("width", width), ("height", height)] {
+            self.set(field, number(value));
+        }
+    }
+
+    pub fn angle(&self) -> f64 {
+        self.number_of("angle")
+    }
+
+    pub(crate) fn set_angle(&mut self, angle: f64) {
+        let angle = angle.rem_euclid(2. * PI);
+        self.set("angle", if angle == 0. { json!(0) } else { json!(angle) });
+    }
+
+    /// The points of a line, an arrow or a stroke, on the board and not yet turned.
+    pub fn points(&self) -> Vec<Point> {
+        let (x, y) = (self.number_of("x"), self.number_of("y"));
+        let points = self.get("points").and_then(Value::as_array).into_iter().flatten();
+        let points = points.filter_map(|point| Some([x + point.get(0)?.as_f64()?, y + point.get(1)?.as_f64()?]));
+        points.collect()
+    }
+
+    pub(crate) fn set_points(&mut self, points: &[Point]) {
+        let Some((first, around)) = points.first().zip(Rect::around(points.iter().copied())) else { return };
+        let [width, height] = around.size();
+        self.set_rect(Rect::new(*first, [width, height]));
+        let (x, y) = (self.number_of("x"), self.number_of("y"));
+        let points = points.iter().map(|point| json!([number(point[0] - x), number(point[1] - y)]));
+        self.set("points", points.collect::<Vec<_>>());
+    }
+
+    /// Whether its corners are round.
+    pub fn is_round(&self) -> bool {
+        self.get("roundness").is_some_and(|roundness| !roundness.is_null())
+    }
+
+    /// Its edge as it is drawn.
+    pub fn outline(&self) -> Outline {
+        self.outline_with(0.)
+    }
+
+    /// The same with this much room around it.
+    pub(crate) fn outline_with(&self, room: f64) -> Outline {
+        let (kind, rect) = (self.kind(), self.rect());
+        let outline = match kind {
+            Kind::Ellipse => rect.wider(room).ellipse(),
+            Kind::Diamond => {
+                let [half, up] = rect.size().map(|size| (size / 2.).max(0.5));
+                let slope = half.hypot(up);
+                let [across, down] = [room * slope / up, room * slope / half];
+                Rect { x: rect.x - across, y: rect.y - down, right: rect.right + across, bottom: rect.bottom + down }
+                    .diamond()
+            }
+            _ if kind.has_points() => {
+                let points = self.points();
+                let is_closed = kind != Kind::Arrow && points.len() > 2 && points.first() == points.last();
+                let points = if self.is_round() && !self.is("elbowed") { curved(&points) } else { points };
+                Outline { points, is_closed }
+            }
+            _ => rect.wider(room).box_outline(),
+        };
+        outline.turned(self.angle(), rect.middle())
+    }
+
+    /// The box around it as it is drawn.
+    pub fn bounds(&self) -> Rect {
+        let is_plain = self.angle() == 0. && !self.kind().has_points();
+        if is_plain { self.rect() } else { Rect::around(self.outline().points).unwrap_or_default() }
+    }
+
+    /// Whether its inside is painted.
+    pub fn is_filled(&self) -> bool {
+        !matches!(self.text_of("backgroundColor"), "" | "transparent")
+    }
+
+    /// Moves it, with all of its points.
+    pub(crate) fn shift(&mut self, by: Point) {
+        for (field, by) in ["x", "y"].into_iter().zip(by) {
+            self.set(field, number(self.number_of(field) + by));
+        }
+    }
+
+    /// A point on it, from parts of its width and height. It turns along.
+    pub(crate) fn spot(&self, parts: Point) -> Point {
+        turn(self.rect().at(parts), self.angle(), self.rect().middle())
+    }
+}

@@ -1,0 +1,180 @@
+//! A picture of a board.
+
+use std::fmt::Write;
+
+use crate::{
+    drawing::Drawing,
+    shape::{Point, Rect, bends, turn},
+    thing::{Kind, Thing},
+};
+
+/// Around the things in a picture.
+const EDGE: f64 = 40.;
+
+impl Drawing {
+    /// These things as an SVG file, or all of them when there are none given.
+    pub fn picture(&self, ids: &[String]) -> String {
+        let ids = self.together(ids);
+        let has = |id: Option<&str>| ids.iter().any(|other| id == Some(other.as_str()));
+        // An arrow is in it when both of its boxes are.
+        let is_in = |thing: &Thing| ids.is_empty() || has(Some(thing.id())) || thing.ends().into_iter().all(has);
+        let holder = |thing: &Thing| thing.holder().and_then(|holder| self.thing(holder));
+        let things = self.things().filter(|thing| is_in(thing) || holder(thing).is_some_and(is_in));
+        let things: Vec<_> = things.collect();
+        let around = things.iter().map(|thing| thing.bounds()).reduce(Rect::with).unwrap_or_default().wider(EDGE);
+        let [width, height] = around.size();
+        let mut svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{:.1} {:.1} {width:.1} {height:.1}\" width=\"{width:.0}\" \
+             height=\"{height:.0}\">\n<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{width:.1}\" height=\"{height:.1}\" fill=\"#fff\"/>\n",
+            around.x, around.y, around.x, around.y
+        );
+        // Frames lie below what is in them here, so their names stay easy to read.
+        let is_frame = |thing: &&&Thing| thing.kind() == Kind::Group;
+        for thing in things.iter().filter(is_frame).chain(things.iter().filter(|thing| !is_frame(thing))) {
+            self.draw_one(&mut svg, thing);
+        }
+        svg + "</svg>\n"
+    }
+
+    fn draw_one(&self, svg: &mut String, thing: &Thing) {
+        let (rect, kind) = (thing.rect(), thing.kind());
+        let ([width, height], middle) = (rect.size(), rect.middle());
+        let mut look = format!("stroke=\"{}\" fill=\"{}\"", escape(color(thing, "strokeColor")), escape(inside(thing)));
+        let weight = thing.number_of("strokeWidth");
+        _ = write!(look, " stroke-width=\"{weight}\"");
+        match thing.text_of("strokeStyle") {
+            "dashed" => _ = write!(look, " stroke-dasharray=\"8 {}\"", 8. + weight),
+            "dotted" => _ = write!(look, " stroke-dasharray=\"1.5 {}\"", 6. + weight),
+            _ => {}
+        }
+        if thing.get("opacity").is_some() && thing.number_of("opacity") < 100. {
+            _ = write!(look, " opacity=\"{}\"", thing.number_of("opacity") / 100.);
+        }
+        if thing.angle() != 0. {
+            _ = write!(look, " transform=\"rotate({} {} {})\"", thing.angle().to_degrees(), middle[0], middle[1]);
+        }
+        let place = format!("x=\"{}\" y=\"{}\" width=\"{width}\" height=\"{height}\"", rect.x, rect.y);
+        _ = match kind {
+            Kind::Box => {
+                let side = width.min(height);
+                let radius = if !thing.is_round() { 0. } else { (side / 4.).min(32.) };
+                writeln!(svg, "<rect {place} rx=\"{radius}\" {look}/>")
+            }
+            Kind::Ellipse => writeln!(
+                svg,
+                "<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\" {look}/>",
+                middle[0],
+                middle[1],
+                width / 2.,
+                height / 2.
+            ),
+            Kind::Diamond => writeln!(svg, "<path d=\"{} Z\" {look}/>", path(&rect.diamond().points)),
+            Kind::Arrow | Kind::Line | Kind::Stroke => {
+                let points = thing.points();
+                let is_curved = thing.is_round() && points.len() > 2;
+                let line = if is_curved { curve(&points) } else { path(&points) };
+                let round = "stroke-linecap=\"round\" stroke-linejoin=\"round\"";
+                _ = writeln!(svg, "<path d=\"{line}\" {look} {round}/>");
+                self.draw_heads(svg, thing, &points, &look)
+            }
+            Kind::Text => self.draw_text_of(svg, thing, &look),
+            Kind::Group => {
+                _ = writeln!(svg, "<rect {place} rx=\"8\" fill=\"none\" stroke=\"#bbb\" stroke-width=\"2\"/>");
+                let name = escape(thing.words());
+                let at = format!("x=\"{}\" y=\"{}\"", rect.x, rect.y - 6.);
+                writeln!(
+                    svg,
+                    "<text {at} font-family=\"Helvetica, Arial, sans-serif\" font-size=\"14\" fill=\"#777\">{name}</text>"
+                )
+            }
+            Kind::Picture | Kind::Other => {
+                writeln!(svg, "<rect {place} fill=\"#eee\" stroke=\"#999\" stroke-dasharray=\"4 4\"/>")
+            }
+        };
+    }
+
+    fn draw_heads(&self, svg: &mut String, thing: &Thing, points: &[Point], look: &str) -> std::fmt::Result {
+        let outline = thing.outline().points;
+        let turned = turn([0., 0.], thing.angle(), [0., 0.]);
+        debug_assert!(turned == [0., 0.]);
+        let ends = [
+            ("startArrowhead", points.first(), outline.get(1)),
+            ("endArrowhead", points.last(), outline.iter().rev().nth(1)),
+        ];
+        for (field, tip, from) in ends {
+            let (Some(tip), Some(from)) = (tip, from) else { continue };
+            if thing.text_of(field).is_empty() {
+                continue;
+            }
+            // As long and as wide as Excalidraw makes them.
+            let length = (tip[0] - from[0]).hypot(tip[1] - from[1]);
+            let whole: f64 =
+                outline.windows(2).map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1])).sum();
+            let size = f64::min(25., whole / 2.);
+            let back = [tip[0] - (tip[0] - from[0]) / length * size, tip[1] - (tip[1] - from[1]) / length * size];
+            let sides = [-1., 1.].map(|side: f64| turn(back, side * 20_f64.to_radians(), *tip));
+            writeln!(svg, "<path d=\"{}\" {look} stroke-linecap=\"round\"/>", path(&[sides[0], *tip, sides[1]]))?;
+        }
+        Ok(())
+    }
+
+    fn draw_text_of(&self, svg: &mut String, thing: &Thing, look: &str) -> std::fmt::Result {
+        let (rect, size) = (thing.rect(), thing.number_of("fontSize"));
+        let line = thing.line();
+        let (x, anchor) = match thing.text_of("textAlign") {
+            "center" => (rect.middle()[0], "middle"),
+            "right" => (rect.right, "end"),
+            _ => (rect.x, "start"),
+        };
+        let family = match thing.number_of("fontFamily") as u64 {
+            1 | 5 => "Excalifont, Virgil, cursive",
+            3 | 8 => "Cascadia, monospace",
+            6 => "Nunito, sans-serif",
+            _ => "Helvetica, Arial, sans-serif",
+        };
+        // A text on an arrow hides the line behind it.
+        if thing.holder().and_then(|holder| self.thing(holder)).is_some_and(|holder| holder.kind() == Kind::Arrow) {
+            let room = rect.wider(5.);
+            let [width, height] = room.size();
+            let place = format!("x=\"{}\" y=\"{}\" width=\"{width}\" height=\"{height}\"", room.x, room.y);
+            writeln!(svg, "<rect {place} fill=\"#fff\"/>")?;
+        }
+        let rest = look.split_once("transform=").map_or(String::new(), |(_, turned)| format!(" transform={turned}"));
+        for (at, text) in thing.text_of("text").split('\n').enumerate() {
+            let y = rect.y + (at as f64 + 0.5) * size * line + size * 0.36;
+            let fill = escape(color(thing, "strokeColor"));
+            writeln!(
+                svg,
+                "<text x=\"{x}\" y=\"{y:.1}\" font-family=\"{family}\" font-size=\"{size}\" fill=\"{fill}\" \
+                 text-anchor=\"{anchor}\"{rest}>{}</text>",
+                escape(text)
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn color<'a>(thing: &'a Thing, field: &str) -> &'a str {
+    Some(thing.text_of(field)).filter(|color| !color.is_empty()).unwrap_or("#1e1e1e")
+}
+
+fn inside(thing: &Thing) -> &str {
+    let is_open = thing.kind().has_points() && !thing.outline().is_closed;
+    if thing.is_filled() && !is_open { thing.text_of("backgroundColor") } else { "none" }
+}
+
+fn path(points: &[Point]) -> String {
+    let steps = points.iter().enumerate();
+    steps.map(|(at, [x, y])| format!("{}{x:.1},{y:.1}", if at == 0 { "M" } else { " L" })).collect()
+}
+
+fn curve(points: &[Point]) -> String {
+    let start = points.first().map(|[x, y]| format!("M{x:.1},{y:.1}")).unwrap_or_default();
+    let more = bends(points)
+        .map(|[_, a, b, to]| format!(" C{:.1},{:.1} {:.1},{:.1} {:.1},{:.1}", a[0], a[1], b[0], b[1], to[0], to[1]));
+    start + &more.collect::<String>()
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
