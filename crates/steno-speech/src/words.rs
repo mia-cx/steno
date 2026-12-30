@@ -194,15 +194,17 @@ impl LiveWords {
     fn refresh(&mut self, moment: u64) -> Result<Vec<Words>> {
         let first = self.heard - self.recent.len() as u64;
         let began = moment.saturating_sub(self.warm_up).max(first);
+        let expected = spoken(&self.said, began..moment);
+        let is_urgent = self.warm_up == 0 || moment >= self.resume_from + UNPROVEN;
+        self.refresh_at = self.known_until() + RETRY;
+        if expected.len() < PROOF && !is_urgent {
+            return Ok(Vec::new());
+        }
         // One loaded model hears one stream, and the old one goes on until the new one has proved itself.
         let mut run = Run::start(load(&self.path, Backend::Auto)?, &self.options, self.delay, began)?;
         let tokens = run.hear(&self.recent[(began - first) as usize..])?;
-        let expected = spoken(&self.said, began..moment);
-        let found = spoken(&tokens, began..moment);
-        let same = in_common(&expected, &found);
-        let is_proven = self.warm_up == 0 || (same >= PROOF && same * 10 >= expected.len() * 7);
-        if !is_proven && moment < self.resume_from + UNPROVEN {
-            self.refresh_at = self.known_until() + RETRY;
+        let same = in_common(&expected, &spoken(&tokens, began..moment));
+        if (same < PROOF || same * 10 < expected.len() * 7) && !is_urgent {
             return Ok(Vec::new());
         }
         self.run = run;
