@@ -851,7 +851,8 @@ impl BoardPane {
                 _ => {}
             }
         }
-        let has_grips = self.editor.is_none() && self.tool == Tool::Select && !self.is_moving();
+        let is_moving = self.is_moving();
+        let has_grips = self.editor.is_none() && self.tool == Tool::Select && !is_moving;
         let grips = if has_grips { self.shown.grips(&selected, TURN / view.scale) } else { Vec::new() };
         let on_size = this.clone();
         let measure = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
@@ -875,7 +876,9 @@ impl BoardPane {
                 let thin = Stroke { width: 1. / view.scale, dashes: None };
                 let room = OUTSIDE / view.scale;
                 let is_one = selected.len() == 1;
-                for id in selected.iter().filter(|id| edited.as_ref() != Some(id)) {
+                // While many things move, the frame around them is enough.
+                let own = selected.iter().filter(|id| (is_one || !is_moving) && edited.as_ref() != Some(id));
+                for id in own {
                     let around = shown.thing(id).and_then(|thing| paint::around(thing, room));
                     let color = look.accent.opacity(if is_one { 1. } else { 0.4 });
                     around.into_iter().for_each(|around| paint.stroke(&around, thin, color, window));

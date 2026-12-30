@@ -728,8 +728,7 @@ fn two_thousand_things_stay_smooth(cx: &mut TestAppContext) {
             times[times.len() / 2],
             times[times.len() - 1]
         );
-        // Dragging thousands at once takes what the crate needs for that.
-        slowest = slowest.max(if count < 60 { Duration::ZERO } else { times[times.len() / 2] });
+        slowest = slowest.max(times[times.len() / 2]);
     };
     for name in ["everything in sight", "at its real size"] {
         table.pane.update(cx, |pane, _| {
@@ -762,7 +761,7 @@ fn two_thousand_things_stay_smooth(cx: &mut TestAppContext) {
                     lines: Vec::new(),
                 });
             });
-            measure(&format!("  dragging {}", before.0.len()), &pull, if before.0.len() > 1 { 6 } else { 60 }, cx);
+            measure(&format!("  dragging {}", before.0.len()), &pull, 60, cx);
             table.keys(&["escape"], cx);
         }
         table.keys(&["p"], cx);
