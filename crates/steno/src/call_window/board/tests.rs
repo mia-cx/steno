@@ -791,3 +791,28 @@ fn the_owner_takes_back_what_an_agent_drew(cx: &mut TestAppContext) {
     table.settle(cx);
     assert!(table.see(cx, |pane| pane.drawing.find("Fish").is_none() && pane.drawing.thing("herbs").is_some()));
 }
+
+#[gpui_kit::test]
+fn the_bars_work_with_the_keyboard_and_give_it_back_after_a_click(cx: &mut TestAppContext) {
+    let table = table(garden(), cx);
+    let has_focus = |table: &Table, cx: &mut TestAppContext| {
+        table.hands.step(cx, |window, cx| table.pane.read(cx).focus.is_focused(window))
+    };
+    // After the last thing, the keyboard goes on to the bars, and what is selected stays.
+    ["tab"; 5].iter().for_each(|key| table.keys(&[key], cx));
+    assert_eq!(table.selected(cx), ["herbs"]);
+    table.hands.tab_to("Red", cx);
+    table.keys(&["enter"], cx);
+    let color = |cx: &TestAppContext| table.see(cx, |pane| Color::of(pane.drawing.thing("herbs").unwrap()));
+    assert_eq!((table.selected(cx), color(cx)), (vec!["herbs".to_owned()], Some(Color::Red)));
+    table.keys(&["tab", "space"], cx);
+    assert_eq!(color(cx), Some(Color::Orange), "the next button");
+    table.hands.tab_to("Diamond (D or 3)", cx);
+    table.keys(&["enter"], cx);
+    assert!(has_focus(&table, cx) && table.see(cx, |pane| pane.tool == Tool::Diamond));
+    table.keys(&["escape", "tab"], cx);
+    let blue = table.hands.elements(cx).iter().find(|it| it.label() == Some("Blue")).unwrap().bounds().center();
+    table.hands.step(cx, |window, cx| window.drag(blue, blue, cx));
+    assert!(has_focus(&table, cx), "a click gives the keyboard back");
+    table.settle(cx);
+}

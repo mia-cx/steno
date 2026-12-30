@@ -135,6 +135,13 @@ impl BoardPane {
         place.flex().flex_col().items_center().gap(px(6.)).children(self.choices(look, cx)).child(tools)
     }
 
+    /// After a click, the keyboard is for the board again. Whoever came to a button with the keyboard stays there.
+    fn go_on(&self, event: &ClickEvent, window: &mut Window, cx: &mut App) {
+        if !event.is_keyboard() {
+            window.focus(&self.focus, cx);
+        }
+    }
+
     /// Everything that fits, in groups that belong together.
     fn choices(&self, look: Look, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let selected: Vec<&Thing> = self.selected.iter().filter_map(|id| self.shown.thing(id)).collect();
@@ -152,7 +159,10 @@ impl BoardPane {
 
         let set = |name: &str, icon: AnyElement, is_on: bool, new: NewLook| {
             let button = button(SharedString::from(name.to_owned()), name.to_owned(), icon).w(side).selected(is_on);
-            button.on_click(cx.listener(move |this, _, _, cx| this.set_look(new, cx)))
+            button.on_click(cx.listener(move |this, event, window, cx| {
+                this.set_look(new, cx);
+                this.go_on(event, window, cx);
+            }))
         };
         if any(|kind| !matches!(kind, Kind::Picture | Kind::Group | Kind::Other)) {
             let now = first.map_or(Some(self.look.color.unwrap_or_default()), |thing| Color::of(thing));
@@ -204,7 +214,10 @@ impl BoardPane {
         type Act = fn(&mut Drawing, &[String]);
         let act = |name: &'static str, icon: &'static str, is_on: bool, act: Act| {
             let button = button(name, name, symbol(icon, 16., look.label)).w(side).selected(is_on);
-            button.on_click(cx.listener(move |this, _, _, cx| this.change_selected(act, cx)))
+            button.on_click(cx.listener(move |this, event, window, cx| {
+                this.change_selected(act, cx);
+                this.go_on(event, window, cx);
+            }))
         };
         if first.is_some() {
             if any(|kind| kind == Kind::Arrow) {

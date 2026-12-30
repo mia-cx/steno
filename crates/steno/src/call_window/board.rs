@@ -656,6 +656,10 @@ impl BoardPane {
 
     /// Enter: writes in what is selected, or puts what the tool draws in the middle.
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A button in the bars gets it.
+        if !self.focus.is_focused(window) {
+            return cx.propagate();
+        }
         if let Some(kind) = self.tool.kind().filter(|kind| kind.is_shape() || *kind == Kind::Group) {
             let (id, before) = (new_id(), self.drawing.clone());
             let middle = self.middle();
@@ -684,6 +688,7 @@ impl BoardPane {
         } else {
             self.selected.clear();
             self.tool = Tool::Select;
+            window.focus(&self.focus, cx);
         }
         cx.notify();
     }
@@ -704,6 +709,10 @@ impl BoardPane {
 
     /// Goes through everything as somebody reads. After the last one, the keyboard goes on to what is beside the board.
     fn step(&mut self, is_back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // From one button to the next.
+        if !self.focus.is_focused(window) {
+            return if is_back { window.focus_prev(cx) } else { window.focus_next(cx) };
+        }
         let mut all: Vec<_> = self.drawing.things().filter(|thing| thing.holder().is_none()).collect();
         let place = |thing: &steno_board::Thing| [thing.bounds().y, thing.bounds().x];
         all.sort_by(|one, other| place(one).partial_cmp(&place(other)).expect("numbers"));
@@ -1072,8 +1081,9 @@ impl Render for BoardPane {
             _ => Before => |this, window, cx| this.step(true, window, cx);
         );
         let all = all
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "space" && this.editor.is_none() && !this.has_space {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let is_here = this.focus.is_focused(window);
+                if event.keystroke.key == "space" && is_here && !this.has_space {
                     (this.has_space, this.cursor) = (true, CursorStyle::OpenHand);
                     cx.notify();
                 }

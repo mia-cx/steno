@@ -138,7 +138,7 @@ fn agents_come_in_with_a_command_that_the_owner_copies(cx: &mut TestAppContext) 
         shown.elements(cx).iter().any(|element| element.label() == Some("Copy the command for Codex"))
     };
     assert!(!has_copy(cx));
-    shown.tab_to("Let my agents read Calls and add documents", cx);
+    shown.tab_to("Let my agents read Calls, add documents and draw on whiteboards", cx);
     shown.press("space", cx);
     let key = shown.state(cx).agent_key.unwrap();
     for (name, begins) in [("Claude Code", "claude mcp remove -s user steno"), ("Codex", "codex mcp add steno")] {
