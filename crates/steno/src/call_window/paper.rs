@@ -262,7 +262,7 @@ mod tests {
             let mut paper = page.papers[0].clone();
             let Sheet::Document(draft) = &mut paper.sheet else { panic!("no document") };
             draft.edit("Look: ![a cat](https://example.com/cat.png?who=sam)\n\n![](https://example.com/2.png)");
-            page.apply(Change::Paper(paper.clone()));
+            page.apply(Change::Paper(paper.clone().into()));
             paper.name
         });
         cx.add_window(|_, cx| PaperPane::new(steno, page, name, cx));

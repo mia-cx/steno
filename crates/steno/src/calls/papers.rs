@@ -146,7 +146,7 @@ impl Papers {
     pub fn again<P: Parts>(&mut self, call: CallId, name: &str, desk: &mut Desk<P>) {
         if let Some(paper) = desk.paper(call, name) {
             self.wait(call, &paper);
-            desk.change(call, Change::Paper(Paper { work: Work::Waits, ..paper }));
+            desk.change(call, Change::Paper(Box::new(Paper { work: Work::Waits, ..paper })));
         }
     }
 
@@ -228,7 +228,7 @@ impl Papers {
             let Some(paper) = desk.paper(call, &name) else { continue };
             let Some(request) = desk.with_call(call, |shown, notes| paper.sheet.next(shown, notes)) else {
                 if paper.work != Work::Done {
-                    desk.change(call, Change::Paper(Paper { work: Work::Done, ..paper }));
+                    desk.change(call, Change::Paper(Box::new(Paper { work: Work::Done, ..paper })));
                 }
                 continue;
             };
@@ -241,7 +241,7 @@ impl Papers {
                 schema: request.schema.clone(),
                 max_tokens: request.max_tokens,
             };
-            desk.change(call, Change::Paper(Paper { work: Work::Runs, ..paper }));
+            desk.change(call, Change::Paper(Box::new(Paper { work: Work::Runs, ..paper })));
             desk.parts.ask(ask, &model, question);
             self.running = Some(Running { ask, call, name, request, way_back });
         }
@@ -265,7 +265,9 @@ impl Papers {
             }
             // An empty answer makes the next question shorter.
             Err(Failure::TooLong) => Answer { text: String::new(), is_cut_off: false },
-            Err(Failure::Other) => return desk.change(call, Change::Paper(Paper { work: Work::Failed, ..paper })),
+            Err(Failure::Other) => {
+                return desk.change(call, Change::Paper(Box::new(Paper { work: Work::Failed, ..paper })));
+            }
         };
         if let Err(error) = paper.sheet.take(&request, &answer.text, answer.is_cut_off) {
             desk.log.write(&format!("an answer for a document is of no use: {error}"));
@@ -364,7 +366,7 @@ impl<P: Parts> Desk<P> {
         if paper.sheet.board().is_some() {
             self.write_file_after(call);
         }
-        self.change(call, Change::Paper(paper));
+        self.change(call, Change::Paper(paper.into()));
     }
 }
 

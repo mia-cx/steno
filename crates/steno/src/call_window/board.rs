@@ -945,7 +945,7 @@ impl BoardPane {
     /// The pointer says what a press would do.
     fn hover(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let scale = self.now().scale;
-        self.pointer = Some(self.spot(at)).filter(|_| self.bounds.contains(&at));
+        self.pointer = self.bounds.contains(&at).then(|| self.spot(at));
         let grip = (self.tool == Tool::Select && !self.selected.is_empty())
             .then(|| self.drawing.grip_at(self.spot(at), GRIP / scale, &self.selected, TURN / scale))
             .flatten();

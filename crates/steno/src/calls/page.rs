@@ -145,7 +145,7 @@ pub enum Change {
     Gap(Gap),
     Notes(Box<Notes>),
     /// This one is new, or another version of the one with the same name.
-    Paper(Paper),
+    Paper(Box<Paper>),
     /// The owner deleted this one.
     NoPaper(Box<Paper>),
     /// An agent did this on the board with this name, and the owner can take it back.
@@ -176,8 +176,8 @@ impl Page {
             }
             Change::Notes(notes) => self.notes = *notes,
             Change::Paper(paper) => match self.papers.iter_mut().find(|there| there.name == paper.name) {
-                Some(there) => *there = paper,
-                None => self.papers.push(paper),
+                Some(there) => *there = *paper,
+                None => self.papers.push(*paper),
             },
             Change::NoPaper(paper) => self.papers.retain(|there| there.name != paper.name),
             // The board itself comes right after it.

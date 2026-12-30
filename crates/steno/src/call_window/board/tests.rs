@@ -107,7 +107,7 @@ impl Table {
         drop(engine);
         self.page.update(cx, |page, cx| {
             let sheet = Sheet::Board(Box::new(Sketch::on("the garden", board)));
-            let change = Change::Paper(Paper { sheet, steps, ..page.papers[0].clone() });
+            let change = Change::Paper(Box::new(Paper { sheet, steps, ..page.papers[0].clone() }));
             page.apply(change.clone());
             cx.emit(change);
         });
@@ -281,7 +281,7 @@ fn shift_keeps_the_shape_and_option_begins_in_the_middle(cx: &mut TestAppContext
     let count = table.count(cx);
     table.drag_with([[90., 25.], [90., 225.]], option, cx);
     assert_eq!(table.count(cx), count + 1);
-    assert_ne!(table.selected(cx), [first.clone()]);
+    assert_ne!(table.selected(cx), std::slice::from_ref(&first));
     assert!(is_near([table.rect(&first, cx).x, table.rect(&first, cx).y], [90., 0.]), "the first one stays");
     // The key counts at once, also when the hand is still.
     table.press([90., 25.], plain(), 1, cx);

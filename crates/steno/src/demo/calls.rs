@@ -495,18 +495,18 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
                 own: BTreeMap::new(),
                 written: None,
             };
-            change_call(call, Change::Paper(new.clone()), cx);
+            change_call(call, Change::Paper(new.clone().into()), cx);
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 cx.update(|cx| {
-                    change_call(call, Change::Paper(Paper { name: new.name, ..paper(MAIL, Work::Done) }), cx)
+                    change_call(call, Change::Paper(Box::new(Paper { name: new.name, ..paper(MAIL, Work::Done) })), cx)
                 });
             })
             .detach();
         }
         Wish::Board(call, asked) => {
             let new = Paper { name: format!("{asked}.excalidraw"), ..board(Work::Done) };
-            change_call(call, Change::Paper(new), cx);
+            change_call(call, Change::Paper(new.into()), cx);
         }
         Wish::EditDraft(call, name, text) => edit_paper(call, &name, |paper| paper.type_in(text.as_deref()), cx),
         Wish::EditBoard(call, name, step) => edit_paper(
@@ -534,7 +534,7 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             let paper = shown(call, cx).and_then(|page| page.papers.into_iter().find(|paper| paper.name == name));
             paper.into_iter().for_each(|paper| change_call(call, Change::NoPaper(Box::new(paper)), cx));
         }
-        Wish::KeepDraft(call, paper) => change_call(call, Change::Paper(*paper), cx),
+        Wish::KeepDraft(call, paper) => change_call(call, Change::Paper(paper), cx),
         Wish::DraftAgain(call, name) => edit_paper(call, &name, |paper| paper.work = Work::Runs, cx),
     }
 }
@@ -550,5 +550,5 @@ fn edit_paper(call: CallId, name: &str, edit: impl FnOnce(&mut Paper), cx: &mut 
     let paper = page.and_then(|page| page.read(cx).papers.iter().find(|paper| paper.name == name).cloned());
     let Some(mut paper) = paper else { return };
     edit(&mut paper);
-    change_call(call, Change::Paper(paper), cx);
+    change_call(call, Change::Paper(paper.into()), cx);
 }

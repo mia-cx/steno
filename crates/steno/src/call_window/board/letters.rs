@@ -8,8 +8,10 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 /// The size at which macOS gives the shapes, which has more than enough places behind the point.
 const SIZE: f64 = 1_000.;
 
+type Shapes = HashMap<(FontId, GlyphId), Rc<[Piece]>>;
+
 thread_local! {
-    static SHAPES: RefCell<HashMap<(FontId, GlyphId), Rc<[Piece]>>> = RefCell::default();
+    static SHAPES: RefCell<Shapes> = RefCell::default();
 }
 
 /// This letter in a font of size one, with its foot at zero.

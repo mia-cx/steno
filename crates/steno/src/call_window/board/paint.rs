@@ -79,7 +79,7 @@ impl Paint {
 
     pub fn fill(&self, pieces: &[Piece], color: Hsla, window: &mut Window) {
         // As in an SVG, what goes around twice has no hole.
-        let options = FillOptions { fill_rule: FillRule::NonZero, ..FillOptions::default() };
+        let options = FillOptions { fill_rule: FillRule::NonZero };
         let path = PathBuilder::fill().with_style(PathStyle::Fill(options));
         self.build(path, pieces, color, window);
     }
@@ -264,7 +264,7 @@ impl Paint {
             return;
         }
         let run = TextRun { len: text.len(), font: font(family), color, ..TextRun::default() };
-        let layout = window.text_system().layout_line(text.to_owned(), px(size as f32), &[run], None);
+        let layout = window.text_system().layout_line(text, px(size as f32), &[run], None);
         let width = f64::from(f32::from(layout.width));
         let left = at[0] - width * share;
         if size * self.view.scale < SMALLEST {
@@ -423,11 +423,11 @@ fn heads(thing: &Thing) -> Vec<[Point; 3]> {
     let (points, outline) = (thing.points(), &thing.outline().points);
     let far = |a: Point, b: Point| (a[0] - b[0]).hypot(a[1] - b[1]);
     let ends = [
-        ("startArrowhead", points.first_chunk::<2>(), outline.first().zip(outline.get(1))),
-        ("endArrowhead", points.last_chunk::<2>(), outline.last().zip(outline.iter().rev().nth(1))),
+        ("startArrowhead", points.first_chunk(), [outline.first(), outline.get(1)]),
+        ("endArrowhead", points.last_chunk(), [outline.last(), outline.iter().rev().nth(1)]),
     ];
-    let head = |(field, piece, end): (&str, Option<&[Point; 2]>, Option<(&Point, &Point)>)| {
-        let (tip, from) = end.filter(|_| !thing.text_of(field).is_empty())?;
+    let head = |(field, piece, [tip, from]): (&str, Option<&[Point; 2]>, [Option<&Point>; 2])| {
+        let (tip, from) = tip.zip(from).filter(|_| !thing.text_of(field).is_empty())?;
         let size = f64::min(25., piece.map_or(0., |[a, b]| far(*a, *b)) / 2.);
         let length = far(*tip, *from).max(f64::MIN_POSITIVE);
         let back = [0, 1].map(|way| tip[way] - (tip[way] - from[way]) / length * size);
