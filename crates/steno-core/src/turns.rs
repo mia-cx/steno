@@ -198,12 +198,25 @@ impl Turns {
         self.voices.restart(from);
     }
 
-    /// Finishes the last turn, when both models have heard everything.
-    pub fn finish(mut self) -> Update {
+    /// Finishes the last turn, when both models have heard everything until now. They can start afresh after it.
+    pub fn finish(&mut self) -> Update {
         self.is_open = false;
         let mut update = self.settle(true);
-        update.changes.extend(self.turn.map(|(id, _)| TurnChange::Finished(id)));
+        update.changes.extend(self.turn.take().map(|(id, _)| TurnChange::Finished(id)));
+        self.repeats = 0;
         update
+    }
+
+    /// Finishes the last turn when the models broke off. The words that wait could still change, or get another Speaker, so
+    /// they stay out. They come again from the last checkpoint.
+    pub fn break_off(self) -> Update {
+        let changes = self.turn.iter().map(|(id, _)| TurnChange::Finished(*id)).collect();
+        Update { changes, pending: String::new(), resume_from: self.checkpoint() }
+    }
+
+    fn checkpoint(&self) -> Checkpoint {
+        let Start { moment, first_word } = self.starts[0];
+        Checkpoint { moment, words: self.words_in_turns - first_word }
     }
 
     /// Moves the words whose Speaker is known into turns, and forgets the voices that no word needs any more.
@@ -246,11 +259,9 @@ impl Turns {
         while self.starts.get(1).is_some_and(is_reached) {
             self.starts.pop_front();
         }
-        let Start { moment, first_word } = self.starts[0];
-        let resume_from = Checkpoint { moment, words: self.words_in_turns - first_word };
         let pending = self.waiting.iter().skip(self.repeats as usize).filter(|word| !word.text.is_empty());
         let pending: Vec<&str> = pending.map(|word| word.text.as_str()).collect();
-        Update { changes, pending: pending.join(" "), resume_from }
+        Update { changes, pending: pending.join(" "), resume_from: self.checkpoint() }
     }
 
     /// Finishes the turn when the next word can't come before this moment, and that is too long after the last one.

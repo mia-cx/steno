@@ -130,13 +130,21 @@ impl Store {
     }
 
     /// The Sources of a Call that goes on, with the sound that isn't in the transcript yet, for
-    /// [`Plan`](steno_core::call::Plan). A damaged piece of sound is left out.
-    pub fn recorded(&self, call: CallId) -> Result<Vec<Recorded>> {
+    /// [`Plan`](steno_core::call::Plan). A damaged piece of sound is left out, and is one of the gaps.
+    pub fn recorded(&self, call: CallId) -> Result<(Vec<Recorded>, Vec<Gap>)> {
+        let mut damaged = Vec::new();
         let recorded = |source: Source| {
             let heard_until = source.resume_from.moment;
             let mut sound: Vec<Range<u64>> = Vec::new();
             if let Some(mut listener) = self.listen(Audio::Call(call, source.id))? {
-                for piece in listener.pieces_from(heard_until).flatten() {
+                for piece in listener.sound_from(heard_until) {
+                    let piece = match piece {
+                        Ok(piece) => piece,
+                        Err(gap) => {
+                            damaged.push(Gap { source: Some(source.id), gap });
+                            continue;
+                        }
+                    };
                     match sound.last_mut().filter(|last| last.end == piece.start) {
                         Some(last) => last.end = piece.end(),
                         None => sound.push(piece.start..piece.end()),
@@ -148,7 +156,8 @@ impl Store {
             let Source { id, is_owner, is_steady, .. } = source;
             Ok(Recorded { source: id, is_owner, is_steady, sound, heard_until })
         };
-        self.call(call)?.sources.into_iter().map(recorded).collect()
+        let recorded = self.call(call)?.sources.into_iter().map(recorded).collect::<Result<_>>()?;
+        Ok((recorded, damaged))
     }
 
     /// The Calls whose transcript isn't complete: the one that a crash cut off, and stopped ones that still have to catch up.

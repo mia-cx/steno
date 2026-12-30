@@ -140,11 +140,13 @@ impl Papers {
         let Some(mut paper) = desk.paper(call, &name) else { return };
         let answer = match answer {
             Ok(answer) => {
-                let details = way_back.as_ref().map(|session| session.details_in(&answer.text)).unwrap_or_default();
-                for detail in details.into_iter().filter(|detail| !paper.hidden.contains(detail)).collect::<Vec<_>>() {
-                    paper.hidden.push(detail);
+                let (text, details) = restore(way_back.as_ref(), &answer.text);
+                for detail in details {
+                    if !paper.hidden.contains(&detail) {
+                        paper.hidden.push(detail);
+                    }
                 }
-                Answer { text: restore(way_back.as_ref(), &answer.text), ..answer }
+                Answer { text, ..answer }
             }
             // An empty answer makes the next question shorter.
             Err(Failure::TooLong) => Answer { text: String::new(), is_cut_off: false },

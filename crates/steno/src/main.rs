@@ -256,7 +256,7 @@ fn real(again: u32, cx: &mut App) -> Steno {
     let last = inbox.clone();
     let has_left = RefCell::new(Some(has_left));
     cx.on_app_quit(move |_| {
-        let _ = last.send(Input::Quit);
+        let _ = last.send(Input::Quit { loses: true });
         let has_left = has_left.take();
         async move {
             if let Some(has_left) = has_left {
@@ -301,6 +301,7 @@ fn real(again: u32, cx: &mut App) -> Steno {
                     }
                 }
                 Update::Keys { talk, escape } => keys.set(talk, escape),
+                Update::Unsaved(call) => ask_to_lose(call, cx),
                 Update::Left => cx.quit(),
             });
         }
@@ -322,22 +323,42 @@ impl Global for Leaves {}
 
 /// Quits, but a Call only ends when the owner says so.
 fn ask_to_leave(cx: &mut App) {
-    let running = cx.global::<Running>();
-    let Some(call) = running.steno.state.read(cx).call.as_ref().map(|call| call.id) else { return leave(cx) };
-    let window = running.calls.get(&call).and_then(|open| open.window.clone());
-    let Some((window, _)) = window else {
-        // The question needs a window, and the one of the Call says what it is about.
-        let steno = running.steno.clone();
+    let call = cx.global::<Running>().steno.state.read(cx).call.as_ref().map(|call| call.id);
+    let Some(call) = call else { return leave(cx) };
+    ask_about(call, ("End the call and quit Steno?", None), ["End and Quit", "Cancel"], 0, leave, cx);
+}
+
+/// The owner quit, and the disk doesn't take the last of this Call. Steno waits, unless they give that up.
+fn ask_to_lose(call: CallId, cx: &mut App) {
+    let detail = "Steno can't write it to the disk. It quits by itself as soon as it can.";
+    ask_about(call, ("The end of this call isn't saved yet", Some(detail)), ["Wait", "Quit Without It"], 1, lose, cx);
+}
+
+fn lose(cx: &mut App) {
+    if let Some(Leaves(engine, _)) = cx.try_global::<Leaves>() {
+        let _ = engine.send(Input::Quit { loses: true });
+    }
+}
+
+/// Asks something in the window of this Call, which says what it is about, and does `then` after the answer with the number
+/// `yes`.
+fn ask_about(
+    call: CallId,
+    question: (&'static str, Option<&'static str>),
+    answers: [&'static str; 2],
+    yes: usize,
+    then: fn(&mut App),
+    cx: &mut App,
+) {
+    let window = move |cx: &App| cx.global::<Running>().calls.get(&call).and_then(|open| open.window.clone());
+    let Some((window, _)) = window(cx) else {
+        let steno = cx.global::<Running>().steno.clone();
         steno.send(Action::Call(Wish::Open(call)), cx);
         cx.spawn(async move |cx| {
             for _ in 0..20 {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
-                let is_there = |cx: &mut App| {
-                    let calls = &cx.global::<Running>().calls;
-                    calls.get(&call).is_some_and(|open| open.window.is_some())
-                };
-                if cx.update(is_there) {
-                    return cx.update(ask_to_leave);
+                if cx.update(|cx| window(cx).is_some()) {
+                    return cx.update(|cx| ask_about(call, question, answers, yes, then, cx));
                 }
             }
         })
@@ -349,12 +370,12 @@ fn ask_to_leave(cx: &mut App) {
         if !is_driven() {
             window.activate_window();
         }
-        window.prompt(PromptLevel::Warning, "End the call and quit Steno?", None, &["End and Quit", "Cancel"], cx)
+        window.prompt(PromptLevel::Warning, question.0, question.1, &answers, cx)
     });
     let Ok(answer) = answer else { return };
     cx.spawn(async move |cx| {
-        if answer.await == Ok(0) {
-            cx.update(leave);
+        if answer.await == Ok(yes) {
+            cx.update(then);
         }
     })
     .detach();
@@ -364,7 +385,7 @@ fn ask_to_leave(cx: &mut App) {
 fn leave(cx: &mut App) {
     let Some(Leaves(engine, gate)) = cx.try_global::<Leaves>() else { return cx.quit() };
     gate.end();
-    if engine.send(Input::Quit).is_err() {
+    if engine.send(Input::Quit { loses: false }).is_err() {
         return cx.quit();
     }
     let running = cx.global_mut::<Running>();

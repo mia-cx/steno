@@ -244,7 +244,7 @@ impl Studio {
 
 impl Drop for Studio {
     fn drop(&mut self) {
-        let _ = self.inbox.send(Input::Quit);
+        let _ = self.inbox.send(Input::Quit { loses: false });
         let _ = self.engine.take().map(thread::JoinHandle::join);
     }
 }

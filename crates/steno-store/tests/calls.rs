@@ -423,7 +423,8 @@ fn a_call_that_was_cut_off_knows_where_it_was() {
     assert_eq!(store.add_source(call, person("1")).unwrap(), sam, "he comes back as the same one");
     let uncleaned: Vec<_> = store.uncleaned(call).unwrap().into_iter().map(|turn| turn.text).collect();
     assert_eq!(uncleaned, ["hello"]);
-    let recorded = store.recorded(call).unwrap();
+    let (recorded, damaged) = store.recorded(call).unwrap();
+    assert_eq!(damaged, []);
     let sound: Vec<_> = recorded.iter().map(|recorded| recorded.sound.clone()).collect();
     let end = 11 * second;
     assert_eq!(sound, [vec![], vec![2 * second..3 * second, 9 * second..end, end..end], vec![]]);
@@ -488,9 +489,17 @@ fn nobody_is_sure_of_a_call_whose_state_is_changing() {
     let call = store.start_call("Plan", day(0)).unwrap();
     let sure = store.sure();
     assert!(!sure.is_sure(call));
-    sure.vouch(call).unwrap();
+    sure.vouch(call, || true).unwrap();
     assert!(open(&folder).sure().is_sure(call) && !sure.is_sure(CallId(call.0 + 1)));
     sure.doubt().unwrap();
     sure.doubt().unwrap();
     assert!(!sure.is_sure(call));
+    // The owner clicked while it was written.
+    sure.vouch(call, || false).unwrap();
+    assert!(!sure.is_sure(call));
+    let doubts = || sure.doubt().map(|()| true).unwrap();
+    sure.vouch(call, doubts).unwrap();
+    assert!(!sure.is_sure(call), "it comes back after a doubt");
+    sure.vouch(call, || true).unwrap();
+    assert!(sure.is_sure(call));
 }
