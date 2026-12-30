@@ -270,8 +270,9 @@ impl<W: World> Engine<W> {
             Input::Action(action) => self.act(action, now),
             Input::Sound(event) => self.hear_sound(event, now),
             Input::Stopped(recording) => {
-                self.flush_sound();
+                // The owner waits for the text now, and a busy disk can take half a second.
                 self.tell(Event::Stopped(recording), now);
+                self.flush_sound();
             }
             Input::SpeechReady => {
                 self.is_speech_loaded = true;
@@ -621,6 +622,7 @@ impl<W: World> Engine<W> {
     }
 
     fn keep(&mut self, id: Id, raw: String, cleaned: String, now: Duration) -> Option<Event<'static>> {
+        self.flush_sound();
         self.sound.take_if(|sound| sound.id == id);
         let row = self.rows.get(&id)?;
         let saved = match (&self.store, row.saved) {
