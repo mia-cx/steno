@@ -1,0 +1,563 @@
+//! All things on a board, as in its file. The things at the bottom come first.
+
+use std::{collections::HashMap, sync::Arc};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::{
+    Error, Result,
+    shape::{Outline, Point, Rect, along, distance},
+    thing::{Kind, SIDES, Thing, number},
+    words::{Font, HELVETICA_ID, LINE, words},
+};
+
+/// How wide a new box is.
+pub const WIDTH: f64 = 260.;
+/// The least height of a new one.
+pub const HEIGHT: f64 = 60.;
+/// The font of new texts.
+pub const FONT_SIZE: f64 = 16.;
+/// Between a group and the boxes in it.
+pub const PAD: f64 = 30.;
+/// Between a box and the one below it, with room for the text of an arrow.
+pub(crate) const BELOW: f64 = 80.;
+/// Between a text and the box around it, as in Excalidraw.
+const MARGIN: f64 = 5.;
+/// How far an arrow stays away from the box that it points to, beside half of the line around that. As in Excalidraw.
+const GAP: f64 = 5.;
+/// How far an arrow goes around something in its way.
+const AROUND: f64 = 40.;
+
+/// A copy costs next to nothing, so the window can try something out on one.
+#[derive(Clone, Debug, Default)]
+pub struct Drawing {
+    things: Vec<Arc<Thing>>,
+    /// Where each one is in the list.
+    places: Arc<HashMap<String, usize>>,
+    /// The rest of the file, such as the pictures.
+    rest: Map<String, Value>,
+}
+
+impl PartialEq for Drawing {
+    fn eq(&self, other: &Self) -> bool {
+        self.things == other.things && self.rest() == other.rest()
+    }
+}
+
+impl Serialize for Drawing {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        self.to_value().serialize(to)
+    }
+}
+
+impl<'a> Deserialize<'a> for Drawing {
+    fn deserialize<D: serde::Deserializer<'a>>(from: D) -> Result<Self, D::Error> {
+        Self::from_value(Value::deserialize(from)?).map_err(serde::de::Error::custom)
+    }
+}
+
+impl Drawing {
+    /// Reads an `.excalidraw` file. An empty one is an empty board.
+    pub fn open(file: &str) -> Result<Self> {
+        if file.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        Self::from_value(serde_json::from_str(file).map_err(|_| Error::NotABoard)?)
+    }
+
+    /// The `.excalidraw` file.
+    pub fn file(&self) -> String {
+        serde_json::to_string_pretty(&self.to_value()).expect("it is always JSON")
+    }
+
+    fn from_value(file: Value) -> Result<Self> {
+        let Value::Object(mut rest) = file else { return Err(Error::NotABoard) };
+        let things = match rest.get_mut("elements").map(Value::take) {
+            None => Vec::new(),
+            Some(things) => serde_json::from_value::<Vec<Thing>>(things).map_err(|_| Error::NotABoard)?,
+        };
+        let mut drawing = Self { things: things.into_iter().map(Arc::new).collect(), rest, ..Self::default() };
+        drawing.find_places();
+        // Every id is there once, or nobody knows which one is meant.
+        if drawing.places.len() != drawing.things.len() || drawing.places.contains_key("") {
+            return Err(Error::NotABoard);
+        }
+        Ok(drawing)
+    }
+
+    fn to_value(&self) -> Value {
+        let mut file = self.rest();
+        file.insert("elements".into(), self.things.iter().map(|thing| Value::Object(thing.0.clone())).collect());
+        file.into()
+    }
+
+    /// The rest of the file. A new board doesn't have one yet.
+    fn rest(&self) -> Map<String, Value> {
+        if self.rest.is_empty() {
+            let Value::Object(new) = json!({
+                "type": "excalidraw", "version": 2, "source": "Steno", "elements": null,
+                "appState": { "gridSize": null, "viewBackgroundColor": "#ffffff" }, "files": {},
+            }) else {
+                unreachable!()
+            };
+            return new;
+        }
+        self.rest.clone()
+    }
+
+    fn find_places(&mut self) {
+        let places = self.things.iter().enumerate().map(|(at, thing)| (thing.id().to_owned(), at));
+        self.places = Arc::new(places.collect());
+    }
+
+    /// Everything that is on the board, from the bottom to the top.
+    pub fn things(&self) -> impl DoubleEndedIterator<Item = &Thing> {
+        self.shared().map(Arc::as_ref)
+    }
+
+    pub(crate) fn shared(&self) -> impl DoubleEndedIterator<Item = &Arc<Thing>> {
+        self.things.iter().filter(|thing| thing.is_there())
+    }
+
+    pub fn thing(&self, id: &str) -> Option<&Thing> {
+        self.shared_thing(id).map(Arc::as_ref)
+    }
+
+    pub(crate) fn shared_thing(&self, id: &str) -> Option<&Arc<Thing>> {
+        self.places.get(id).map(|at| &self.things[*at]).filter(|thing| thing.is_there())
+    }
+
+    /// Whether the file knows this id, also of something that was deleted.
+    pub(crate) fn has_id(&self, id: &str) -> bool {
+        self.places.contains_key(id)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.things().next().is_none()
+    }
+
+    /// The thing right below another one. It has no name for the one at the bottom.
+    pub(crate) fn below(&self, id: &str) -> Option<&str> {
+        let at = *self.places.get(id)?;
+        Some(at.checked_sub(1).map_or("", |below| self.things[below].id()))
+    }
+
+    /// Adds a thing on top, or right above the one that is named. One with the same id goes.
+    pub(crate) fn add(&mut self, thing: impl Into<Arc<Thing>>, above: Option<&str>) {
+        let thing = thing.into();
+        if let Some(at) = self.places.get(thing.id()) {
+            self.things[*at] = thing;
+            return;
+        }
+        let at = above.and_then(|id| if id.is_empty() { Some(0) } else { self.places.get(id).map(|at| at + 1) });
+        if let Some(at) = at.filter(|at| *at < self.things.len()) {
+            self.things.insert(at, thing);
+            self.find_places();
+        } else {
+            Arc::make_mut(&mut self.places).insert(thing.id().to_owned(), self.things.len());
+            self.things.push(thing);
+        }
+    }
+
+    /// Takes a thing off the board. Whatever belongs to it stays, and waits for it to come back.
+    pub(crate) fn lift(&mut self, id: &str) {
+        self.things.retain(|thing| thing.id() != id);
+        self.find_places();
+    }
+
+    pub(crate) fn change(&mut self, id: &str, change: impl FnOnce(&mut Thing)) {
+        if let Some(at) = self.places.get(id) {
+            change(Arc::make_mut(&mut self.things[*at]));
+        }
+    }
+
+    /// Takes these away, with what can't be without them: texts, arrows and the texts of those. A group leaves its boxes.
+    pub fn delete(&mut self, ids: &[String]) {
+        let mut gone: Vec<String> = ids.iter().filter(|id| self.has_id(id)).cloned().collect();
+        if gone.is_empty() {
+            return;
+        }
+        let mut next = 0;
+        while let Some(thing) = gone.get(next).and_then(|id| self.thing(id)) {
+            let bound: Vec<_> = thing.bound().map(str::to_owned).collect();
+            let more: Vec<_> = bound.into_iter().filter(|id| self.has_id(id) && !gone.contains(id)).collect();
+            gone.extend(more);
+            next += 1;
+        }
+        self.things.retain(|thing| !gone.iter().any(|id| id == thing.id()));
+        self.find_places();
+        self.forget(&gone);
+    }
+
+    /// Nothing knows these any more.
+    pub(crate) fn forget(&mut self, gone: &[String]) {
+        let is_gone = |id: &str| gone.iter().any(|gone| gone == id);
+        for thing in &mut self.things {
+            if thing.bound().any(is_gone) {
+                let bound = Arc::make_mut(thing).0.get_mut("boundElements").and_then(Value::as_array_mut);
+                bound.expect("it has some").retain(|bound| !bound["id"].as_str().is_some_and(is_gone));
+            }
+            if thing.group().is_some_and(is_gone) {
+                Arc::make_mut(thing).set("frameId", Value::Null);
+            }
+        }
+    }
+
+    /// Tells the box or boxes of a text or an arrow about it. Excalidraw wants both to know each other.
+    pub(crate) fn bind(&mut self, id: &str) {
+        let Some(thing) = self.thing(id) else { return };
+        let kind = if thing.kind() == Kind::Text { "text" } else { "arrow" };
+        for holder in thing.needs().map(str::to_owned).collect::<Vec<_>>() {
+            if self.thing(&holder).is_some_and(|holder| holder.bound().all(|bound| bound != id)) {
+                let entry = json!({ "id": id, "type": kind });
+                self.change(&holder, |holder| match holder.0.get_mut("boundElements") {
+                    Some(Value::Array(bound)) => bound.push(entry),
+                    _ => holder.set("boundElements", vec![entry]),
+                });
+            }
+        }
+    }
+
+    /// The text in a box or on an arrow.
+    pub fn label(&self, id: &str) -> Option<&Thing> {
+        let mut bound = self.thing(id)?.bound().filter_map(|bound| self.thing(bound));
+        bound.find(|bound| bound.holder() == Some(id))
+    }
+
+    /// The text of something: in a box, on an arrow, the name of a group, or the text itself.
+    pub fn words(&self, id: &str) -> &str {
+        let thing = self.label(id).or_else(|| self.thing(id).filter(|thing| !thing.kind().has_points()));
+        thing.map_or("", Thing::words)
+    }
+
+    /// The arrows at a box.
+    pub fn arrows(&self, id: &str) -> impl Iterator<Item = &Thing> {
+        let bound = self.thing(id).into_iter().flat_map(Thing::bound).filter_map(|bound| self.thing(bound));
+        bound.filter(move |bound| bound.ends().contains(&Some(id)))
+    }
+
+    /// The arrow from one box to another.
+    pub fn arrow(&self, [from, to]: [&str; 2]) -> Option<&Thing> {
+        self.arrows(from).find(|arrow| arrow.ends() == [Some(from), Some(to)])
+    }
+
+    /// What is in a group.
+    pub fn members(&self, group: &str) -> impl Iterator<Item = &Thing> {
+        self.things().filter(move |thing| thing.group() == Some(group))
+    }
+
+    /// How high a box of this kind and width has to be for a text.
+    pub fn height(kind: Kind, width: f64, text: &str) -> f64 {
+        let [part, _] = room(kind);
+        let font = Font { family: HELVETICA_ID, size: FONT_SIZE };
+        let height = font.size_of(&font.wrap(text, width * part - 2. * MARGIN), LINE)[1];
+        ((height + 2. * MARGIN) / part).ceil().max(HEIGHT)
+    }
+
+    /// Writes in a box, on an arrow or in a text, or gives a group another name. A box grows with its text, and its group grows
+    /// with the box.
+    pub fn write(&mut self, id: &str, text: &str) {
+        let Some(thing) = self.thing(id) else { return };
+        let (kind, rect) = (thing.kind(), thing.rect());
+        match kind {
+            Kind::Group => {
+                let name = if text.is_empty() { Value::Null } else { text.into() };
+                self.change(id, |group| group.set("name", name));
+            }
+            Kind::Text => {
+                self.change(id, |thing| thing.set("originalText", text));
+                self.lay_text(id);
+            }
+            _ if kind.is_shape() || kind == Kind::Arrow => {
+                let label = self.label(id).map(|label| label.id().to_owned());
+                match label {
+                    Some(label) if text.is_empty() => {
+                        self.things.retain(|thing| thing.id() != label);
+                        self.find_places();
+                        self.forget(&[label]);
+                    }
+                    Some(label) => self.change(&label, |label| label.set("originalText", text)),
+                    None if text.is_empty() => {}
+                    None => self.add_label(id, text),
+                }
+                if kind.is_shape() {
+                    self.grow(id, self.needed(id).max(rect.size()[1]));
+                }
+                self.settle(id);
+            }
+            _ => {}
+        }
+    }
+
+    /// How high a box has to be for what is in it.
+    pub(crate) fn needed(&self, id: &str) -> f64 {
+        let Some((thing, label)) = self.thing(id).zip(self.label(id)) else { return 0. };
+        Self::needed_for(thing.kind(), thing.rect().size()[0], label)
+    }
+
+    pub(crate) fn needed_for(kind: Kind, width: f64, label: &Thing) -> f64 {
+        let ([part, _], font) = (room(kind), label.font());
+        let lines = font.wrap(label.words(), width * part - 2. * MARGIN);
+        ((font.size_of(&lines, label.line())[1] + 2. * MARGIN) / part).ceil()
+    }
+
+    /// Makes a box this high, and its group as high as it needs to be then.
+    pub(crate) fn grow(&mut self, id: &str, height: f64) {
+        let Some(thing) = self.thing(id) else { return };
+        let (old, group) = (thing.rect(), thing.group().map(str::to_owned));
+        if old.size()[1] == height {
+            return;
+        }
+        let new = Rect::new([old.x, old.y], [old.size()[0], height]);
+        self.change(id, |thing| thing.set_rect(new));
+        let group = group.and_then(|group| self.thing(&group));
+        let Some((group, around)) = group.map(|group| (group.id().to_owned(), group.rect())) else { return };
+        // One that was too tight already only has to hold the box.
+        let room = PAD.min(around.bottom - old.bottom).max(0.);
+        let around = Rect { bottom: around.bottom.max(new.bottom + room), ..around };
+        self.change(&group, |group| group.set_rect(around));
+    }
+
+    fn add_label(&mut self, id: &str, text: &str) {
+        let Some(holder) = self.thing(id) else { return };
+        let mut label = new_text(&self.free_id(&format!("{id}-text")), text);
+        label.set("containerId", id);
+        label.set("textAlign", "center");
+        label.set("verticalAlign", "middle");
+        for field in ["frameId", "groupIds"] {
+            label.set(field, holder.get(field).cloned().unwrap_or_default());
+        }
+        let label_id = label.id().to_owned();
+        self.add(label, Some(id));
+        self.bind(&label_id);
+    }
+
+    /// This id, or one like it that is free.
+    pub(crate) fn free_id(&self, wanted: &str) -> String {
+        let more = (2..).map(|number| format!("{wanted}-{number}"));
+        let mut all = std::iter::once(wanted.to_owned()).chain(more);
+        all.find(|id| !self.has_id(id)).expect("there is always another number")
+    }
+
+    /// Puts the text and the arrows of something where they belong, after it changed or moved.
+    pub(crate) fn settle(&mut self, id: &str) {
+        self.lay_label(id);
+        for arrow in self.arrows(id).map(|arrow| arrow.id().to_owned()).collect::<Vec<_>>() {
+            self.lead(&arrow);
+        }
+    }
+
+    /// Works out where a text or an arrow is, from what it belongs to.
+    pub(crate) fn lay(&mut self, id: &str) {
+        let Some(thing) = self.thing(id) else { return };
+        match (thing.kind(), thing.holder().map(str::to_owned)) {
+            (Kind::Arrow, _) => self.lead(id),
+            (_, Some(holder)) => self.lay_label(&holder),
+            (Kind::Text, None) => self.lay_text(id),
+            _ => {}
+        }
+    }
+
+    /// Breaks the lines of a text that stands by itself.
+    fn lay_text(&mut self, id: &str) {
+        self.change(id, |thing| {
+            let (font, words) = (thing.font(), thing.words().to_owned());
+            let [width, _] = thing.rect().size();
+            let is_as_wide = thing.get("autoResize").and_then(Value::as_bool).unwrap_or(true);
+            let lines = if is_as_wide { words } else { font.wrap(&words, width) };
+            let [widest, height] = font.size_of(&lines, thing.line());
+            let width = if is_as_wide { widest } else { width };
+            thing.set_rect(Rect::new([thing.rect().x, thing.rect().y], [width, height]));
+            thing.set("text", lines);
+        });
+    }
+
+    fn lay_label(&mut self, holder: &str) {
+        let Some((thing, label)) = self.thing(holder).zip(self.label(holder)) else { return };
+        let (font, rect, kind) = (label.font(), thing.rect(), thing.kind());
+        let (most, middle) = if kind == Kind::Arrow {
+            (f64::max(rect.size()[0] * 0.7, font.size * 11.), halfway(&thing.points()))
+        } else {
+            (rect.size()[0] * room(kind)[0] - 2. * MARGIN, rect.middle())
+        };
+        let lines = font.wrap(label.words(), most);
+        let [width, height] = font.size_of(&lines, label.line());
+        let inside = Rect::new(middle, [0., 0.]).with(rect);
+        let mut place = [middle[0] - width / 2., middle[1] - height / 2.];
+        if kind != Kind::Arrow {
+            let [across, down] = rect.size().map(|size| size * (1. - room(kind)[0]) / 2. + MARGIN);
+            match label.text_of("textAlign") {
+                "left" => place[0] = inside.x + across,
+                "right" => place[0] = inside.right - across - width,
+                _ => {}
+            }
+            match label.text_of("verticalAlign") {
+                "top" => place[1] = inside.y + down,
+                "bottom" => place[1] = inside.bottom - down - height,
+                _ => {}
+            }
+        }
+        let (angle, id) = (thing.angle(), label.id().to_owned());
+        self.change(&id, |label| {
+            label.set_rect(Rect::new(place, [width, height]));
+            label.set("text", lines);
+            if kind != Kind::Arrow {
+                label.set_angle(angle);
+            }
+        });
+    }
+
+    /// Adds an arrow between two things. It finds its own sides, and goes on doing that when one of them moves.
+    pub fn connect(&mut self, id: &str, [from, to]: [&str; 2]) {
+        if from == to || self.thing(from).is_none() || self.thing(to).is_none() {
+            return;
+        }
+        let mut arrow = Thing::new(id, Kind::Arrow, Rect::default());
+        for (field, end) in [("startBinding", from), ("endBinding", to)] {
+            arrow.set(field, json!({ "elementId": end, "mode": "orbit", "fixedPoint": [0.5001, 0.5001] }));
+        }
+        arrow.set("customData", json!({ "steno": { "aims": true } }));
+        self.add(arrow, None);
+        self.bind(id);
+        self.lead(id);
+    }
+
+    /// Whether an arrow finds its own sides. One of which somebody put the end somewhere doesn't.
+    fn aims(arrow: &Thing) -> bool {
+        arrow.get("customData").is_some_and(|data| data["steno"]["aims"] == true)
+    }
+
+    /// Leads an arrow to the things at its ends, and puts its text on it.
+    pub(crate) fn lead(&mut self, id: &str) {
+        let Some(arrow) = self.thing(id) else { return };
+        let ends = arrow.ends().map(|end| end.and_then(|end| self.thing(end)));
+        if let ([Some(from), Some(to)], true) = (ends, Self::aims(arrow)) {
+            let (sides, points) = self.way(arrow, [from, to]);
+            self.change(id, |arrow| {
+                for (field, side) in ["startBinding", "endBinding"].into_iter().zip(sides) {
+                    arrow.0[field]["fixedPoint"] = json!(side);
+                }
+                arrow.set_points(&points);
+            });
+        }
+        self.meet(id);
+        self.lay_label(id);
+    }
+
+    /// The sides that face each other, and a point beside whatever is between them.
+    fn way(&self, arrow: &Thing, [from, to]: [&Thing; 2]) -> ([Point; 2], Vec<Point>) {
+        let (a, b) = (from.bounds(), to.bounds());
+        let sides = if b.y >= a.bottom {
+            ["bottom", "top"]
+        } else if b.bottom <= a.y {
+            ["top", "bottom"]
+        } else if b.x >= a.right {
+            ["right", "left"]
+        } else {
+            ["left", "right"]
+        };
+        let side = |name: &str| SIDES.iter().find(|(side, _)| *side == name).expect("there are four").1;
+        let line = [from.spot(side(sides[0])), to.spot(side(sides[1]))];
+        let others = self.things().filter(|thing| {
+            let is_end = [from.id(), to.id()].contains(&thing.id());
+            !is_end && !thing.kind().has_points() && thing.kind() != Kind::Group && thing.holder().is_none()
+        });
+        let is_hit = |thing: &&Thing| thing.outline().crossings(line).next().is_some();
+        let in_the_way: Vec<_> = others.filter(is_hit).map(Thing::bounds).collect();
+        // The one back goes another way.
+        let is_there_and_back = self.arrow([to.id(), from.id()]).is_some_and(|back| back.id() < arrow.id());
+        if in_the_way.is_empty() && !is_there_and_back {
+            return (sides.map(side), line.into());
+        }
+        let all = in_the_way.into_iter().fold(a.with(b), Rect::with);
+        let is_down = matches!(sides[0], "bottom" | "top");
+        let sides = if is_down { [side("right"); 2] } else { [side("bottom"); 2] };
+        let line = [from.spot(sides[0]), to.spot(sides[1])];
+        let middle = along(line, 0.5);
+        let beside = if is_down { [all.right + AROUND, middle[1]] } else { [middle[0], all.bottom + AROUND] };
+        (sides, vec![line[0], beside, line[1]])
+    }
+
+    /// Lets both ends of an arrow stop right before the things that they belong to.
+    fn meet(&mut self, id: &str) {
+        let Some(arrow) = self.thing(id) else { return };
+        let mut points = arrow.points();
+        if points.len() < 2 {
+            return;
+        }
+        let ends = ["startBinding", "endBinding"].map(|end| {
+            let binding = arrow.get(end)?;
+            let thing = self.thing(binding.get("elementId")?.as_str()?)?;
+            let part = |at: usize| binding["fixedPoint"][at].as_f64().unwrap_or(0.5);
+            Some((thing, thing.spot([part(0), part(1)]), binding["mode"] == "inside"))
+        });
+        let last = points.len() - 1;
+        for (end, at) in ends.iter().zip([0, last]) {
+            if let Some((_, spot, _)) = end {
+                points[at] = *spot;
+            }
+        }
+        let aimed = points.clone();
+        for (end, [at, next]) in ends.iter().zip([[0, 1], [last, last - 1]]) {
+            let Some((thing, spot, is_inside)) = end else { continue };
+            let gap = GAP + thing.number_of("strokeWidth") / 2.;
+            let line = [*spot, aimed[next]];
+            let last = |outline: Outline| outline.crossings(line).reduce(f64::max);
+            // The corners of a diamond are sharp, and a line around it would be far away there.
+            let part = if thing.kind() == Kind::Diamond {
+                Some(last(thing.outline()).unwrap_or_default() + gap / distance(line[0], line[1]).max(gap))
+            } else {
+                last(thing.outline_with(gap))
+            };
+            if let Some(part) = part.filter(|_| !is_inside) {
+                points[at] = along(line, part);
+            }
+        }
+        // Two that nearly touch leave no room for an arrow outside of them.
+        let is_turned_around = points.len() == 2 && {
+            let [was, is] = [&aimed, &points].map(|points| [points[1][0] - points[0][0], points[1][1] - points[0][1]]);
+            was[0] * is[0] + was[1] * is[1] <= 0. || distance(points[0], points[1]) < 2. * GAP
+        };
+        let points = if is_turned_around { aimed } else { points };
+        self.change(id, |arrow| arrow.set_points(&points));
+    }
+}
+
+/// How much of a shape its text can use, across and down.
+fn room(kind: Kind) -> [f64; 2] {
+    match kind {
+        Kind::Ellipse => [std::f64::consts::FRAC_1_SQRT_2; 2],
+        Kind::Diamond => [0.5; 2],
+        _ => [1.; 2],
+    }
+}
+
+/// Where the text of an arrow is: on its middle point, or in the middle of its middle piece. As in Excalidraw.
+fn halfway(points: &[Point]) -> Point {
+    let middle = points.len() / 2;
+    match points {
+        [] => Point::default(),
+        _ if points.len() % 2 == 1 => points[middle],
+        _ => along([points[middle - 1], points[middle]], 0.5),
+    }
+}
+
+pub(crate) fn new_text(id: &str, text: &str) -> Thing {
+    let mut thing = Thing::new(id, Kind::Text, Rect::default());
+    let Value::Object(fields) = json!({
+        "text": text, "originalText": text, "fontSize": number(FONT_SIZE), "fontFamily": HELVETICA_ID, "textAlign": "left",
+        "verticalAlign": "top", "containerId": null, "autoResize": true, "lineHeight": LINE,
+    }) else {
+        unreachable!()
+    };
+    thing.0.extend(fields);
+    thing
+}
+
+impl Drawing {
+    /// The first box with these words, for whoever only knows its text.
+    pub fn find(&self, text: &str) -> Option<&Thing> {
+        self.things().find(|thing| thing.holder().is_none() && words(self.words(thing.id())) == words(text))
+    }
+}

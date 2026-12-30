@@ -1,0 +1,64 @@
+//! How long the window waits. Only a build for use says something about that:
+//!
+//! ```sh
+//! scripts/cargo test --release -p steno-board --test speed -- --ignored --nocapture
+//! ```
+
+mod common;
+
+use std::time::Instant;
+
+use common::{Random, ids};
+use steno_board::{Board, Drawing, Kind, Rect, Step};
+
+/// 800 boxes with a text and 400 arrows between them.
+fn big() -> Drawing {
+    let (mut drawing, mut random) = (Drawing::default(), Random(1));
+    for at in 0..800 {
+        let id = format!("box-{at}");
+        let place = [f64::from(at % 40) * 320., f64::from(at / 40) * 140.];
+        let kind = [Kind::Box, Kind::Ellipse, Kind::Diamond][random.below(3)];
+        drawing.draw(&id, kind, Rect::new(place, [260., 90.]));
+        drawing.write(&id, "The shop sends every order");
+    }
+    for at in 0..400 {
+        let ends = [random.below(800), random.below(800)].map(|end| format!("box-{end}"));
+        drawing.connect(&format!("arrow-{at}"), [&ends[0], &ends[1]]);
+    }
+    drawing
+}
+
+fn slowest(what: &str, most: f64, mut work: impl FnMut()) {
+    let mut times: Vec<_> = (0..200)
+        .map(|_| {
+            let start = Instant::now();
+            work();
+            start.elapsed().as_secs_f64() * 1_000.
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    println!("{what}: {:.2} ms, and {:.2} ms at worst of 200", times[100], times[199]);
+    assert!(times[180] < most, "{what} takes {:.2} ms", times[180]);
+}
+
+#[test]
+#[ignore = "only a build for use is as fast"]
+fn a_board_with_2000_things_answers_in_time() {
+    let drawing = big();
+    assert!(drawing.things().count() >= 1_990, "{}", drawing.things().count());
+    slowest("a hit", 2., || assert!(drawing.hit([13_000., 3_000.], 4.).is_none()));
+    slowest("a press", 2., || drop(drawing.press([100., 45.], 4., &ids(["box-3"]), false)));
+    let one = ids(["box-411"]);
+    slowest("a move on the screen", 2., || {
+        let mut new = drawing.clone();
+        new.shift(&one, [10., 10.]);
+        assert!(new.thing("box-411") != drawing.thing("box-411"));
+    });
+    let mut moved = drawing.clone();
+    moved.shift(&one, [10., 10.]);
+    slowest("the step of a move", 2., || assert!(!Step::between(&drawing, &moved).is_empty()));
+    let board = Board::new(drawing.clone());
+    let step = Step::between(&drawing, &moved);
+    let mut boards: Vec<_> = (0..200).map(|_| board.clone()).collect();
+    slowest("the board takes it over", 4., || boards.pop().unwrap().edit(&step));
+}

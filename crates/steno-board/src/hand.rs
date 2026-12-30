@@ -1,0 +1,466 @@
+//! What the owner does with the mouse and the keyboard. How things are pressed, selected, moved, resized and turned comes from
+//! Markup in Wadjet, the owner's own app.
+
+use std::f64::consts::FRAC_PI_4;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    drawing::{Drawing, new_text},
+    shape::{Point, Rect, turn},
+    thing::{Kind, Thing, number},
+    words::Font,
+};
+
+/// Nothing gets smaller than this. Pulled further, it turns inside out.
+const LEAST: f64 = 1.;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Color {
+    #[default]
+    Black,
+    Grey,
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Violet,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fill {
+    #[default]
+    None,
+    Solid,
+    Lines,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Line {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Weight {
+    Thin,
+    #[default]
+    Medium,
+    Bold,
+}
+
+/// How something looks. What is `None` stays as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    pub color: Option<Color>,
+    pub fill: Option<Fill>,
+    pub line: Option<Line>,
+    pub weight: Option<Weight>,
+}
+
+impl Color {
+    pub const ALL: [Self; 8] =
+        [Self::Black, Self::Grey, Self::Red, Self::Orange, Self::Yellow, Self::Green, Self::Blue, Self::Violet];
+
+    /// For lines and texts, and for what is inside. They are in Excalidraw's own palette.
+    pub fn shades(self) -> [&'static str; 2] {
+        match self {
+            Self::Black => ["#1e1e1e", "#ffffff"],
+            Self::Grey => ["#868e96", "#e9ecef"],
+            Self::Red => ["#e03131", "#ffc9c9"],
+            Self::Orange => ["#e8590c", "#ffd8a8"],
+            Self::Yellow => ["#f08c00", "#ffec99"],
+            Self::Green => ["#2f9e44", "#b2f2bb"],
+            Self::Blue => ["#1971c2", "#a5d8ff"],
+            Self::Violet => ["#6741d9", "#d0bfff"],
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Black => "black",
+            Self::Grey => "grey",
+            Self::Red => "red",
+            Self::Orange => "orange",
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Blue => "blue",
+            Self::Violet => "violet",
+        }
+    }
+
+    /// The color of something, when it is one of these.
+    pub fn of(thing: &Thing) -> Option<Self> {
+        Self::ALL.into_iter().find(|color| color.shades()[0] == thing.text_of("strokeColor"))
+    }
+}
+
+/// Something at the edge of what is selected that can be pulled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grip {
+    /// A side or a corner: -1 is left or top, 1 is right or bottom, and 0 is neither.
+    Size([i8; 2]),
+    Turn,
+    /// A point of a line or an arrow.
+    Point(usize),
+}
+
+/// The keys that somebody holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Keys {
+    /// Shift: the same proportions, or a turn in eighths.
+    pub keeps_shape: bool,
+    /// Option: from the middle and not from the other side.
+    pub from_middle: bool,
+}
+
+impl Drawing {
+    /// Adds a shape or a frame. The group that it lies in takes it.
+    pub fn draw(&mut self, id: &str, kind: Kind, place: Rect) {
+        self.add(Thing::new(id, kind, place), None);
+        self.join(id);
+    }
+
+    /// Adds a text that stands by itself.
+    pub fn draw_text(&mut self, id: &str, text: &str, [x, y]: Point) {
+        let mut thing = new_text(id, text);
+        thing.set_rect(Rect::new([x, y], [0., 0.]));
+        self.add(thing, None);
+        self.write(id, text);
+        self.join(id);
+    }
+
+    /// Adds a line or an arrow between two points. An end on a shape stays attached to that.
+    pub fn draw_line(&mut self, id: &str, kind: Kind, points: [Point; 2]) {
+        let mut thing = Thing::new(id, kind, Rect::default());
+        thing.set_points(&points);
+        self.add(thing, None);
+        if kind == Kind::Arrow {
+            points.into_iter().enumerate().for_each(|(end, to)| self.pull_end(id, end, to));
+        }
+    }
+
+    pub fn look(&mut self, ids: &[String], look: Look) {
+        for id in ids {
+            let label = self.label(id).map(|label| label.id().to_owned());
+            let is_arrow = self.thing(id).is_some_and(|thing| thing.kind() == Kind::Arrow);
+            // The text on an arrow has its color. In a box it stays easy to read.
+            for id in [Some(id), label.as_ref().filter(|_| is_arrow)].into_iter().flatten() {
+                self.change(id, |thing| {
+                    let color = look.color.or(Color::of(thing)).unwrap_or_default();
+                    let is_filled = look.fill.map_or(thing.is_filled(), |fill| fill != Fill::None);
+                    if look.color.is_some() {
+                        thing.set("strokeColor", color.shades()[0]);
+                    }
+                    if look.fill.is_some() || look.color.is_some() && is_filled {
+                        thing.set("backgroundColor", if is_filled { color.shades()[1] } else { "transparent" });
+                    }
+                    if let Some(fill) = look.fill.filter(|fill| *fill != Fill::None) {
+                        thing.set("fillStyle", if fill == Fill::Lines { "hachure" } else { "solid" });
+                    }
+                    if let Some(line) = look.line {
+                        let line = [(Line::Solid, "solid"), (Line::Dashed, "dashed"), (Line::Dotted, "dotted")]
+                            .into_iter()
+                            .find(|(other, _)| *other == line);
+                        thing.set("strokeStyle", line.expect("all are there").1);
+                    }
+                    if let Some(weight) = look.weight {
+                        thing.set("strokeWidth", [1, 2, 4][weight as usize]);
+                    }
+                });
+            }
+        }
+    }
+
+    /// These, with everything that goes along: what is in a group, and what was grouped with one of them.
+    pub fn together(&self, ids: &[String]) -> Vec<String> {
+        let is_in = |id: &str| ids.iter().any(|other| other == id);
+        let outer = |thing: &Thing| Some(thing.get("groupIds")?.as_array()?.last()?.clone());
+        let bundles: Vec<_> = ids.iter().filter_map(|id| outer(self.thing(id)?)).collect();
+        let goes_along = |thing: &&Thing| {
+            let is_member =
+                thing.group().is_some_and(is_in) || outer(thing).is_some_and(|outer| bundles.contains(&outer));
+            thing.holder().is_none() && (is_in(thing.id()) || is_member)
+        };
+        self.things().filter(goes_along).map(|thing| thing.id().to_owned()).collect()
+    }
+
+    /// Moves things. Their arrows stay attached, and an arrow that is moved by itself comes loose.
+    pub fn shift(&mut self, ids: &[String], by: Point) {
+        let all = self.together(ids);
+        let has = |id: &str| all.iter().any(|other| other == id);
+        let is_led = |thing: &Thing| thing.ends().into_iter().flatten().any(|end| !has(end));
+        let (mut led, mut whole) = (Vec::new(), Vec::new());
+        for id in &all {
+            let Some(thing) = self.thing(id) else { continue };
+            if is_led(thing) && !ids.contains(id) {
+                led.push(id.clone())
+            } else {
+                whole.push(id.clone())
+            }
+            // An arrow goes along whole when both of its boxes do.
+            for arrow in self.arrows(id).filter(|arrow| !has(arrow.id())) {
+                let list = if is_led(arrow) { &mut led } else { &mut whole };
+                if !list.iter().any(|other| other == arrow.id()) {
+                    list.push(arrow.id().to_owned());
+                }
+            }
+        }
+        for id in &whole {
+            self.change(id, |thing| {
+                thing.shift(by);
+                for (field, end) in
+                    ["startBinding", "endBinding"].into_iter().zip(thing.ends().map(|end| end.map(str::to_owned)))
+                {
+                    if end.is_some_and(|end| !has(&end)) {
+                        thing.set(field, Value::Null);
+                    }
+                }
+            });
+            self.let_go(id);
+            if let Some(label) = self.label(id).map(|label| label.id().to_owned()) {
+                self.change(&label, |label| label.shift(by));
+            }
+        }
+        led.iter().for_each(|id| self.lead(id));
+        for id in &all {
+            if self.thing(id).and_then(Thing::group).is_none_or(|group| !has(group)) {
+                self.join(id);
+            }
+        }
+    }
+
+    /// Things forget an arrow that isn't attached to them any more.
+    fn let_go(&mut self, id: &str) {
+        let Some(arrow) = self.thing(id).filter(|thing| thing.kind() == Kind::Arrow) else { return };
+        let has_let_go =
+            |thing: &&Thing| thing.bound().any(|bound| bound == id) && !arrow.ends().contains(&Some(thing.id()));
+        for holder in self.things().filter(has_let_go).map(|thing| thing.id().to_owned()).collect::<Vec<_>>() {
+            self.change(&holder, |holder| {
+                let bound = holder.0.get_mut("boundElements").and_then(Value::as_array_mut);
+                bound.expect("the arrow is in it").retain(|bound| bound["id"] != id);
+            });
+        }
+    }
+
+    /// The smallest group that something lies in takes it, and one that it left lets it go.
+    fn join(&mut self, id: &str) {
+        let Some(thing) = self.thing(id).filter(|thing| thing.kind() != Kind::Group && thing.needs().next().is_none())
+        else {
+            return;
+        };
+        let middle = thing.bounds().middle();
+        let around = self.things().filter(|group| group.kind() == Kind::Group && group.rect().has(middle));
+        let size = |group: &Thing| group.rect().size().iter().product::<f64>();
+        let group = around.min_by(|a, b| size(a).total_cmp(&size(b))).map(|group| group.id().to_owned());
+        if thing.group() != group.as_deref() {
+            self.set_group(id, group.as_deref());
+        }
+    }
+
+    pub(crate) fn set_group(&mut self, id: &str, group: Option<&str>) {
+        let label = self.label(id).map(|label| label.id().to_owned());
+        for id in [Some(id.to_owned()), label].into_iter().flatten() {
+            self.change(&id, |thing| thing.set("frameId", group.map_or(Value::Null, Value::from)));
+        }
+    }
+
+    /// The box around these, as they are drawn.
+    pub fn bounds(&self, ids: &[String]) -> Option<Rect> {
+        ids.iter().filter_map(|id| Some(self.thing(id)?.bounds())).reduce(Rect::with)
+    }
+
+    /// Pulls at a grip of what is selected, from one point to another. Always from how it was before the pull, so a long one
+    /// doesn't drift.
+    pub fn pull(&mut self, ids: &[String], grip: Grip, [from, to]: [Point; 2], keys: Keys) {
+        match (grip, ids) {
+            (Grip::Turn, _) => {
+                let Some(middle) = self.bounds(ids).map(Rect::middle) else { return };
+                let angle = |[x, y]: Point| (y - middle[1]).atan2(x - middle[0]);
+                let by = angle(to) - angle(from);
+                self.turn(ids, if keys.keeps_shape { (by / FRAC_PI_4).round() * FRAC_PI_4 } else { by });
+            }
+            (Grip::Point(at), [id]) => self.pull_end(id, at, to),
+            (Grip::Point(_), _) => {}
+            (Grip::Size(sides), [id]) if self.thing(id).is_some_and(|thing| thing.kind() != Kind::Group) => {
+                self.resize_one(id, sides, [from, to], keys);
+            }
+            (Grip::Size(sides), _) => {
+                let all: Vec<_> = self.together(ids);
+                let Some(bounds) = self.bounds(ids) else { return };
+                let is_group = matches!(ids, [id] if self.thing(id).is_some_and(|thing| thing.kind() == Kind::Group));
+                let (scale, anchor) = scale(bounds, sides, [from, to], keys);
+                // The frame of a group is only a frame. What is in it keeps its size.
+                let all = if is_group { ids.to_vec() } else { all };
+                all.iter().for_each(|id| self.scale(id, scale, anchor));
+                all.iter().for_each(|id| self.settle(id));
+            }
+        }
+    }
+
+    /// Turns things around their middle, clockwise. The frame of a group stays upright.
+    pub fn turn(&mut self, ids: &[String], angle: f64) {
+        let Some(middle) = self.bounds(ids).map(Rect::middle) else { return };
+        for id in ids {
+            let Some(thing) =
+                self.thing(id).filter(|thing| thing.kind() != Kind::Group && thing.needs().next().is_none())
+            else {
+                continue;
+            };
+            let old = thing.rect().middle();
+            let new = turn(old, angle, middle);
+            let angle = thing.angle() + angle;
+            self.change(id, |thing| {
+                thing.shift([new[0] - old[0], new[1] - old[1]]);
+                thing.set_angle(angle);
+            });
+        }
+        ids.iter().for_each(|id| self.settle(id));
+    }
+
+    /// One thing gets another size along its own sides, also when it is turned. The other side stays where it is.
+    fn resize_one(&mut self, id: &str, sides: [i8; 2], [from, to]: [Point; 2], keys: Keys) {
+        let Some(thing) = self.thing(id).filter(|thing| thing.kind() != Kind::Arrow || thing.needs().next().is_none())
+        else {
+            return;
+        };
+        let (rect, angle) = (thing.rect(), thing.angle());
+        let own = |point: Point| turn(point, -angle, rect.middle());
+        let is_whole = matches!(thing.kind(), Kind::Picture) || thing.kind() == Kind::Text && !sides.contains(&0);
+        let keys = Keys { keeps_shape: keys.keeps_shape || is_whole, ..keys };
+        let (by, anchor) = scale(rect, sides, [own(from), own(to)], keys);
+        let was = turn(anchor, angle, rect.middle());
+        // As if it was upright, because the pull is along its own sides.
+        self.change(id, |thing| thing.set_angle(0.));
+        self.scale(id, by, anchor);
+        self.change(id, |thing| thing.set_angle(angle));
+        let Some(thing) = self.thing(id) else { return };
+        // It turns around another middle now.
+        let is = turn(anchor, angle, thing.rect().middle());
+        self.change(id, |thing| thing.shift([was[0] - is[0], was[1] - is[1]]));
+        self.settle(id);
+    }
+
+    fn scale(&mut self, id: &str, [across, down]: Point, anchor: Point) {
+        let Some(thing) = self.thing(id) else { return };
+        let (kind, rect, angle) = (thing.kind(), thing.rect(), thing.angle());
+        let to = |[x, y]: Point| [anchor[0] + (x - anchor[0]) * across, anchor[1] + (y - anchor[1]) * down];
+        if kind.has_points() {
+            let points: Vec<_> = thing.points().into_iter().map(to).collect();
+            return self.change(id, |thing| thing.set_points(&points));
+        }
+        // Something that is turned can't be skewed, so each of its sides grows by what the pull does along it.
+        let (sin, cos) = angle.sin_cos();
+        let along = [(across * cos).hypot(down * sin), (across * sin).hypot(down * cos)];
+        let [width, height] = rect.size();
+        let mut size = [(width * along[0]).max(LEAST), (height * along[1]).max(LEAST)];
+        if kind == Kind::Text {
+            let font = thing.font();
+            // A side makes room for longer lines, and a corner makes the letters bigger.
+            let is_side = along[0] == 1. || along[1] == 1.;
+            let font = if is_side { font } else { Font { size: font.size * along[0].max(along[1]), ..font } };
+            let is_wide = is_side || thing.get("autoResize") == Some(&json!(false));
+            let words = thing.words().to_owned();
+            let lines = if is_wide { font.wrap(&words, size[0].max(font.size)) } else { words };
+            let least = font.size_of(&lines, thing.line());
+            size = [if is_wide { size[0].max(font.size) } else { least[0] }, least[1]];
+            self.change(id, |thing| {
+                thing.set("fontSize", number(font.size));
+                thing.set("text", lines);
+                if is_wide {
+                    thing.set("autoResize", false);
+                }
+            });
+        }
+        let middle = to(rect.middle());
+        let place = Rect::new([middle[0] - size[0] / 2., middle[1] - size[1] / 2.], size);
+        self.change(id, |thing| thing.set_rect(place));
+        if kind.is_shape() {
+            // Its text has to stay in it. What it needs more goes down.
+            let needed = self.label(id).map(|label| Self::needed_for(kind, size[0], label)).unwrap_or_default();
+            if needed > size[1] {
+                self.change(id, |thing| thing.set_rect(Rect { bottom: place.y + needed, ..place }));
+            }
+        }
+    }
+
+    /// Pulls a point of a line or an arrow. The end of an arrow attaches to the shape under it, or comes loose.
+    pub fn pull_end(&mut self, id: &str, at: usize, to: Point) {
+        let Some(thing) = self.thing(id).filter(|thing| thing.kind().has_points()) else { return };
+        let mut points = thing.points();
+        let middle = thing.rect().middle();
+        let (angle, last, is_arrow) = (thing.angle(), points.len().saturating_sub(1), thing.kind() == Kind::Arrow);
+        if at > last {
+            return;
+        }
+        points.iter_mut().for_each(|point| *point = turn(*point, angle, middle));
+        points[at] = to;
+        let field = [(0, "startBinding"), (last, "endBinding")].into_iter().find(|(end, _)| *end == at && is_arrow);
+        let other = thing.ends()[usize::from(at == 0)].map(str::to_owned);
+        let under = field.and_then(|_| self.shape_at(to)).filter(|under| Some(under.id()) != other.as_deref());
+        let binding = under.map(|under| {
+            let rect = under.rect();
+            let own = turn(to, -under.angle(), rect.middle());
+            let [width, height] = rect.size().map(|size| size.max(LEAST));
+            let parts = [(own[0] - rect.x) / width, (own[1] - rect.y) / height];
+            // Excalidraw doesn't want an exact half.
+            let parts = parts.map(|part| if (part - 0.5).abs() < 1e-4 { 0.5001 } else { part });
+            json!({ "elementId": under.id(), "mode": "orbit", "fixedPoint": parts })
+        });
+        self.change(id, |thing| {
+            thing.set_angle(0.);
+            thing.set_points(&points);
+            if let Some((_, field)) = field {
+                thing.set(field, binding.unwrap_or_default());
+                // From now on it is where they put it.
+                if let Some(aims) = thing.0.get_mut("customData").and_then(|data| data["steno"].as_object_mut()) {
+                    aims.insert("aims".into(), false.into());
+                }
+            }
+        });
+        self.let_go(id);
+        self.bind(id);
+        self.lead(id);
+    }
+
+    /// The topmost thing that an arrow can attach to.
+    pub fn shape_at(&self, point: Point) -> Option<&Thing> {
+        let holds = |thing: &&Thing| {
+            let kind = thing.kind();
+            let takes_arrows = kind.is_shape() || matches!(kind, Kind::Text | Kind::Picture | Kind::Other);
+            takes_arrows && thing.holder().is_none() && thing.outline().holds(point)
+        };
+        self.things().rev().find(holds)
+    }
+}
+
+/// How much a pull at a side or a corner makes something wider and higher, and the point that stays where it is.
+fn scale(rect: Rect, sides: [i8; 2], [from, to]: [Point; 2], keys: Keys) -> (Point, Point) {
+    let parts = sides.map(f64::from);
+    let grip = rect.at(parts.map(|part| 0.5 + part / 2.));
+    let anchor = if keys.from_middle { rect.middle() } else { rect.at(parts.map(|part| 0.5 - part / 2.)) };
+    let one = |axis: usize| {
+        let length = grip[axis] - anchor[axis];
+        if sides[axis] == 0 || length == 0. {
+            return 1.;
+        }
+        let scale = (grip[axis] + to[axis] - from[axis] - anchor[axis]) / length;
+        let least = LEAST / rect.size()[axis];
+        if scale.abs() >= least { scale } else { least.copysign(scale) }
+    };
+    let mut by = [one(0), one(1)];
+    if keys.keeps_shape {
+        let most = match sides {
+            [0, _] => by[1].abs(),
+            [_, 0] => by[0].abs(),
+            _ => by[0].abs().max(by[1].abs()),
+        };
+        by = by.map(|by| most.copysign(by));
+    }
+    (by, anchor)
+}

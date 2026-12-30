@@ -1,0 +1,18 @@
+[package]
+name = "steno-board"
+description = "A drawing board in Excalidraw's format, and all that the owner and agents can do to it. No I/O and no window."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# Fields and numbers come out of a file as they went in.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true
