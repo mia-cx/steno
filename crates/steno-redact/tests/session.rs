@@ -177,13 +177,15 @@ fn what_is_known_to_be_private_is_hidden_wherever_it_stands() {
     assert_eq!(session.restore(&hidden), text);
 
     // What went out as a stand-in goes out as one again, also in another session.
-    let mut first = Redactor::default().session();
-    first.hide("Het wachtwoord: welkom");
-    let copy = first.clone();
-    first.hide("wachtwoord: anders");
-    let answer = "Log in met [password 1]. Je bent welkom.";
-    assert_eq!(copy.details_in(answer), [(Kind::Password, "welkom".to_owned())]);
-    let mut second = Redactor::default().session();
-    copy.details_in(answer).iter().for_each(|(kind, detail)| second.insist(detail, *kind));
-    assert_eq!(second.hide(&copy.restore(answer)), "Log in met [password 1]. Je bent [password 1].");
+    for secret in ["welkom", "@#$%@#", "**", "(-:"] {
+        let mut first = Redactor::default().session();
+        first.hide(&format!("Het wachtwoord: {secret}"));
+        let copy = first.clone();
+        first.hide("wachtwoord: anders");
+        let answer = format!("Log in met [password 1]. Je bent {secret}.");
+        assert_eq!(copy.details_in(&answer), [(Kind::Password, secret.to_owned())]);
+        let mut second = Redactor::default().session();
+        copy.details_in(&answer).iter().for_each(|(kind, detail)| second.insist(detail, *kind));
+        assert_eq!(second.hide(&copy.restore(&answer)), "Log in met [password 1]. Je bent [password 1].");
+    }
 }
