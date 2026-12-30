@@ -26,7 +26,7 @@ const TWICE: Duration = Duration::from_millis(400);
 /// The bar waits this long, so that a tap doesn't make it flash.
 const SHOW_AFTER: Duration = Duration::from_millis(150);
 /// How long the model may go on cleaning once everything is heard. After this the rest goes in as it was heard.
-const CLEANING: Duration = Duration::from_millis(2_500);
+const CLEANING: Duration = Duration::from_millis(1_500);
 /// Somebody forgot that it was on.
 const LONGEST: Duration = Duration::from_secs(60 * 60);
 /// After this long without a dictation, the speech model leaves memory.

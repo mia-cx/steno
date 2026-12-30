@@ -431,15 +431,15 @@ fn a_question_about_a_correction_never_gets_in_the_way() {
 fn a_piece_without_a_pause_is_cut_at_its_quietest_moment() {
     let mut cutter = Cutter::default();
     let mut found = None;
-    for step in 0..700 {
-        let volume = if (500..503).contains(&step) { 0.001 } else { 0.1 };
+    for step in 0..350 {
+        let volume = if (250..253).contains(&step) { 0.001 } else { 0.1 };
         found = found.or(cutter.hear(&vec![volume; SECOND / 10]));
     }
-    let cut = found.expect("70 seconds are too long for one piece");
+    let cut = found.expect("35 seconds are too long for one piece");
     assert_eq!(cut.start, 0);
-    assert!((50 * SECOND as u64..=50 * SECOND as u64 + 4_800).contains(&cut.end), "{}", cut.end);
+    assert!((25 * SECOND as u64..=25 * SECOND as u64 + 4_800).contains(&cut.end), "{}", cut.end);
     let rest = cutter.finish().unwrap();
-    assert_eq!((rest.start, rest.end), (cut.end, 70 * SECOND as u64));
+    assert_eq!((rest.start, rest.end), (cut.end, 35 * SECOND as u64));
     assert_eq!(cutter.finish(), None);
     cutter.hear(&[0.1; 1_000]);
     assert_eq!(cutter.finish(), None, "a model refuses such a scrap");

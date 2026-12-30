@@ -6,9 +6,9 @@ use crate::SAMPLE_RATE;
 
 const SECOND: u64 = SAMPLE_RATE as u64;
 /// Without a pause a piece ends after this long. The numbers are in `docs/research/talk.md`.
-const LONGEST: u64 = 60 * SECOND;
+const LONGEST: u64 = 30 * SECOND;
 /// The cut then comes at the quietest moment after this much of it.
-const SOONEST: u64 = 40 * SECOND;
+const SOONEST: u64 = 20 * SECOND;
 /// How loud it is gets remembered for each of these.
 const STEP: u64 = SECOND / 10;
 /// Shorter sound at the end holds no word, and a model refuses it.
