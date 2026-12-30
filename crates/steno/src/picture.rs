@@ -39,9 +39,14 @@ fn draw(image: &NSImage, size: [f64; 2], kind: NSBitmapImageFileType) -> Option<
 
 /// The picture of a board as a PNG, with this many pixels for a point on the board, or fewer when it is huge.
 pub fn png(svg: &str, scale: f64) -> Option<Vec<u8>> {
+    png_within(svg, scale, LONGEST_BOARD)
+}
+
+/// The same with at most this many pixels on its longest side.
+pub fn png_within(svg: &str, scale: f64, most: f64) -> Option<Vec<u8>> {
     let (image, _) = read(svg.as_bytes())?;
     let size = [image.size().width, image.size().height];
-    let scale = scale.min(LONGEST_BOARD / size[0].max(size[1]));
+    let scale = scale.min(most / size[0].max(size[1]));
     draw(&image, size.map(|side| side * scale), NSBitmapImageFileType::PNG)
 }
 

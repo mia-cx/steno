@@ -1,7 +1,7 @@
 //! The documents and whiteboards that the owner asks for, in a Call or afterwards. A model works on one at a time.
 use super::{Answer, Change, Desk, Failure, Paper, Parts, Question, Sheet, Work, Written, restore};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use steno_board::Step;
 use steno_notes::{Draft, Request, Sketch, Whiteboard};
 use steno_redact::{Kind, Session};
@@ -11,6 +11,8 @@ use steno_store::{Artifact, CallId};
 const OURS: u64 = 1 << 63;
 /// An agent that goes round in circles can't fill the list.
 const MOST_FROM_AGENTS: usize = 20;
+/// Nor can it fill a board without an end.
+const MOST_ON_A_BOARD: usize = 5_000;
 
 pub fn is_ours(ask: u64) -> bool {
     ask & OURS != 0
@@ -45,6 +47,8 @@ pub struct Kept {
     hidden: Vec<(Kind, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     written: Option<Written>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    own: BTreeMap<String, [String; 2]>,
 }
 
 impl Kept {
@@ -53,13 +57,28 @@ impl Kept {
             Sheet::Document(draft) => (Some(draft), None),
             Sheet::Board(board) => (None, Some(*board)),
         };
-        Self { draft, sketch, board: None, hidden: paper.hidden.clone(), written: paper.written.clone() }
+        Self {
+            draft,
+            sketch,
+            board: None,
+            hidden: paper.hidden.clone(),
+            written: paper.written.clone(),
+            own: paper.own.clone(),
+        }
     }
 
     pub fn paper(self, name: String) -> Option<Paper> {
         let board = || Some(Sheet::Board(Box::new(self.sketch.or(self.board.map(Sketch::from))?)));
         let sheet = self.draft.map(Sheet::Document).or_else(board)?;
-        Some(Paper { name, sheet, hidden: self.hidden, work: Work::Done, steps: 0, written: self.written })
+        Some(Paper {
+            name,
+            sheet,
+            hidden: self.hidden,
+            work: Work::Done,
+            steps: 0,
+            written: self.written,
+            own: self.own,
+        })
     }
 }
 
@@ -80,7 +99,15 @@ impl Papers {
         }
         let papers = &desk.pages[&call].papers;
         let name = free_name(&file_name(asked), end, |name| papers.iter().any(|paper| paper.name == name));
-        let paper = Paper { name: name.clone(), sheet, hidden: Vec::new(), work: Work::Waits, steps: 0, written: None };
+        let paper = Paper {
+            name: name.clone(),
+            sheet,
+            hidden: Vec::new(),
+            work: Work::Waits,
+            steps: 0,
+            written: None,
+            own: BTreeMap::new(),
+        };
         desk.save_paper(call, paper);
         self.waiting.push_back((call, name));
     }
@@ -271,7 +298,51 @@ pub fn add_written<P: Parts>(
     let mut draft = Draft::new("");
     draft.edit(text);
     let sheet = Sheet::Document(draft);
-    desk.save_paper(call, Paper { name, sheet, hidden, work: Work::Done, steps: 0, written: Some(written) });
+    desk.save_paper(
+        call,
+        Paper { name, sheet, hidden, work: Work::Done, steps: 0, written: Some(written), own: BTreeMap::new() },
+    );
+    Ok(())
+}
+
+/// What an agent changed on a board. It worked that out on a copy with stand-ins.
+pub struct Drawn {
+    pub step: Box<Step>,
+    /// The things that got a text, each with the agent's own words and the same with the real details.
+    pub own: Vec<(String, [String; 2])>,
+    /// The private details in those.
+    pub hidden: Vec<(Kind, String)>,
+}
+
+/// Does that on the real board, as one step that the owner can take back.
+pub fn draw_as_asked<P: Parts>(call: CallId, name: &str, drawn: Drawn, desk: &mut Desk<P>) -> Result<(), String> {
+    let gone = "It was deleted just now.";
+    if !desk.open(call) {
+        return Err(gone.into());
+    }
+    let mut paper = desk.paper(call, name).ok_or(gone)?;
+    let Sheet::Board(board) = &mut paper.sheet else { return Err(gone.into()) };
+    let before = board.board().drawing().clone();
+    let mut after = before.clone();
+    drawn.step.apply(&mut after);
+    drawn.own.iter().for_each(|(id, [_, real])| after.write(id, real));
+    if after.things().count() > MOST_ON_A_BOARD.max(before.things().count()) {
+        return Err(format!("A board has at most {MOST_ON_A_BOARD} things."));
+    }
+    let step = Step::between(&before, &after);
+    if !board.do_asked(&step) {
+        return Err(
+            "The owner is busy with something of that right now, so nothing changed. Try again in a moment.".into()
+        );
+    }
+    paper.own.extend(drawn.own);
+    for detail in drawn.hidden {
+        if !paper.hidden.contains(&detail) {
+            paper.hidden.push(detail);
+        }
+    }
+    desk.change(call, Change::Drawn(name.into(), step.into()));
+    desk.save_paper(call, paper);
     Ok(())
 }
 

@@ -164,6 +164,13 @@ struct Editor {
 impl BoardPane {
     pub fn new(steno: Steno, page: Entity<Page>, name: String, cx: &mut Context<Self>) -> Self {
         let changes = cx.subscribe(&page, |this, _, change: &Change, cx| {
+            // What an agent did can be taken back like the owner's own.
+            if let Change::Drawn(name, step) = change
+                && *name == this.name
+            {
+                this.done.push((**step).clone());
+                this.undone.clear();
+            }
             if matches!(change, Change::Opened(_)) || matches!(change, Change::Paper(paper) if paper.name == this.name)
             {
                 this.take_in(cx);

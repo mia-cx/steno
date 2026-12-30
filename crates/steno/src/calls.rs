@@ -22,7 +22,7 @@ mod tests;
 
 pub use gate::Gate;
 pub use page::{Change, Page, Paper, Sheet, Work, Written};
-pub use papers::free_name;
+pub use papers::{Drawn, free_name};
 pub use parts::{Answer, Failure, Now, Parts, Pressure, Question, Settings, TextModel, Update, Wish};
 
 use crate::{
@@ -60,6 +60,9 @@ const LAST_FILE: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(1);
 /// A Call that can't go on now gets another try after this long.
 const AGAIN: Duration = Duration::from_secs(60);
+
+/// What an agent hears when the owner changed something about agents while it asked.
+const OTHER_SETTINGS: &str = "Steno has other settings now. Ask once more.";
 
 /// Everything that the Engine of a Call hears about.
 pub enum Input {
@@ -103,6 +106,14 @@ pub enum Input {
         /// The same as the agent wrote it.
         written: Written,
         /// Whether the owner still lets agents in, and with the same settings.
+        is_still: Box<dyn Fn() -> bool + Send>,
+        answer: Sender<Result<(), String>>,
+    },
+    /// An agent changed a whiteboard, as with a document.
+    Drawn {
+        call: CallId,
+        name: String,
+        drawn: Drawn,
         is_still: Box<dyn Fn() -> bool + Send>,
         answer: Sender<Result<(), String>>,
     },
@@ -332,7 +343,13 @@ impl<P: Parts> Calls<P> {
             Input::Document { call, name, text, hidden, written, is_still, answer } => {
                 let _ = answer.send(match is_still() {
                     true => papers::add_written(call, &name, &text, hidden, written, &mut self.desk),
-                    false => Err("Steno has other settings now. Ask once more.".into()),
+                    false => Err(OTHER_SETTINGS.into()),
+                });
+            }
+            Input::Drawn { call, name, drawn, is_still, answer } => {
+                let _ = answer.send(match is_still() {
+                    true => papers::draw_as_asked(call, &name, drawn, &mut self.desk),
+                    false => Err(OTHER_SETTINGS.into()),
                 });
             }
             Input::Quit { loses } => {

@@ -362,7 +362,7 @@ fn a_whiteboard_is_asked_for_in_the_same_line(cx: &mut TestAppContext) {
     shown.tab_to("Whiteboard", cx);
     shown.press("enter", cx);
     assert!(shown.has("how the water runs", cx), "its pane is in front");
-    assert!(shown.has("Box: Tap in the kitchen, arrow to Two barrels, 200 litres each", cx));
+    assert!(shown.has("Box: Rain on the shed roof, in Shed, arrow to Two barrels, 200 litres each", cx));
 }
 
 /// Whoever closes the window is done writing and lets go, or no model would ever touch that again.

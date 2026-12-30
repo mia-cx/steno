@@ -11,7 +11,10 @@ use crate::{
 };
 use gpui_kit::{App, Entity};
 use serde_json::json;
-use std::time::{Duration, SystemTime};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, SystemTime},
+};
 use steno_board::{Board, Drawing};
 use steno_core::word_lists::WordLists;
 use steno_core::{
@@ -190,6 +193,7 @@ fn paper(text: &str, work: Work) -> Paper {
         work,
         steps: 0,
         written: None,
+        own: BTreeMap::new(),
     }
 }
 
@@ -266,7 +270,15 @@ fn board(work: Work) -> Paper {
     let request = board.next(&call, &Notes::default()).expect("something was said");
     board.take(&request, &answer).expect("a good answer");
     let name = "how the water gets to the beds.excalidraw".into();
-    Paper { name, sheet: Sheet::Board(Box::new(board)), hidden: Vec::new(), work, steps: 0, written: None }
+    Paper {
+        name,
+        sheet: Sheet::Board(Box::new(board)),
+        hidden: Vec::new(),
+        work,
+        steps: 0,
+        written: None,
+        own: BTreeMap::new(),
+    }
 }
 
 const MAIL: &str = "# The garden\n\nHi Sam,\n\nThis is what we decided:\n\n- The beds go **along the wall**, so the path stays free.\n- I order larch for three beds before Friday.\n- The pond waits until next year.\n\nCould you keep track of the sun in that corner every weekend?\n";
@@ -480,6 +492,7 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
                 hidden: Vec::new(),
                 work: Work::Runs,
                 steps: 0,
+                own: BTreeMap::new(),
                 written: None,
             };
             change_call(call, Change::Paper(new.clone()), cx);

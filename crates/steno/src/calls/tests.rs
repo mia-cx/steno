@@ -500,23 +500,181 @@ fn edit(room: &mut Room, call: CallId, name: &str, text: &str) {
     }
 }
 
-/// Reads everything that an agent can get about this Call, over the real socket.
-fn read_as_agent(room: &Room, call: CallId) -> String {
-    use crate::agents::{Agents, Settings};
-    use steno_mcp::{Ask, ask};
-    let calls = room.calls.as_ref().unwrap();
-    let (socket, log) = (room.folder.path().join("s"), room.folder.path().join("agents.log"));
-    let settings = Settings { key: Some("key".into()), hides: vec![steno_redact::Kind::Card], ..Settings::default() };
-    let sender = std::sync::mpsc::channel().0;
-    let _agents = Agents::new(calls.desk.store.share().unwrap(), socket.clone(), sender, Log::to(log), settings);
-    let list = ask(&socket, "key", &Ask::ListCalls { from: None }).unwrap();
-    let listed: serde_json::Value = serde_json::from_str(&list[0]).unwrap();
-    let mut all = list;
+/// An agent at the real socket, with an Engine that answers it.
+struct AsAgent {
+    socket: std::path::PathBuf,
+    _agents: crate::agents::Agents,
+    inputs: std::sync::mpsc::Receiver<Input>,
+}
+
+impl AsAgent {
+    fn new(room: &Room, hides: &[steno_redact::Kind]) -> Self {
+        use crate::agents::{Agents, Settings};
+        let calls = room.calls.as_ref().unwrap();
+        let (socket, log) = (room.folder.path().join("s"), room.folder.path().join("agents.log"));
+        let countries = vec!["NL".into()];
+        let settings = Settings { key: Some("key".into()), hides: hides.into(), countries, ..Settings::default() };
+        let (sender, inputs) = std::sync::mpsc::channel();
+        let store = calls.desk.store.share().unwrap();
+        Self { _agents: Agents::new(store, socket.clone(), sender, Log::to(log), settings), socket, inputs }
+    }
+
+    fn parts(&self, room: &mut Room, asked: steno_mcp::Ask) -> steno_mcp::Answer {
+        let socket = self.socket.clone();
+        let waits = std::thread::spawn(move || steno_mcp::ask(&socket, "key", &asked));
+        while !waits.is_finished() {
+            if let Ok(input) = self.inputs.recv_timeout(Duration::from_millis(5)) {
+                room.send(input);
+            }
+        }
+        waits.join().unwrap()
+    }
+
+    fn ask(&self, room: &mut Room, asked: steno_mcp::Ask) -> Result<String, String> {
+        let text = |part: &steno_mcp::Part| match part {
+            steno_mcp::Part::Text(text) => text.clone(),
+            steno_mcp::Part::Png { .. } => "a picture".into(),
+        };
+        self.parts(room, asked).map(|parts| parts.iter().map(text).collect::<Vec<_>>().join("\n"))
+    }
+
+    fn read(&self, room: &mut Room, call: CallId, what: &str) -> String {
+        self.ask(room, steno_mcp::Ask::Read { call: call.0, what: what.into(), from: None }).unwrap()
+    }
+
+    fn change(&self, room: &mut Room, call: CallId, change: serde_json::Value) -> Result<String, String> {
+        let mut asked = json!({ "call": call.0, "board": "the plan.excalidraw" });
+        asked.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        let asked = json!({ "name": "change_board", "arguments": asked });
+        self.ask(room, serde_json::from_value(asked).unwrap())
+    }
+}
+
+/// Reads everything that an agent can get about this Call.
+fn read_as_agent(room: &mut Room, call: CallId) -> String {
+    let agent = AsAgent::new(room, &[steno_redact::Kind::Card]);
+    let list = agent.ask(room, steno_mcp::Ask::ListCalls { from: None }).unwrap();
+    let listed: serde_json::Value = serde_json::from_str(&list).unwrap();
+    let mut all = vec![list];
     for what in listed[0]["documents"].as_array().unwrap() {
-        let read = Ask::Read { call: call.0, what: what.as_str().unwrap().into(), from: None };
-        all.extend(ask(&socket, "key", &read).unwrap());
+        all.push(agent.read(room, call, what.as_str().unwrap()));
     }
     all.join("\n")
+}
+
+/// Two boxes of the owner's with an arrow, one of them with somebody's name.
+fn plan() -> steno_board::Drawing {
+    let mut drawing = steno_board::Drawing::default();
+    for (id, text, y) in [("a", "Pieter Jansen", 0.), ("b", "Beds", 200.)] {
+        drawing.draw(id, steno_board::Kind::Box, steno_board::Rect::new([0., y], [260., 60.]));
+        drawing.write(id, text);
+    }
+    drawing.connect("c", ["a", "b"]);
+    drawing
+}
+
+/// A Call with that on a whiteboard.
+fn with_plan(room: &mut Room) -> CallId {
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.wish(Wish::Board(call, "the plan".into()));
+    let step = Step::between(&steno_board::Drawing::default(), &plan());
+    room.wish(Wish::EditBoard(call, "the plan.excalidraw".into(), step.into()));
+    call
+}
+
+fn drawing(room: &Room) -> steno_board::Drawing {
+    room.seen.as_ref().unwrap().papers[0].sheet.board().unwrap().board().drawing().clone()
+}
+
+#[test]
+fn an_agent_draws_with_stand_ins_and_the_owner_sees_what_they_stand_for() {
+    let mut room = Room::new();
+    let call = with_plan(&mut room);
+    let agent = AsAgent::new(&room, &steno_redact::Kind::ALL);
+    assert_eq!(agent.read(&mut room, call, "the plan.excalidraw").lines().next(), Some("a| [person 1]"));
+    let change = json!({
+        "boxes": [
+            { "id": "a", "color": "red" },
+            { "id": "b", "text": "Beds of [person 1]" },
+            { "id": "x", "text": "Mail [person 1]: https://example.com/?n=[person 1]" },
+        ],
+        "arrows": [{ "from": "b", "to": "x" }],
+    });
+    let said = agent.change(&mut room, call, change).unwrap();
+    assert!(said.contains("x is b1 now.") && said.contains("owner's choice") && !said.contains("Pieter"), "{said}");
+    let now = drawing(&room);
+    assert_eq!((now.words("a"), now.words("b")), ("Pieter Jansen", "Beds of Pieter Jansen"));
+    // One click on an address would send the name away.
+    assert_eq!(now.words("b1"), "Mail Pieter Jansen: https://example.com/?n=[person 1]");
+    let read = agent.read(&mut room, call, "the plan.excalidraw");
+    assert!(read.contains("b| Beds of [person 1]") && !read.contains("Pieter"), "{read}");
+    let parts =
+        agent.parts(&mut room, steno_mcp::Ask::LookAtBoard { call: call.0, board: "the plan.excalidraw".into() });
+    let Ok([steno_mcp::Part::Png { png }]) = parts.as_deref() else { panic!("{parts:?}") };
+    assert!(png.starts_with("iVBOR"), "a PNG");
+    // It stays so after a new start, and is hidden from a model as well.
+    room.restart();
+    assert_eq!(room.page(call).papers[0].hidden, [(steno_redact::Kind::Name, "Pieter Jansen".into())]);
+    // What doesn't change anything asks nobody, and a wrong field is said.
+    assert!(agent.change(&mut room, call, json!({ "remove": ["zebra"] })).unwrap().contains("isn't there"));
+    assert!(agent.change(&mut room, call, json!({ "boxes": [{ "id": 7 }] })).is_err());
+}
+
+/// A board joins what has the same text, so an agent could try names on it and see which one is there.
+#[test]
+fn an_agent_never_finds_out_on_a_board_who_is_behind_a_stand_in() {
+    let mut said = Vec::new();
+    for name in ["Pieter Jansen", "Fenna de Wit"] {
+        let mut room = Room::new();
+        let call = with_plan(&mut room);
+        let agent = AsAgent::new(&room, &steno_redact::Kind::ALL);
+        agent.read(&mut room, call, "the plan.excalidraw");
+        let mut all = String::new();
+        for change in [
+            json!({ "remove": [name] }),
+            json!({ "boxes": [{ "id": name, "color": "red" }] }),
+            json!({ "arrows": [{ "from": name, "to": "b" }] }),
+            json!({ "boxes": [{ "id": "x", "text": name }, { "id": "y", "text": "Tap", "group": name }] }),
+            json!({ "boxes": [{ "id": "b", "text": name }] }),
+        ] {
+            all += &agent.change(&mut room, call, change).unwrap();
+            all += &agent.read(&mut room, call, "the plan.excalidraw");
+        }
+        assert!(all.contains("a| [person 1]"), "{all}");
+        said.push(all.replace(name, "it"));
+        assert!(drawing(&room).thing("a").is_some(), "nothing of the owner's went away");
+    }
+    assert_eq!(said[0], said[1], "a right guess looks like a wrong one");
+}
+
+#[test]
+fn an_agent_waits_for_what_the_owner_holds_and_for_the_settings() {
+    let mut room = Room::new();
+    let call = with_plan(&mut room);
+    let agent = AsAgent::new(&room, &[]);
+    let name = "the plan.excalidraw";
+    let change = || json!({ "boxes": [{ "id": "b", "text": "Pond" }] });
+    room.wish(Wish::HoldBoard(call, name.into(), vec!["b".into()]));
+    assert!(agent.change(&mut room, call, change()).unwrap_err().contains("busy"));
+    assert_eq!(drawing(&room).words("b"), "Beds");
+    room.wish(Wish::HoldBoard(call, name.into(), Vec::new()));
+    agent.change(&mut room, call, change()).unwrap();
+    assert_eq!(drawing(&room).words("b"), "Pond");
+    // It was on its way when the owner turned agents off.
+    let (answer, answered) = std::sync::mpsc::channel();
+    let mut after = drawing(&room);
+    after.delete(&["b".into()]);
+    let drawn = Drawn { step: Step::between(&drawing(&room), &after).into(), own: Vec::new(), hidden: Vec::new() };
+    room.send(Input::Drawn { call, name: name.into(), drawn, is_still: Box::new(|| false), answer });
+    assert!(answered.recv().unwrap().is_err() && drawing(&room).words("b") == "Pond");
+    // A picture has no more in it than the text: they come from the same copy, without images.
+    let big =
+        json!({ "boxes": (0..6_000).map(|at| json!({ "id": format!("n{at}"), "text": "n" })).collect::<Vec<_>>() });
+    assert!(agent.change(&mut room, call, big).is_err(), "too much at once");
 }
 
 /// Nobody can tell that the first 15 digits are private, so nobody gets those either.
@@ -546,7 +704,7 @@ fn a_card_number_that_the_owner_types_in_a_document_goes_nowhere() {
             room.wish(Wish::EditDraft(call, (*name).into(), Some(typed.clone())));
             assert_eq!(text(&room, name), typed, "the owner sees it");
         }
-        out += &read_as_agent(&room, call);
+        out += &read_as_agent(&mut room, call);
         // The models go on during that.
         if end % 5 == 0 {
             room.talk("", "and then lunch on friday with the team ... ... ...", "");
@@ -561,7 +719,7 @@ fn a_card_number_that_the_owner_types_in_a_document_goes_nowhere() {
     room.talk("at ten on friday ... ... ...", "", "");
     room.wish(Wish::Stop);
     room.wait(seconds(10));
-    out += &read_as_agent(&room, call);
+    out += &read_as_agent(&mut room, call);
     assert_eq!(out.matches("Pay with [payment card 1]").count(), 2, "{out}");
     let asked = room.fake().asked.join("\n");
     assert!(asked.contains("Pay with [payment card 1]"), "a model goes on with the whole text");

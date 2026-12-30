@@ -12,10 +12,19 @@ use std::{
 };
 use steno_board::{Board, Drawing, Rect, Step, Typing};
 use steno_core::transcript::{Checkpoint, SourceId, SpeakerId, Turn, TurnChange, TurnId, Update};
-use steno_mcp::{Ask, NOT_THERE, ask};
+use steno_mcp::{Ask, NOT_THERE, Part};
 use steno_notes::{Draft, Notes, Sketch};
 use steno_store::{Artifact, NewSource, NotesText};
 use tempfile::TempDir;
+
+/// Asks over the socket. A picture is only told of here.
+fn ask(socket: &std::path::Path, key: &str, asked: &Ask) -> Result<Vec<String>, String> {
+    let text = |part| match part {
+        Part::Text(text) => text,
+        Part::Png { png } => format!("a picture of {} bytes", png.len()),
+    };
+    steno_mcp::ask(socket, key, asked).map(|parts| parts.into_iter().map(text).collect())
+}
 
 struct Mac {
     folder: TempDir,
@@ -53,7 +62,7 @@ impl Mac {
         self.folder.path().join("s")
     }
 
-    fn ask(&self, asked: Ask) -> Answer {
+    fn ask(&self, asked: Ask) -> Result<Vec<String>, String> {
         ask(&self.socket(), self.settings.key.as_deref().unwrap_or("none"), &asked)
     }
 

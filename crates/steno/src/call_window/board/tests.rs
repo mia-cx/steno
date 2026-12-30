@@ -555,6 +555,9 @@ fn nothing_jumps_under_the_hand_whatever_others_do(cx: &mut TestAppContext) {
             let is_there = table.see(cx, |pane| pane.shown.thing(&id).is_some());
             assert!(is_there, "round {round}: {id} went away in the hand");
             assert!(is_near([rect.x, rect.y], [table.rect(&id, cx).x, table.rect(&id, cx).y]), "round {round}: {id}");
+            // And whatever the others did shows at once.
+            let ids = |drawing: &Drawing| drawing.things().map(|thing| thing.id().to_owned()).collect::<Vec<_>>();
+            assert!(table.see(cx, |pane| ids(&pane.shown) == ids(&pane.drawing)), "round {round}");
             moved += 1;
         }
     }
@@ -681,7 +684,7 @@ fn two_thousand_things_stay_smooth(cx: &mut TestAppContext) {
     let (before, view) = table.see(cx, |pane| (pane.drawing.clone(), pane.now().shows(pane.room())));
     let ids: Vec<String> = before.things().filter(|it| it.holder().is_none()).map(|it| it.id().to_owned()).collect();
     let mut after = before.clone();
-    let mut time = |name: &str, act: &mut dyn FnMut()| {
+    let time = |name: &str, act: &mut dyn FnMut()| {
         let began = Instant::now();
         act();
         println!("  {name}: {:.1?}", began.elapsed());
@@ -693,7 +696,7 @@ fn two_thousand_things_stay_smooth(cx: &mut TestAppContext) {
     time("Step::between", &mut || step = Step::between(&before, &after));
     let mut again = before.clone();
     time("Step::apply", &mut || step.apply(&mut again));
-    time("bounds", &mut || drop(before.bounds(&ids)));
+    time("bounds", &mut || _ = before.bounds(&ids));
     time("grips", &mut || drop(before.grips(&ids, 24.)));
     let to = |x: f64, y: f64| point(px(x as f32), px(y as f32));
     let scroll = |at: f64, modifiers: Modifiers| {
@@ -769,4 +772,22 @@ fn two_thousand_things_stay_smooth(cx: &mut TestAppContext) {
         table.keys(&["cmd-z", "v"], cx);
     }
     assert!(slowest < Duration::from_millis(if cfg!(debug_assertions) { 100 } else { 8 }), "{slowest:?}");
+}
+
+#[gpui_kit::test]
+fn the_owner_takes_back_what_an_agent_drew(cx: &mut TestAppContext) {
+    let table = table(garden(), cx);
+    let change = steno_board::Change {
+        boxes: vec![BoxChange { id: "x".into(), text: Some("Fish".into()), ..BoxChange::default() }],
+        remove: vec!["herbs".into()],
+        ..steno_board::Change::default()
+    };
+    let step = table.engine.borrow_mut().board.change(Agent::Asked, change).step;
+    let name = table.see(cx, |pane| pane.name.clone());
+    table.page.update(cx, |_, cx| cx.emit(Change::Drawn(name, step.into())));
+    table.tell(cx);
+    assert!(table.see(cx, |pane| pane.drawing.find("Fish").is_some() && pane.drawing.thing("herbs").is_none()));
+    table.keys(&["cmd-z"], cx);
+    table.settle(cx);
+    assert!(table.see(cx, |pane| pane.drawing.find("Fish").is_none() && pane.drawing.thing("herbs").is_some()));
 }

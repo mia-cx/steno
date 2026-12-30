@@ -11,6 +11,7 @@ driver = ["gpui-kit/driver"]
 
 [dependencies]
 anyhow = "1"
+base64 = "0.23"
 dispatch2 = "0.3"
 futures = "0.3"
 # 1.1.0 and these versions of the AppKit crates are known to work together.

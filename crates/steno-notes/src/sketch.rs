@@ -94,6 +94,12 @@ impl Sketch {
         self.board.change(Agent::Asked, change)
     }
 
+    /// The same with a step that such an agent worked out on a copy of the board, see [`Board::take`].
+    pub fn do_asked(&mut self, step: &Step) -> bool {
+        self.reader.ask_again();
+        self.board.take(step)
+    }
+
     /// Reads the whole transcript once more, for the last pass after the Call.
     pub fn read_again(&mut self) {
         self.reader.restart();

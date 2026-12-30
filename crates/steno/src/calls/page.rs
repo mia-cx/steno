@@ -45,6 +45,9 @@ pub struct Paper {
     pub steps: u64,
     /// An agent of the owner wrote it, so no model of Steno works on it.
     pub written: Option<Written>,
+    /// What agents wrote on a board: for each thing their own words, and the same with the real details. They get their own back
+    /// for as long as nobody changed that, as with a document.
+    pub own: BTreeMap<String, [String; 2]>,
 }
 
 impl Paper {
@@ -145,6 +148,8 @@ pub enum Change {
     Paper(Paper),
     /// The owner deleted this one.
     NoPaper(Box<Paper>),
+    /// An agent did this on the board with this name, and the owner can take it back.
+    Drawn(String, Box<Step>),
     Title(String),
     Status(Option<Status>),
     Late(bool),
@@ -175,6 +180,8 @@ impl Page {
                 None => self.papers.push(paper),
             },
             Change::NoPaper(paper) => self.papers.retain(|there| there.name != paper.name),
+            // The board itself comes right after it.
+            Change::Drawn(..) => {}
             Change::Title(title) => self.title = title,
             Change::Status(status) => self.status = status,
             Change::Late(is_late) => self.is_late = is_late,
