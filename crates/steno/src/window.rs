@@ -84,6 +84,7 @@ pub struct Main {
     first_model: Option<String>,
     server: Entity<InputState>,
     about_me: Entity<TextareaState>,
+    sentence: Entity<InputState>,
     tabs: [FocusHandle; Page::ALL.len()],
     _changes: Vec<Subscription>,
 }
@@ -102,6 +103,8 @@ impl Main {
         }
         let about_me = steno.state.read(cx).about_me.clone();
         let about_me = cx.new(|cx| TextareaState::new(window, cx).default_value(about_me));
+        let sentence = steno.state.read(cx).sentence().to_owned();
+        let sentence = cx.new(|cx| InputState::new(window, cx).default_value(sentence));
         let pairs: BTreeMap<_, _> =
             [Pairs::Corrections, Pairs::Replacements].map(|list| (list, words::Form::new(list, window, cx))).into();
         let mut changes = vec![
@@ -116,6 +119,19 @@ impl Main {
                 if matches!(event, InputEvent::Change) {
                     let text = field.read(cx).value().to_string();
                     this.steno.clone().send(Action::SetAboutMe(text), cx);
+                }
+            }),
+            cx.subscribe_in(&sentence, window, |this, field, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let text = field.read(cx).value().trim().to_owned();
+                    if text != this.state(cx).sentence() {
+                        this.steno.clone().send(Action::SetSentence(text), cx);
+                    }
+                }
+                // An empty field shows what Steno says then.
+                if matches!(event, InputEvent::Blur) && field.read(cx).value().trim().is_empty() {
+                    let first = State { sentence: None, ..State::default() }.sentence().to_owned();
+                    field.update(cx, |field, cx| field.set_value(first, window, cx));
                 }
             }),
             cx.subscribe_in(&server, window, |this, _, event, window, cx| {
@@ -146,6 +162,7 @@ impl Main {
             first_model: None,
             server,
             about_me,
+            sentence,
             tabs: Page::ALL.map(|_| cx.focus_handle().tab_stop(true)),
             _changes: changes,
         };

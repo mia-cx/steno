@@ -7,6 +7,7 @@ mod call_window;
 mod calls;
 mod demo;
 mod engine;
+mod guard;
 mod look;
 #[cfg(test)]
 mod made_up;
@@ -224,7 +225,7 @@ fn demo(scene: &str, cx: &mut App) -> Steno {
 }
 
 /// Joins the window with the Engine, which runs on a thread of its own until Steno quits.
-fn real(cx: &mut App) -> Steno {
+fn real(again: u32, cx: &mut App) -> Steno {
     let folder = std::env::home_dir().unwrap_or_default().join("Library/Application Support/Steno");
     let keys: engine::Keys = Arc::new(PasswordStore);
     #[cfg(feature = "driver")]
@@ -241,7 +242,7 @@ fn real(cx: &mut App) -> Steno {
         let _ = std::fs::create_dir_all(&folder);
         let log = folder.join("steno.log");
         let folders = Folders { log: Log::to(log.clone()), store: folder, models: models.clone() };
-        let world = Mac::new(helper(), models, log, answers, window);
+        let world = Mac::new(helper(), models, log, again, answers, window);
         let memory = NSProcessInfo::processInfo().physicalMemory() >> 30;
         Engine::new(world, folders, keys, memory).run(&input);
     });
@@ -445,7 +446,7 @@ fn start(arguments: &[String], cx: &mut App) {
     look::apply(cx);
     let is_demo = arguments.first().is_some_and(|word| word == "--demo");
     let scene = arguments.get(1).map(String::as_str).unwrap_or_default();
-    let steno = if is_demo { demo(scene, cx) } else { real(cx) };
+    let steno = if is_demo { demo(scene, cx) } else { real(guard::again(arguments), cx) };
     let state = steno.state.clone();
     cx.set_global(Running { steno: steno.clone(), window: None, calls: HashMap::new() });
 
@@ -570,6 +571,11 @@ mod trial {
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let [first, rest @ ..] = &arguments[..]
+        && first == guard::GUARD
+    {
+        return guard::watch(rest);
+    }
     let application = application()
         .with_assets(assets::Assets)
         // "Headless" is how GPUI spells "no Dock icon" before launch. Windows still open.

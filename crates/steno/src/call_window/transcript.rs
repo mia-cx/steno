@@ -586,7 +586,13 @@ impl TranscriptPane {
             match reminder {
                 Some(copy) => all
                     .child(look.headline("Tell everyone that you're writing this down"))
-                    .child(div().max_w(px(360.)).text_center().text_color(look.secondary).child(super::SENTENCE))
+                    .child(
+                        div()
+                            .max_w(px(360.))
+                            .text_center()
+                            .text_color(look.secondary)
+                            .child(self.steno.state.read(cx).sentence().to_owned()),
+                    )
                     .child(copy),
                 None => all,
             }

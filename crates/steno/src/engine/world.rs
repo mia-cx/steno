@@ -62,6 +62,8 @@ pub trait World {
     /// Starts the Engine of Calls with a store of its own. The llama servers in `servers` may be used.
     fn start_calls(&mut self, store: Store, settings: calls::Settings, servers: Vec<String>);
     fn tell_calls(&mut self, input: calls::Input);
+    /// While this is on, Steno opens again by itself after a crash.
+    fn guard(&mut self, is_on: bool);
     /// Where the owner is, as ISO codes.
     fn countries(&self) -> Vec<String>;
 

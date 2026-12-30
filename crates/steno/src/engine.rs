@@ -405,6 +405,7 @@ impl<W: World> Engine<W> {
                 }
             }
             Input::Call(call) => {
+                self.world.guard(call.is_some());
                 self.state.call = call;
                 self.is_changed = true;
             }
@@ -469,6 +470,7 @@ impl<W: World> Engine<W> {
         for id in self.sounds.keys().copied().collect::<Vec<_>>() {
             self.flush_sound(id);
         }
+        self.world.guard(false);
         self.save_what_is_late();
         // Undo is over, and nothing remembers a Call that should go.
         if let Some(store) = &mut self.store {

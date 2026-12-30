@@ -52,6 +52,8 @@ struct Fake {
     asked_for: Vec<Permission>,
     /// What the Engine of Calls was told.
     calls: Vec<calls::Input>,
+    /// Steno would open again after a crash.
+    is_guarded: bool,
     state: State,
     bars: Vec<Option<Bar>>,
     keys: (bool, bool),
@@ -206,6 +208,10 @@ impl World for Fake {
         self.calls.push(input);
     }
 
+    fn guard(&mut self, is_on: bool) {
+        self.is_guarded = is_on;
+    }
+
     fn countries(&self) -> Vec<String> {
         Vec::new()
     }
@@ -295,6 +301,7 @@ impl Desk {
             downloads: Vec::new(),
             asked_for: Vec::new(),
             calls: Vec::new(),
+            is_guarded: false,
             state: State::default(),
             bars: Vec::new(),
             keys: (false, false),
@@ -1323,6 +1330,13 @@ fn the_engine_of_calls_hears_what_changes_for_it() {
     assert!(all[1].hides.contains(&Hidden::Name) && all[1].hides.contains(&Hidden::Key));
     desk.act(Action::Call(calls::Wish::Stop));
     assert!(matches!(desk.world().calls.last(), Some(calls::Input::Wish(calls::Wish::Stop))));
+
+    // Only a Call brings Steno back after a crash.
+    assert!(!desk.world().is_guarded);
+    desk.send(Input::Call(Some(crate::demo::call_now())));
+    assert!(desk.world().is_guarded);
+    desk.send(Input::Call(None));
+    assert!(!desk.world().is_guarded);
 
     // Steno waits for the last sound of a Call when it quits.
     desk.send(Input::Quit);

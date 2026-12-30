@@ -47,3 +47,4 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 - A line of the Notes is plain text until it is clicked, and then a field. The blue time beside it goes to where it was said, and selects that.
 - The panes are the transcript and the Notes, and every draft gets one beside the Notes. They can be dragged by their title. The View menu does the same for the keyboard. None of them closes, because nothing would bring it back.
 - A draft shows as finished text. Edit shows its Markdown.
+- The sentence about the recording is in the first language of the Mac that Steno knows, English or Dutch. The owner can change it in Settings, and an empty field brings Steno's own back.

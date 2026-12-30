@@ -51,10 +51,6 @@ pub const SMALLEST: Size<Pixels> = size(px(640.), px(440.));
 const NOTES: Pixels = px(340.);
 const HEADER: Pixels = px(52.);
 
-/// What the owner can paste into the chat of a call.
-pub const SENTENCE: &str =
-    "I'm using Steno to write down what we say, so I don't have to take notes. Is that okay with everyone?";
-
 /// Asks the transcript to show where something was said.
 struct Jump(TurnId);
 
@@ -549,7 +545,8 @@ fn link(id: impl Into<ElementId>, label: impl Into<SharedString>, look: Look) ->
 fn copy_sentence(steno: &Steno) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let steno = steno.clone();
     move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(SENTENCE.into()));
+        let sentence = steno.state.read(cx).sentence().to_owned();
+        cx.write_to_clipboard(ClipboardItem::new_string(sentence));
         steno.send(Action::Call(Wish::Reminded), cx);
     }
 }

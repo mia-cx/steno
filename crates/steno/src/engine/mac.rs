@@ -5,6 +5,7 @@ use crate::{
         self, Calls,
         mac::{Links, Older},
     },
+    guard::Guard,
     models::Package,
     state::{AppRule, CallApp, Permission},
 };
@@ -74,6 +75,9 @@ pub struct Mac {
     calls_inbox: Option<Receiver<calls::Input>>,
     older: Older,
     log: PathBuf,
+    guard: Option<Guard>,
+    /// How many crashes were right before this start.
+    again: u32,
 }
 
 impl Mac {
@@ -81,6 +85,7 @@ impl Mac {
         helper: PathBuf,
         models: PathBuf,
         log: PathBuf,
+        again: u32,
         inbox: Sender<Input>,
         window: UnboundedSender<Update>,
     ) -> Self {
@@ -99,6 +104,8 @@ impl Mac {
             calls_inbox: Some(calls_inbox),
             older,
             log,
+            guard: None,
+            again,
             inbox,
             window,
             models,
@@ -396,6 +403,19 @@ impl World for Mac {
 
     fn tell_calls(&mut self, input: calls::Input) {
         let _ = self.calls.send(input);
+    }
+
+    fn guard(&mut self, is_on: bool) {
+        if !is_on {
+            return self.guard.take().into_iter().for_each(Guard::end);
+        }
+        if self.guard.is_none() {
+            // The Call itself doesn't need it.
+            self.guard = Guard::start(self.again).unwrap_or_else(|error| {
+                Log::to(self.log.clone()).write(&format!("nothing opens Steno again after a crash: {error}"));
+                None
+            });
+        }
     }
 
     fn countries(&self) -> Vec<String> {

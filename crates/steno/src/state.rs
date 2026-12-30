@@ -7,12 +7,13 @@ use crate::{
 };
 use gpui_kit::{App, Entity, base::dock::PanelState};
 use jiff::ZonedDateTime;
+use objc2_foundation::NSLocale;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 pub use steno_core::talk::{Bar, Notice, Why};
 use steno_store::CallId;
@@ -56,6 +57,8 @@ pub struct State {
     pub call: Option<calls::Now>,
     /// Open apps that a Call can hear, the likeliest first.
     pub call_apps: Vec<CallApp>,
+    /// The owner's own words to tell people about the recording. `None` takes Steno's.
+    pub sentence: Option<String>,
     /// Where the panes of the Call window are. `None` until the owner moves one.
     pub call_panes: Option<PanelState>,
     /// What writes the drafts. A model on this Mac isn't good enough at it yet.
@@ -269,6 +272,8 @@ pub enum Action {
     SetApp(String, AppSwitch, bool),
     Call(Wish),
     KeepPanes(PanelState),
+    /// Empty brings Steno's own words back.
+    SetSentence(String),
     SetDrafts(Option<Service>),
     AddWord(String),
     DeleteWord(String),
@@ -329,7 +334,34 @@ impl Mode {
     }
 }
 
+/// What the owner can paste into the chat of a call, in the first language of this Mac that Steno knows.
+fn first_sentence() -> &'static str {
+    static SENTENCE: LazyLock<&str> = LazyLock::new(|| {
+        let languages = NSLocale::preferredLanguages();
+        languages.iter().find_map(|language| sentence_in(&language.to_string())).unwrap_or(ENGLISH)
+    });
+    &SENTENCE
+}
+
+const ENGLISH: &str =
+    "I'm using Steno to write down what we say, so I don't have to take notes. Is that okay with everyone?";
+const DUTCH: &str =
+    "Ik laat Steno meeschrijven met wat we zeggen, zodat ik geen notities hoef te maken. Vindt iedereen dat goed?";
+
+fn sentence_in(language: &str) -> Option<&'static str> {
+    match language.split('-').next()? {
+        "en" => Some(ENGLISH),
+        "nl" => Some(DUTCH),
+        _ => None,
+    }
+}
+
 impl State {
+    /// How the owner tells people that a Call is written down.
+    pub fn sentence(&self) -> &str {
+        self.sentence.as_deref().unwrap_or_else(|| first_sentence())
+    }
+
     pub fn is_on(&self, switch: Switch) -> bool {
         self.on.contains(&switch)
     }
@@ -396,6 +428,7 @@ impl State {
                     app.set.insert(switch, on);
                 }
             }
+            Action::SetSentence(text) => self.sentence = Some(text).filter(|text| !text.is_empty()),
             Action::KeepPanes(panes) => self.call_panes = Some(panes),
             Action::SetDrafts(service) => self.drafts = service,
             Action::AddWord(word) => drop(self.dictionary.insert(word)),
@@ -535,6 +568,19 @@ mod tests {
         state.apply(Action::Set(default, true));
         state.apply(Action::SetApp(app.clone(), AppSwitch::Suggest, false));
         assert!(!does(&state));
+    }
+
+    #[test]
+    fn the_sentence_is_in_a_language_of_this_mac_until_the_owner_has_their_own() {
+        assert_eq!(sentence_in("nl-BE"), Some(DUTCH));
+        assert_eq!(sentence_in("en-NL"), Some(ENGLISH));
+        assert_eq!(sentence_in("fr-FR"), None);
+        let mut state = demo::state();
+        let first = state.sentence().to_owned();
+        state.apply(Action::SetSentence("Steno is listening.".into()));
+        assert_eq!(state.sentence(), "Steno is listening.");
+        state.apply(Action::SetSentence(String::new()));
+        assert_eq!(state.sentence(), first);
     }
 
     #[test]
