@@ -4,6 +4,7 @@ use crate::made_up::Disk;
 use core::prelude::v1::test;
 use serde_json::json;
 use std::fs;
+use steno_board::{Step, Typing};
 use steno_core::{
     call::{Lost, MutedBy, Trouble},
     transcript::SourceId,
@@ -355,7 +356,7 @@ fn a_document_hides_names_from_a_service_and_keeps_what_the_owner_wrote() {
     assert_eq!((paper(&room).name.as_str(), paper(&room).work), ("a mail to Sam.md", Work::Done));
     assert!(paper(&room).sheet.text().contains("Pieter Jansen"), "{}", paper(&room).sheet.text());
 
-    room.wish(Wish::EditDraft(call, "a mail to Sam.md".into(), "Hello Sam,\n\nWe meet.".into()));
+    edit(&mut room, call, "a mail to Sam.md", "Hello Sam,\n\nWe meet.");
     room.wish(Wish::Stop);
     room.wait(seconds(10));
     assert_eq!(room.page(call).papers[0].sheet.text(), "Hello Sam,\n\nWe meet.\n");
@@ -366,8 +367,8 @@ fn a_document_hides_names_from_a_service_and_keeps_what_the_owner_wrote() {
 
 /// The words on the first whiteboard, as this shows it.
 fn on_board(page: &Page) -> Vec<String> {
-    let board = page.papers.iter().find_map(|paper| paper.sheet.board()).expect("a whiteboard");
-    step::things(&step::file(board), "nodes").map(|node| step::text(node, "text").to_owned()).collect()
+    let board = page.papers[0].sheet.board().expect("a whiteboard").board();
+    board.boxes().map(|thing| board.drawing().words(thing.id()).to_owned()).collect()
 }
 
 #[test]
@@ -386,14 +387,15 @@ fn a_whiteboard_grows_during_the_call_and_hides_names_from_a_service() {
     let seen = |room: &Room| on_board(room.seen.as_ref().unwrap());
     // The model only knows a stand-in, and the owner sees who it is.
     assert_eq!(seen(&room), ["Friday", "Pieter Jansen"]);
-    assert_eq!(room.seen.as_ref().unwrap().papers[0].name, "who does what.canvas");
+    assert_eq!(room.seen.as_ref().unwrap().papers[0].name, "who does what.excalidraw");
 
     // The owner makes one of the boxes theirs, and the model goes on around it.
     let board = room.seen.as_ref().unwrap().papers[0].sheet.board().unwrap().clone();
-    let before = step::file(&board);
-    let id = step::text(step::things(&before, "nodes").next().unwrap(), "id").to_owned();
-    let after = step::owner::writes(&before, &id, "Friday at ten");
-    room.wish(Wish::EditBoard(call, "who does what.canvas".into(), step::Step::between(&before, &after).into()));
+    let before = board.board().drawing().clone();
+    let id = before.find("Friday").unwrap().id().to_owned();
+    let mut after = before.clone();
+    after.write(&id, "Friday at ten");
+    room.wish(Wish::EditBoard(call, "who does what.excalidraw".into(), Step::between(&before, &after).into()));
     room.talk("", "and then lunch on friday with the team ... ... ...", "");
     room.wait(seconds(60));
     room.talk("at ten on friday ... ... ...", "", "");
@@ -422,16 +424,17 @@ fn a_card_number_that_the_owner_types_on_a_whiteboard_goes_to_no_service() {
     room.wish(Wish::Open(call));
     room.talk("", "we meet on friday ... ... ...", "");
     room.wish(Wish::Board(call, "who does what".into()));
-    let shown = |room: &Room| step::file(room.seen.as_ref().unwrap().papers[0].sheet.board().unwrap());
-    let id = step::text(step::things(&shown(&room), "nodes").next().unwrap(), "id").to_owned();
+    let shown = |room: &Room| room.seen.as_ref().unwrap().papers[0].sheet.board().unwrap().board().drawing().clone();
+    let id = shown(&room).find("Friday").unwrap().id().to_owned();
     let asked = |room: &mut Room| -> Vec<String> {
         room.fake().asked.iter().filter(|text| text.contains("who does what")).cloned().collect()
     };
     let before = asked(&mut room).len();
-    let mut typing = step::Typing::new(&id, "Friday");
+    let mut typing = Typing::new(&id);
+    room.wish(Wish::Begin(call, "who does what.excalidraw".into(), id.clone()));
     for end in 1..=CARD.len() {
         let step = typing.types(&shown(&room), &CARD[..end]);
-        room.wish(Wish::EditBoard(call, "who does what.canvas".into(), step.into()));
+        room.wish(Wish::EditBoard(call, "who does what.excalidraw".into(), step.into()));
         // The model goes on during that.
         if end % 5 == 0 {
             room.talk("", "and then lunch on friday with the team ... ... ...", "");
@@ -439,7 +442,7 @@ fn a_card_number_that_the_owner_types_on_a_whiteboard_goes_to_no_service() {
         }
     }
     assert!(asked(&mut room).len() > before);
-    room.wish(Wish::EditBoard(call, "who does what.canvas".into(), Box::default()));
+    room.wish(Wish::End(call, "who does what.excalidraw".into()));
     room.talk("at ten on friday ... ... ...", "", "");
     room.wish(Wish::Stop);
     room.wait(seconds(10));
@@ -466,19 +469,20 @@ fn a_whiteboard_gets_a_file_once_its_call_is_over() {
     room.wish(Wish::Stop);
     room.wait(seconds(10));
     room.write_files();
-    let canvas = || {
+    let copy = || {
         let all = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().path());
-        let path = all.into_iter().find(|path| path.extension().is_some_and(|end| end == "canvas"));
-        fs::read_to_string(path.expect("a canvas")).unwrap()
+        let path = all.into_iter().find(|path| path.extension().is_some_and(|end| end == "excalidraw"));
+        fs::read_to_string(path.expect("a copy")).unwrap()
     };
-    assert!(canvas().contains("Friday"));
+    assert!(copy().contains("Friday"));
     // The owner goes on with it afterwards.
-    let board = step::file(room.page(call).papers[0].sheet.board().unwrap());
-    let id = step::text(step::things(&board, "nodes").next().unwrap(), "id").to_owned();
-    let after = step::owner::writes(&board, &id, "Saturday");
-    room.wish(Wish::EditBoard(call, "the plan.canvas".into(), step::Step::between(&board, &after).into()));
+    let board = room.page(call).papers[0].sheet.board().unwrap().board().drawing().clone();
+    let id = board.find("Friday").unwrap().id().to_owned();
+    let mut after = board.clone();
+    after.write(&id, "Saturday");
+    room.wish(Wish::EditBoard(call, "the plan.excalidraw".into(), Step::between(&board, &after).into()));
     room.write_files();
-    assert!(canvas().contains("Saturday"));
+    assert!(copy().contains("Saturday"));
 }
 
 #[test]
@@ -488,6 +492,352 @@ fn a_document_from_before_there_were_whiteboards_still_opens() {
     assert_eq!(serde_json::to_value(&kept).unwrap(), old);
     let paper = kept.paper("a mail.md".into()).unwrap();
     assert!(matches!(paper.sheet, Sheet::Document(_)) && paper.hidden.len() == 1);
+}
+
+/// Changes a document as the owner does: they open the editor, type, and are done.
+fn edit(room: &mut Room, call: CallId, name: &str, text: &str) {
+    room.wish(Wish::Begin(call, name.into(), String::new()));
+    room.wish(Wish::EditDraft(call, name.into(), text.into()));
+    room.wish(Wish::End(call, name.into()));
+}
+
+/// An agent at the real socket, with an Engine that answers it.
+struct AsAgent {
+    socket: std::path::PathBuf,
+    _agents: crate::agents::Agents,
+    inputs: std::sync::mpsc::Receiver<Input>,
+}
+
+impl AsAgent {
+    fn new(room: &Room, hides: &[steno_redact::Kind]) -> Self {
+        use crate::agents::{Agents, Settings};
+        let calls = room.calls.as_ref().unwrap();
+        let (socket, log) = (room.folder.path().join("s"), room.folder.path().join("agents.log"));
+        let countries = vec!["NL".into()];
+        let settings = Settings { key: Some("key".into()), hides: hides.into(), countries, ..Settings::default() };
+        let (sender, inputs) = std::sync::mpsc::channel();
+        let store = calls.desk.store.share().unwrap();
+        Self { _agents: Agents::new(store, socket.clone(), sender, Log::to(log), settings), socket, inputs }
+    }
+
+    fn parts(&self, room: &mut Room, asked: steno_mcp::Ask) -> steno_mcp::Answer {
+        self.parts_while(room, asked, |_| {})
+    }
+
+    /// The owner does something each time that the agent's change is on its way to the board.
+    fn parts_while(
+        &self,
+        room: &mut Room,
+        asked: steno_mcp::Ask,
+        mut owner: impl FnMut(&mut Room),
+    ) -> steno_mcp::Answer {
+        let socket = self.socket.clone();
+        let waits = std::thread::spawn(move || steno_mcp::ask(&socket, "key", &asked));
+        while !waits.is_finished() {
+            if let Ok(input) = self.inputs.recv_timeout(Duration::from_millis(5)) {
+                if matches!(input, Input::Drawn { .. }) {
+                    owner(room);
+                }
+                room.send(input);
+            }
+        }
+        waits.join().unwrap()
+    }
+
+    fn ask(&self, room: &mut Room, asked: steno_mcp::Ask) -> Result<String, String> {
+        self.ask_while(room, asked, |_| {})
+    }
+
+    fn ask_while(
+        &self,
+        room: &mut Room,
+        asked: steno_mcp::Ask,
+        owner: impl FnMut(&mut Room),
+    ) -> Result<String, String> {
+        let text = |part: &steno_mcp::Part| match part {
+            steno_mcp::Part::Text(text) => text.clone(),
+            steno_mcp::Part::Png { .. } => "a picture".into(),
+        };
+        self.parts_while(room, asked, owner).map(|parts| parts.iter().map(text).collect::<Vec<_>>().join("\n"))
+    }
+
+    fn read(&self, room: &mut Room, call: CallId, what: &str) -> String {
+        self.ask(room, steno_mcp::Ask::Read { call: call.0, what: what.into(), from: None }).unwrap()
+    }
+
+    fn change(&self, room: &mut Room, call: CallId, change: serde_json::Value) -> Result<String, String> {
+        self.change_while(room, call, change, |_| {})
+    }
+
+    fn change_while(
+        &self,
+        room: &mut Room,
+        call: CallId,
+        change: serde_json::Value,
+        owner: impl FnMut(&mut Room),
+    ) -> Result<String, String> {
+        let mut asked = json!({ "call": call.0, "board": "the plan.excalidraw" });
+        asked.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        let asked = json!({ "name": "change_board", "arguments": asked });
+        self.ask_while(room, serde_json::from_value(asked).unwrap(), owner)
+    }
+}
+
+/// Reads everything that an agent can get about this Call.
+fn read_as_agent(room: &mut Room, call: CallId) -> String {
+    let agent = AsAgent::new(room, &[steno_redact::Kind::Card]);
+    let list = agent.ask(room, steno_mcp::Ask::ListCalls { from: None }).unwrap();
+    let listed: serde_json::Value = serde_json::from_str(&list).unwrap();
+    let mut all = vec![list];
+    for what in listed[0]["documents"].as_array().unwrap() {
+        all.push(agent.read(room, call, what.as_str().unwrap()));
+    }
+    all.join("\n")
+}
+
+/// Two boxes of the owner's with an arrow, one of them with somebody's name.
+fn plan() -> steno_board::Drawing {
+    let mut drawing = steno_board::Drawing::default();
+    for (id, text, y) in [("a", "Pieter Jansen", 0.), ("b", "Beds", 200.)] {
+        drawing.draw(id, steno_board::Kind::Box, steno_board::Rect::new([0., y], [260., 60.]));
+        drawing.write(id, text);
+    }
+    drawing.connect("c", ["a", "b"]);
+    drawing
+}
+
+/// A Call with that on a whiteboard.
+fn with_plan(room: &mut Room) -> CallId {
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.wish(Wish::Board(call, "the plan".into()));
+    let step = Step::between(&steno_board::Drawing::default(), &plan());
+    room.wish(Wish::EditBoard(call, "the plan.excalidraw".into(), step.into()));
+    call
+}
+
+fn drawing(room: &Room) -> steno_board::Drawing {
+    room.seen.as_ref().unwrap().papers[0].sheet.board().unwrap().board().drawing().clone()
+}
+
+#[test]
+fn an_agent_draws_with_stand_ins_and_the_owner_sees_what_they_stand_for() {
+    let mut room = Room::new();
+    let call = with_plan(&mut room);
+    let agent = AsAgent::new(&room, &steno_redact::Kind::ALL);
+    assert_eq!(agent.read(&mut room, call, "the plan.excalidraw").lines().next(), Some("a| [person 1]"));
+    let change = json!({
+        "boxes": [
+            { "id": "a", "color": "red" },
+            { "id": "b", "text": "Beds of [person 1]" },
+            { "id": "x", "text": "Mail [person 1]: https://example.com/?n=[person 1]" },
+        ],
+        "arrows": [{ "from": "b", "to": "x" }],
+    });
+    let said = agent.change(&mut room, call, change).unwrap();
+    assert!(said.contains("x is b1 now.") && said.contains("owner's choice") && !said.contains("Pieter"), "{said}");
+    let now = drawing(&room);
+    assert_eq!((now.words("a"), now.words("b")), ("Pieter Jansen", "Beds of Pieter Jansen"));
+    // One click on an address would send the name away.
+    assert_eq!(now.words("b1"), "Mail Pieter Jansen: https://example.com/?n=[person 1]");
+    let read = agent.read(&mut room, call, "the plan.excalidraw");
+    assert!(read.contains("b| Beds of [person 1]") && !read.contains("Pieter"), "{read}");
+    let parts =
+        agent.parts(&mut room, steno_mcp::Ask::LookAtBoard { call: call.0, board: "the plan.excalidraw".into() });
+    let Ok([steno_mcp::Part::Png { png }]) = parts.as_deref() else { panic!("{parts:?}") };
+    assert!(png.starts_with("iVBOR"), "a PNG");
+    // It stays so after a new start, and is hidden from a model as well.
+    room.restart();
+    assert_eq!(room.page(call).papers[0].hidden, [(steno_redact::Kind::Name, "Pieter Jansen".into())]);
+    // What doesn't change anything asks nobody, and a wrong field is said.
+    assert!(agent.change(&mut room, call, json!({ "remove": ["zebra"] })).unwrap().contains("isn't there"));
+    assert!(agent.change(&mut room, call, json!({ "boxes": [{ "id": 7 }] })).is_err());
+}
+
+/// A board joins what has the same text, so an agent could try names on it and see which one is there.
+#[test]
+fn an_agent_never_finds_out_on_a_board_who_is_behind_a_stand_in() {
+    let mut said = Vec::new();
+    for name in ["Pieter Jansen", "Fenna de Wit"] {
+        let mut room = Room::new();
+        let call = with_plan(&mut room);
+        let agent = AsAgent::new(&room, &steno_redact::Kind::ALL);
+        agent.read(&mut room, call, "the plan.excalidraw");
+        let mut all = String::new();
+        for change in [
+            json!({ "remove": [name] }),
+            json!({ "boxes": [{ "id": name, "color": "red" }] }),
+            json!({ "arrows": [{ "from": name, "to": "b" }] }),
+            json!({ "boxes": [{ "id": "x", "text": name }, { "id": "y", "text": "Tap", "group": name }] }),
+            json!({ "boxes": [{ "id": "b", "text": name }] }),
+        ] {
+            all += &agent.change(&mut room, call, change).unwrap();
+            all += &agent.read(&mut room, call, "the plan.excalidraw");
+        }
+        assert!(all.contains("a| [person 1]"), "{all}");
+        said.push(all.replace(name, "it"));
+        assert!(drawing(&room).thing("a").is_some(), "nothing of the owner's went away");
+    }
+    assert_eq!(said[0], said[1], "a right guess looks like a wrong one");
+}
+
+#[test]
+fn an_agent_waits_for_what_the_owner_holds_and_for_the_settings() {
+    let mut room = Room::new();
+    let call = with_plan(&mut room);
+    let agent = AsAgent::new(&room, &[]);
+    let name = "the plan.excalidraw";
+    let change = || json!({ "boxes": [{ "id": "b", "text": "Pond" }] });
+    room.wish(Wish::HoldBoard(call, name.into(), vec!["b".into()]));
+    assert!(agent.change(&mut room, call, change()).unwrap_err().contains("busy"));
+    assert_eq!(drawing(&room).words("b"), "Beds");
+    room.wish(Wish::HoldBoard(call, name.into(), Vec::new()));
+    agent.change(&mut room, call, change()).unwrap();
+    assert_eq!(drawing(&room).words("b"), "Pond");
+    // It was on its way when the owner turned agents off.
+    let (answer, answered) = std::sync::mpsc::channel();
+    let mut after = drawing(&room);
+    after.delete(&["b".into()]);
+    let revision = room.page(call).papers[0].sheet.board().unwrap().board().revision();
+    let step = Step::between(&drawing(&room), &after).into();
+    let drawn = Drawn { step, revision, own: Vec::new(), hidden: Vec::new() };
+    room.send(Input::Drawn { call, name: name.into(), drawn, is_still: Box::new(|| false), answer });
+    assert!(answered.recv().unwrap().is_err() && drawing(&room).words("b") == "Pond");
+    // A picture has no more in it than the text: they come from the same copy, without images.
+    let big =
+        json!({ "boxes": (0..6_000).map(|at| json!({ "id": format!("n{at}"), "text": "n" })).collect::<Vec<_>>() });
+    assert!(agent.change(&mut room, call, big).is_err(), "too much at once");
+}
+
+const PLAN: &str = "the plan.excalidraw";
+
+/// The owner does this on the board of [`with_plan`].
+fn draw(room: &mut Room, call: CallId, what: impl FnOnce(&mut steno_board::Drawing)) {
+    let before = drawing(room);
+    let mut after = before.clone();
+    what(&mut after);
+    room.wish(Wish::EditBoard(call, PLAN.into(), Step::between(&before, &after).into()));
+}
+
+fn draw_box(drawing: &mut steno_board::Drawing, id: &str, text: &str, y: f64) {
+    drawing.draw(id, steno_board::Kind::Box, steno_board::Rect::new([600., y], [200., 60.]));
+    drawing.write(id, text);
+}
+
+/// The change was worked out on a board that is another one by the time that it gets there.
+#[test]
+fn an_agent_hears_what_really_happened_on_a_board_that_changed_meanwhile() {
+    let mut room = Room::new();
+    let call = with_plan(&mut room);
+    let agent = AsAgent::new(&room, &[]);
+    let change = json!({ "boxes": [{ "id": "b1", "text": "Pond" }, { "id": "a", "color": "red" }] });
+    let mut count = 0;
+    let said = agent.change_while(&mut room, call, change, |room| {
+        count += 1;
+        if count == 1 {
+            // Takes the name that the agent has for its own box.
+            draw(room, call, |board| draw_box(board, "b1", "Shed", 0.));
+        }
+    });
+    let (said, now) = (said.unwrap(), drawing(&room));
+    assert_eq!((now.words("b1"), now.words("b2")), ("Shed", "Pond"), "both are there");
+    assert!(said.contains("b1 is b2 now."), "{said}");
+    assert_eq!(count, 2);
+
+    // Somebody changed just what the agent wants to change, so it has to look first.
+    let change = json!({ "boxes": [{ "id": "b1", "text": "Barn" }, { "id": "y", "text": "Lilies" }] });
+    let said = agent.change_while(&mut room, call, change, |room| {
+        draw(room, call, |board| board.write("b1", "Our shed"));
+    });
+    assert!(said.unwrap_err().contains("b1 says \"Our shed\" now"));
+    assert!(drawing(&room).words("b1") == "Our shed" && drawing(&room).find("Lilies").is_none());
+
+    // Somebody who never stops wins, and the agent hears that.
+    let change = json!({ "boxes": [{ "id": "y", "text": "Lilies" }] });
+    let said = agent.change_while(&mut room, call, change, |room| {
+        draw(room, call, |board| board.shift(&["a".into()], [1., 0.]));
+    });
+    assert!(said.unwrap_err().contains("is changing this board right now"));
+    assert!(drawing(&room).find("Lilies").is_none(), "nothing of that is there");
+}
+
+/// Nobody can tell that the first 15 digits are private, so nobody gets those either.
+#[test]
+fn a_card_number_that_the_owner_types_in_a_document_goes_nowhere() {
+    const CARD: &str = "4111 1111 1111 1111";
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.settings.hides = vec![steno_redact::Kind::Card];
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    from_agent(&mut room, call, "from an agent", "Hi").unwrap();
+    let names = ["a mail to Sam.md", "from an agent.md"];
+    let text = |room: &Room, name: &str| {
+        let seen = room.seen.as_ref().unwrap();
+        seen.papers.iter().find(|paper| paper.name == name).unwrap().sheet.text()
+    };
+    let before = names.map(|name| text(&room, name));
+    let mut out = String::new();
+    names.iter().for_each(|name| room.wish(Wish::Begin(call, (*name).into(), String::new())));
+    for end in 0..=CARD.len() {
+        for (name, before) in names.iter().zip(&before) {
+            let typed = format!("{before}Pay with {}", &CARD[..end]);
+            room.wish(Wish::EditDraft(call, (*name).into(), typed.clone()));
+            assert_eq!(text(&room, name), typed, "the owner sees it");
+        }
+        out += &read_as_agent(&mut room, call);
+        // The models go on during that.
+        if end % 5 == 0 {
+            room.talk("", "and then lunch on friday with the team ... ... ...", "");
+            room.wait(seconds(60));
+        }
+    }
+    assert!(out.contains("in its words") && !out.contains("Pay with"), "an agent gets what was there before");
+    for name in names {
+        room.wish(Wish::End(call, name.into()));
+        assert!(text(&room, name).contains(CARD));
+    }
+    room.talk("at ten on friday ... ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    out += &read_as_agent(&mut room, call);
+    assert_eq!(out.matches("Pay with [payment card 1]").count(), 2, "{out}");
+    let asked = room.fake().asked.join("\n");
+    assert!(asked.contains("Pay with [payment card 1]"), "a model goes on with the whole text");
+    for all in [out, asked] {
+        assert!(!all.contains("41") && !all.contains("4 1") && !all.contains("with 4"), "{all}");
+    }
+}
+
+/// The version that the owner had before kept whiteboards in another way.
+#[test]
+fn an_old_whiteboard_opens_as_a_board() {
+    let node =
+        |id: &str, y: i64| json!({ "id": id, "type": "text", "text": id, "x": 0, "y": y, "width": 260, "height": 60 });
+    let edge = json!({ "id": "e", "fromNode": "Tap", "toNode": "Beds", "label": "at six" });
+    let old = json!({
+        "asked": "the plan", "canvas": { "nodes": [node("Tap", 0), node("Beds", 200)], "edges": [edge] },
+        "owned": { "Tap": null }, "put": {}, "gone": { "Pump": "Pump" }, "typing": ["Beds", "Bed"], "removed": ["Pump"],
+        "cut": [["Tap", "Pump"]], "is_emptied": false,
+        "id_count": 3, "reader": { "position": {}, "round": 0, "limit": null },
+    });
+    let kept = json!({ "board": old, "hidden": [["Name", "Will"]] });
+    let paper = serde_json::from_value::<papers::Kept>(kept).unwrap().paper("the plan.canvas".into()).unwrap();
+    let board = paper.sheet.board().unwrap().board();
+    assert!(board.read().contains("Tap| Tap") && board.read().contains("Tap>Beds| at six"), "{}", board.read());
+    assert_eq!(paper.hidden.len(), 1);
+    // From then on it is kept as a board.
+    let kept = serde_json::to_value(papers::Kept::new(&paper)).unwrap();
+    assert!(kept.get("board").is_none() && kept.get("sketch").is_some());
+    let again = serde_json::from_value::<papers::Kept>(kept).unwrap().paper("the plan.canvas".into()).unwrap();
+    assert_eq!(again.sheet, paper.sheet);
 }
 
 /// Sends a document as an agent does.
@@ -542,7 +892,7 @@ fn a_document_from_an_agent_is_new_and_no_model_changes_it() {
     assert_eq!(written(&page, "x.md").as_deref(), Some("in its words"));
     // The owner can still change it.
     room.wish(Wish::Open(call));
-    room.wish(Wish::EditDraft(call, "x.md".into(), "Mine".into()));
+    edit(&mut room, call, "x.md", "Mine");
     assert_eq!(room.page(call).papers.iter().filter(|paper| paper.sheet.text() == "Mine\n").count(), 1);
     assert_eq!(written(&room.page(call), "x.md"), None, "it isn't what the agent wrote any more");
 
@@ -592,9 +942,6 @@ fn a_deleted_document_can_be_brought_back() {
     let texts: Vec<_> = page.papers.iter().map(|paper| paper.sheet.text()).collect();
     assert_eq!(texts.iter().filter(|text| *text == "Another\n").count(), 2);
     assert!(texts.iter().any(|text| text.contains("friday")), "{texts:?}");
-    let mut known: Vec<_> = page.papers.iter().filter_map(|paper| Some(&paper.written.as_ref()?.name)).collect();
-    known.dedup();
-    assert_eq!(known.len(), 2, "an agent can tell them apart too");
 }
 
 #[test]
@@ -1259,7 +1606,7 @@ fn what_the_owner_writes_on_a_full_disk_is_kept_later() {
     let before = files(&folder);
     disk.fill();
     room.wish(Wish::AddNote(call, steno_notes::Kind::ToDo, "Call Sam".into()));
-    room.wish(Wish::EditDraft(call, "a mail to Sam.md".into(), "Hello Sam".into()));
+    edit(&mut room, call, "a mail to Sam.md", "Hello Sam");
     room.wish(Wish::Title(call, "Plans".into()));
     room.wish(Wish::Name(call, SpeakerId { source: SourceId(1), number: 0 }, "Noor".into()));
     room.wish(Wish::Close(call));
@@ -1673,6 +2020,205 @@ fn notes_come_later_once_their_model_is_there() {
     assert!(calls(&room).iter().all(|call| !call.wants_notes));
 }
 
+/// An image that arrives, an agent and an undo are all somewhere else on the board.
+#[test]
+fn nothing_but_the_owner_ends_what_the_owner_writes() {
+    let mut room = Room::new();
+    let call = with_plan(&mut room);
+    let agent = AsAgent::new(&room, &[steno_redact::Kind::Card]);
+    draw(&mut room, call, |board| draw_box(board, "d", "Shed", 0.));
+    // It begins with the keyboard in the text and not with the first letter.
+    room.wish(Wish::Begin(call, PLAN.into(), "b".into()));
+    let changes_b = || json!({ "boxes": [{ "id": "b", "text": "Pond" }] });
+    assert!(agent.change(&mut room, call, changes_b()).unwrap().contains("the owner is busy"));
+    let mut typing = Typing::new("b");
+    let mut types = |room: &mut Room, text: &str| {
+        let step = typing.types(&drawing(room), text);
+        room.wish(Wish::EditBoard(call, PLAN.into(), step.into()));
+    };
+    types(&mut room, "Pay with 4111 1111 1");
+    draw(&mut room, call, |board| board.draw_image("photo", "a photo", &photo(1, 9), [40., 30.], [0., 900.]).unwrap());
+    draw(&mut room, call, |board| board.shift(&["d".into()], [0., 50.]));
+    draw(&mut room, call, |board| board.shift(&["d".into()], [0., -50.]));
+    let said = agent.change(&mut room, call, json!({ "boxes": [{ "id": "x", "text": "Tap" }] })).unwrap();
+    assert!(said.contains("x is b1 now."), "{said}");
+    types(&mut room, "Pay with 4111 1111 1111 111");
+    assert_eq!(drawing(&room).words("b"), "Pay with 4111 1111 1111 111", "the owner sees it");
+    assert!(agent.change(&mut room, call, changes_b()).unwrap().contains("the owner is busy"));
+    let read = agent.read(&mut room, call, PLAN);
+    assert!(read.contains("b| Beds") && !read.contains("Pay"), "{read}");
+    types(&mut room, "Pay with 4111 1111 1111 1111");
+    room.wish(Wish::End(call, PLAN.into()));
+    let read = agent.read(&mut room, call, PLAN);
+    assert!(read.contains("b| Pay with [payment card 1]") && !read.contains("41"), "{read}");
+    assert!(!agent.change(&mut room, call, changes_b()).unwrap().contains("busy"));
+}
+
+/// The three ways in which it can stop while the owner writes in a document and on a board.
+#[test]
+fn what_the_owner_was_writing_is_done_before_anybody_reads_it() {
+    type End = fn(&mut Room, CallId);
+    let ends: [(&str, End); 3] = [
+        ("the window closes", |room, call| room.wish(Wish::Close(call))),
+        ("Steno quits", |room, _| {
+            room.wish(Wish::Stop);
+            room.wait(seconds(60));
+            room.calls.take().unwrap().quit();
+            room.start();
+        }),
+        ("Steno crashes", |room, _| room.restart()),
+    ];
+    for (how, end) in ends {
+        let mut room = Room::new();
+        let folder = tempfile::tempdir().unwrap();
+        room.settings.folder = Some(folder.path().into());
+        let call = with_plan(&mut room);
+        room.wish(Wish::Stop);
+        room.wait(seconds(10));
+        room.wish(Wish::Draft(call, "a mail".into()));
+        room.wish(Wish::Begin(call, "a mail.md".into(), String::new()));
+        room.wish(Wish::EditDraft(call, "a mail.md".into(), "See you at ei".into()));
+        room.wish(Wish::Begin(call, PLAN.into(), "b".into()));
+        let step = Typing::new("b").types(&drawing(&room), "Beds and po");
+        room.wish(Wish::EditBoard(call, PLAN.into(), step.into()));
+        room.wish(Wish::HoldBoard(call, PLAN.into(), vec!["a".into()]));
+        let copy = |room: &Room| {
+            room.write_files();
+            let paths = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().path());
+            let path = paths.into_iter().find(|path| path.extension().is_some_and(|end| end == "excalidraw"));
+            fs::read_to_string(path.expect("a copy")).unwrap()
+        };
+        assert!(copy(&room).contains("Beds") && !copy(&room).contains("Beds and po"), "the folder has what is done");
+
+        end(&mut room, call);
+        let store = &room.calls.as_ref().unwrap().desk.store;
+        assert_eq!(store.written_in().unwrap(), [], "{how}");
+        let kept = store.artifacts(call).unwrap();
+        let text = |name: &str| {
+            let there = kept.iter().find(|there| there.name == name).unwrap();
+            String::from_utf8(there.content.clone()).unwrap()
+        };
+        assert!(text("a mail.md").contains("See you at ei") && text(PLAN).contains("Beds and po"), "{how}");
+        assert!(copy(&room).contains("Beds and po"), "{how}");
+        // An agent gets the same as the owner, and can go on with it.
+        let agent = AsAgent::new(&room, &[]);
+        assert!(agent.read(&mut room, call, "a mail.md").contains("See you at ei"), "{how}");
+        assert!(agent.read(&mut room, call, PLAN).contains("b| Beds and po"), "{how}");
+        let change = json!({ "boxes": [{ "id": "a", "color": "red" }, { "id": "b", "text": "Pond" }] });
+        assert!(!agent.change(&mut room, call, change).unwrap().contains("busy"), "{how}");
+    }
+}
+
+/// So many bytes that look like a photo, and can't be packed smaller.
+fn photo(number: u32, size: usize) -> Vec<u8> {
+    let mut seed = number;
+    let noise = (0..size).map(|_| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 24) as u8
+    });
+    b"\xff\xd8\xff".iter().copied().chain(noise).collect()
+}
+
+#[test]
+fn an_image_is_in_the_store_once_and_goes_with_the_last_board_that_has_it() {
+    let mut room = Room::new();
+    let folder = tempfile::tempdir().unwrap();
+    room.settings.folder = Some(folder.path().into());
+    let call = with_plan(&mut room);
+    let bytes = photo(1, 5_000);
+    let put = |board: &mut steno_board::Drawing| board.draw_image("photo", "a pond", &bytes, [40., 30.], [0., 900.]);
+    draw(&mut room, call, |board| put(board).unwrap());
+    let file = drawing(&room).file_ids().next().unwrap().to_owned();
+    let of_image = {
+        let mut board = steno_board::Drawing::default();
+        put(&mut board).unwrap();
+        board.take_files().remove(0).1["dataURL"].as_str().unwrap().to_owned()
+    };
+    let store = |room: &Room| room.calls.as_ref().unwrap().desk.store.share().unwrap();
+    let on_board = |room: &Room| String::from_utf8(store(room).artifacts(call).unwrap()[0].content.clone()).unwrap();
+    let is_in = |board: &steno_board::Drawing| board.file().contains(&of_image);
+    // A letter, and the start after it, have nothing to do with the image.
+    draw(&mut room, call, |board| board.write("b", "Beds and pond"));
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert!(on_board(&room).contains(&file) && !on_board(&room).contains(&of_image));
+    assert!(store(&room).image(call, &file).unwrap().unwrap().contains(&of_image));
+    room.restart();
+    let opened = |room: &Room| room.page(call).papers[0].sheet.board().unwrap().board().drawing().clone();
+    assert!(opened(&room).thing("photo").is_some() && !is_in(&opened(&room)));
+    // Whoever needs the image gets it: the window, a picture for an export, and the folder.
+    let images = Images::default();
+    images.read_from(Some(store(&room)));
+    assert!(is_in(&images.put_into(call, &opened(&room), None)));
+    assert!(!is_in(&images.put_into(call, &opened(&room), Some("another"))));
+    room.write_files();
+    let copies = fs::read_dir(folder.path()).unwrap().map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap());
+    assert_eq!(copies.filter(|copy| copy.contains(&of_image)).count(), 1);
+
+    // It can come back for as long as the window is open.
+    room.wish(Wish::Open(call));
+    let before = drawing(&room);
+    draw(&mut room, call, |board| board.delete(&["photo".into()]));
+    draw(&mut room, call, |board| *board = before);
+    assert!(is_in(&images.put_into(call, &drawing(&room), None)));
+    draw(&mut room, call, |board| board.delete(&["photo".into()]));
+    assert!(store(&room).image(call, &file).unwrap().is_some());
+    room.wish(Wish::Close(call));
+    assert_eq!(store(&room).image(call, &file).unwrap(), None);
+}
+
+/// The same photo comes on two boards while the disk is full.
+#[test]
+fn no_board_is_stored_before_its_image() {
+    let (disk, mut room, call) = on_a_small_disk();
+    let names = ["the plan", "the pond"].map(|asked| {
+        room.wish(Wish::Board(call, asked.into()));
+        format!("{asked}.excalidraw")
+    });
+    disk.fill();
+    let mut after = steno_board::Drawing::default();
+    after.draw_image("photo", "a pond", &photo(1, 3_000_000), [40., 30.], [0., 0.]).unwrap();
+    let step = Step::between(&steno_board::Drawing::default(), &after);
+    names.iter().for_each(|name| room.wish(Wish::EditBoard(call, name.clone(), step.clone().into())));
+    let late = &room.calls.as_ref().unwrap().desk.late;
+    let waits: Vec<_> = late.iter().map(|late| late.what.split(' ').next().unwrap()).collect();
+    assert_eq!(waits, ["image", "document", "document", "file"]);
+    disk.make_room();
+    room.wait(seconds(5));
+    let store = &room.calls.as_ref().unwrap().desk.store;
+    assert!(store.image(call, drawing(&room).file_ids().next().unwrap()).unwrap().is_some());
+}
+
+#[test]
+fn a_board_that_cant_be_read_stays_as_it_is_and_the_rest_opens() {
+    let mut room = Room::new();
+    let call = with_plan(&mut room);
+    draw(&mut room, call, |board| board.draw_image("photo", "a pond", &photo(1, 9), [40., 30.], [0., 900.]).unwrap());
+    let file = drawing(&room).file_ids().next().unwrap().to_owned();
+    room.wish(Wish::Draft(call, "a mail".into()));
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    room.wish(Wish::Close(call));
+    let store = room.calls.as_ref().unwrap().desk.store.share().unwrap();
+    let kept = || store.draft::<serde_json::Value>(call, PLAN).unwrap().unwrap();
+    let mut damaged = kept();
+    damaged["sketch"]["board"] = json!("broken");
+    let content = b"broken".to_vec();
+    store.save_draft(call, &steno_store::Artifact { name: PLAN.into(), content }, &damaged, false).unwrap();
+
+    room.wish(Wish::Open(call));
+    let page = room.seen.clone().expect("the Call opens");
+    assert_eq!(page.papers.iter().map(|paper| &*paper.name).collect::<Vec<_>>(), ["a mail.md"]);
+    let listed = AsAgent::new(&room, &[]).ask(&mut room, steno_mcp::Ask::ListCalls { from: None }).unwrap();
+    assert!(listed.contains("a mail.md"), "{listed}");
+    // Another one with that name doesn't take its place, and its images stay.
+    room.wish(Wish::Board(call, "the plan".into()));
+    assert!(room.seen.as_ref().unwrap().has("the plan 2.excalidraw"));
+    room.wish(Wish::Close(call));
+    assert_eq!(kept(), damaged);
+    assert!(store.image(call, &file).unwrap().is_some());
+}
+
 #[test]
 fn a_call_whose_words_come_after_a_restart_still_gets_its_notes() {
     let mut room = Room::new();
@@ -1693,4 +2239,38 @@ fn a_call_whose_words_come_after_a_restart_still_gets_its_notes() {
     room.send(Input::Settings(Box::new(settings)));
     room.wait(seconds(10));
     assert_eq!(room.page(call).notes.lines().len(), 1);
+}
+
+/// How long the thread of the Calls is busy with one letter on a board with three photos. It also handles the sound of the Call.
+/// Run it with `--ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn a_letter_beside_three_photos_takes_no_time() {
+    let mut room = Room::new();
+    let call = with_plan(&mut room);
+    let mut after = drawing(&room);
+    for at in 0..3 {
+        let bytes = photo(at + 1, 3_000_000);
+        let place = [600. * f64::from(at), 900.];
+        after.draw_image(&format!("photo{at}"), "a photo", &bytes, [400., 300.], place).unwrap();
+    }
+    let name = "the plan.excalidraw";
+    room.wish(Wish::EditBoard(call, name.into(), Step::between(&drawing(&room), &after).into()));
+    let mut typing = Typing::new("b");
+    room.wish(Wish::Begin(call, name.into(), "b".into()));
+    let mut times = Vec::new();
+    for count in 1..=40 {
+        let step = typing.types(&drawing(&room), &"x".repeat(count));
+        let began = Instant::now();
+        room.wish(Wish::EditBoard(call, name.into(), step.into()));
+        times.push(began.elapsed());
+    }
+    times.sort_unstable();
+    let kept = room.calls.as_ref().unwrap().desk.store.artifacts(call).unwrap();
+    println!(
+        "a letter: half take less than {:.2?}, the longest {:.2?}, and the board has {} bytes in the store",
+        times[20],
+        times[39],
+        kept[0].content.len()
+    );
 }

@@ -2,7 +2,7 @@
 //!
 //! `--demo call` is a Call that runs. These show it at other moments: `call-start`, `call-muted`, `call-lost`,
 //! `call-forbidden`, `call-full`, `call-small`, `call-ending`, `call-tidying`, `call-done`, `call-unfinished`, `call-draft`, `call-writing`,
-//! `call-failed`, `call-board`, `call-drawing` and `call-no-model`. `call-long` has two hours, and more words every moment.
+//! `call-failed`, `call-board`, `call-studio`, `call-drawing` and `call-no-model`. `call-long` has two hours, and more words every moment.
 use crate::{
     calls::{Change, Page, Paper, Sheet, Wish, Work},
     change_call,
@@ -11,14 +11,18 @@ use crate::{
 };
 use gpui_kit::{App, Entity};
 use serde_json::json;
-use std::time::{Duration, SystemTime};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, SystemTime},
+};
+use steno_board::{Board, Drawing};
 use steno_core::word_lists::WordLists;
 use steno_core::{
     SAMPLE_RATE,
     call::{Lost, MutedBy, Phase, Room, Status, Trouble},
     transcript::{Checkpoint, SourceId, SpeakerId, Turn, TurnChange, TurnId, Update},
 };
-use steno_notes::{Draft, Kind, Notes, Said, Whiteboard};
+use steno_notes::{Draft, Kind, Notes, Said, Sketch};
 use steno_store::{CallId, Gap, Source, Speakers};
 
 const OWNER: u32 = 0;
@@ -124,6 +128,7 @@ fn empty(id: CallId, title: &str, took: u64) -> Page {
         gaps: Vec::new(),
         notes: Notes::default(),
         papers: Vec::new(),
+        unread: Vec::new(),
         status: None,
         is_late: false,
         wants_notes: false,
@@ -189,12 +194,61 @@ fn paper(text: &str, work: Work) -> Paper {
         work,
         steps: 0,
         written: None,
+        own: BTreeMap::new(),
     }
+}
+
+/// A board of the owner's own hand, with one of everything that a model doesn't draw.
+fn studio() -> Drawing {
+    use steno_board::{Color, Fill, Line, Look, Pen, Rect, Weight};
+    let mut drawing = Drawing::default();
+    let look = |color: Color, fill: Fill| Look { color: Some(color), fill: Some(fill), ..Look::default() };
+    drawing.draw("pump", steno_board::Kind::Box, Rect::new([0., 0.], [180., 80.]));
+    drawing.write("pump", "Pump");
+    drawing.look(&["pump".into()], look(Color::Violet, Fill::Lines));
+    drawing.draw("pond", steno_board::Kind::Ellipse, Rect::new([330., 150.], [240., 130.]));
+    drawing.write("pond", "The pond, one meter deep");
+    drawing.look(&["pond".into()], look(Color::Blue, Fill::Lines));
+    drawing.draw("dry", steno_board::Kind::Diamond, Rect::new([20., 180.], [140., 110.]));
+    drawing.write("dry", "Dry?");
+    drawing.look(&["dry".into()], look(Color::Orange, Fill::Solid));
+    drawing.connect("hose", ["pump", "pond"]);
+    drawing.corner(&["hose".into()], true);
+    drawing.look(&["hose".into()], Look { weight: Some(Weight::Bold), ..Look::default() });
+    drawing.connect("asks", ["pump", "dry"]);
+    drawing.look(&["asks".into()], Look { line: Some(Line::Dashed), ..Look::default() });
+    // Whatever is in the frame when it moves belongs to it.
+    drawing.draw("shed", steno_board::Kind::Group, Rect::new([-40., -50.], [260., 380.]));
+    drawing.write("shed", "Shed");
+    drawing.shift(&["pump".into(), "dry".into()], [0., 0.]);
+    // A wave around the pond, as a hand draws it.
+    let wave = |at: usize| {
+        let angle = at as f64 / 14.;
+        let wobble = 8. * (angle * 7.).sin();
+        [450. + (150. + wobble) * angle.cos(), 215. + (95. + wobble) * angle.sin()]
+    };
+    let mut pen = Pen::new(Weight::Medium, wave(0), None);
+    (1..80).for_each(|at| pen.pull(wave(at), None));
+    pen.lift(&mut drawing, "wave");
+    drawing.look(&["wave".into()], Look { color: Some(Color::Green), ..Look::default() });
+    let photo = r##"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420"><defs><linearGradient id="a" x2="0" y2="1">
+        <stop stop-color="#ffb36b"/><stop offset="1" stop-color="#7fb7e6"/></linearGradient></defs>
+        <rect width="640" height="420" fill="url(#a)"/><circle cx="470" cy="150" r="46" fill="#fff3c4"/>
+        <path d="M0,300 Q160,190 330,290 T640,260 V420 H0Z" fill="#3f7a52"/>
+        <path d="M0,350 Q200,290 400,350 T640,330 V420 H0Z" fill="#28563a"/></svg>"##;
+    if let Some(photo) = crate::picture::png(photo, 1.) {
+        let _ = drawing.draw_image("photo", "The garden", &photo, [640., 420.], [820., 60.]);
+        drawing.pull(&["photo".into()], steno_board::Grip::Size([1, 1]), [[0.; 2], [-200., -130.]], Default::default());
+        drawing.turn(&["photo".into()], 0.12);
+    }
+    drawing.draw_text("note", "ask Noor about the fish", [640., 300.]);
+    drawing.turn(&["note".into()], -0.15);
+    drawing
 }
 
 /// A whiteboard as a model draws it, with everything in the place that the real one gets.
 fn board(work: Work) -> Paper {
-    let mut board = Whiteboard::new("how the water gets to the beds");
+    let mut board = Sketch::new("how the water gets to the beds");
     let said = Said { turn: TurnId { source: SourceId(OWNER), number: 0 }, start: 0, speaker: "You", text: "Water." };
     let lists = WordLists::default();
     let call = steno_notes::Call { turns: &[said], lists: &lists, language: None, room: 4_096 };
@@ -221,11 +275,27 @@ fn board(work: Work) -> Paper {
     let answer = json!({ "boxes": boxes, "arrows": arrows, "remove": [] }).to_string();
     let request = board.next(&call, &Notes::default()).expect("something was said");
     board.take(&request, &answer).expect("a good answer");
-    let name = "how the water gets to the beds.canvas".into();
-    Paper { name, sheet: Sheet::Board(Box::new(board)), hidden: Vec::new(), work, steps: 0, written: None }
+    let name = "how the water gets to the beds.excalidraw".into();
+    Paper {
+        name,
+        sheet: Sheet::Board(Box::new(board)),
+        hidden: Vec::new(),
+        work,
+        steps: 0,
+        written: None,
+        own: BTreeMap::new(),
+    }
 }
 
 const MAIL: &str = "# The garden\n\nHi Sam,\n\nThis is what we decided:\n\n- The beds go **along the wall**, so the path stays free.\n- I order larch for three beds before Friday.\n- The pond waits until next year.\n\nCould you keep track of the sun in that corner every weekend?\n";
+
+/// One with a whiteboard and nothing else to do.
+#[cfg(test)]
+pub fn page_with_board() -> Page {
+    let mut page = garden(CallId(1), "Garden plans");
+    page.papers = vec![board(Work::Done)];
+    page
+}
 
 /// The Call with this number, as Home opens it.
 fn page(id: CallId) -> Page {
@@ -287,6 +357,11 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
                 "-writing" => paper("", Work::Runs),
                 _ => paper("", Work::Failed),
             }];
+        }
+        "studio" => {
+            page = garden(CallId(1), "Garden plans");
+            let sheet = Sheet::Board(Box::new(Sketch::on("the pond", Board::new(studio()))));
+            page.papers = vec![Paper { sheet, name: "the pond.excalidraw".into(), ..board(Work::Done) }];
         }
         "board" | "drawing" => {
             page = garden(CallId(1), "Garden plans");
@@ -423,27 +498,28 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
                 hidden: Vec::new(),
                 work: Work::Runs,
                 steps: 0,
+                own: BTreeMap::new(),
                 written: None,
             };
-            change_call(call, Change::Paper(new.clone()), cx);
+            change_call(call, Change::Paper(new.clone().into()), cx);
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 cx.update(|cx| {
-                    change_call(call, Change::Paper(Paper { name: new.name, ..paper(MAIL, Work::Done) }), cx)
+                    change_call(call, Change::Paper(Box::new(Paper { name: new.name, ..paper(MAIL, Work::Done) })), cx)
                 });
             })
             .detach();
         }
         Wish::Board(call, asked) => {
-            let new = Paper { name: format!("{asked}.canvas"), ..board(Work::Done) };
-            change_call(call, Change::Paper(new), cx);
+            let new = Paper { name: format!("{asked}.excalidraw"), ..board(Work::Done) };
+            change_call(call, Change::Paper(new.into()), cx);
         }
         Wish::EditDraft(call, name, text) => edit_paper(
             call,
             &name,
             |paper| {
                 if let Sheet::Document(draft) = &mut paper.sheet {
-                    draft.edit(&text);
+                    draft.type_in(&text);
                 }
             },
             cx,
@@ -453,8 +529,20 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             &name,
             |paper| {
                 if let Sheet::Board(board) = &mut paper.sheet {
-                    let _ = step.apply_to(board);
+                    board.edit(&step);
                     paper.steps += 1;
+                }
+            },
+            cx,
+        ),
+        Wish::Begin(call, name, id) => edit_paper(call, &name, |paper| paper.begin(&id), cx),
+        Wish::End(call, name) => edit_paper(call, &name, Paper::end, cx),
+        Wish::HoldBoard(call, name, ids) => edit_paper(
+            call,
+            &name,
+            |paper| {
+                if let Sheet::Board(board) = &mut paper.sheet {
+                    board.hold(&ids);
                 }
             },
             cx,
@@ -463,7 +551,7 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             let paper = shown(call, cx).and_then(|page| page.papers.into_iter().find(|paper| paper.name == name));
             paper.into_iter().for_each(|paper| change_call(call, Change::NoPaper(Box::new(paper)), cx));
         }
-        Wish::KeepDraft(call, paper) => change_call(call, Change::Paper(*paper), cx),
+        Wish::KeepDraft(call, paper) => change_call(call, Change::Paper(paper), cx),
         Wish::DraftAgain(call, name) => edit_paper(call, &name, |paper| paper.work = Work::Runs, cx),
     }
 }
@@ -479,5 +567,5 @@ fn edit_paper(call: CallId, name: &str, edit: impl FnOnce(&mut Paper), cx: &mut 
     let paper = page.and_then(|page| page.read(cx).papers.iter().find(|paper| paper.name == name).cloned());
     let Some(mut paper) = paper else { return };
     edit(&mut paper);
-    change_call(call, Change::Paper(paper), cx);
+    change_call(call, Change::Paper(paper.into()), cx);
 }

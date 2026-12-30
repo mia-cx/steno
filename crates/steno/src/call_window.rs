@@ -2,7 +2,6 @@
 //!
 //! It draws from a [`Page`] of its own, which the Engine keeps up to date with every [`Change`].
 mod board;
-mod drawing;
 mod notes;
 mod paper;
 #[cfg(test)]
@@ -106,6 +105,8 @@ use pane;
 
 impl EventEmitter<Change> for Page {}
 
+type Finish = Box<dyn Fn(&mut App)>;
+
 pub struct CallWindow {
     steno: Steno,
     page: Entity<Page>,
@@ -117,6 +118,8 @@ pub struct CallWindow {
     notes: Entity<NotesPane>,
     /// The documents and the whiteboards, by their names.
     papers: BTreeMap<String, (PanelId, FocusHandle)>,
+    /// Lets each of those send what the owner is in the middle of.
+    finishes: Vec<Finish>,
     /// What the next document or whiteboard should be, while the owner types it.
     asking: Option<Entity<InputState>>,
     saving: Option<Task<()>>,
@@ -186,6 +189,7 @@ impl CallWindow {
             transcript,
             notes,
             papers: BTreeMap::new(),
+            finishes: Vec::new(),
             asking: None,
             saving: None,
             deleted: None,
@@ -215,6 +219,11 @@ impl CallWindow {
         cx.notify();
     }
 
+    /// The window closes. Whatever the owner is in the middle of goes to the Engine now.
+    pub fn finish(&mut self, cx: &mut Context<Self>) {
+        self.finishes.iter().for_each(|finish| finish(cx));
+    }
+
     /// Stacks every document and whiteboard that has no pane yet on the Notes.
     fn add_papers(&mut self, is_shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         let papers = self.page.read(cx).papers.iter().map(|paper| (paper.name.clone(), paper.sheet.board().is_some()));
@@ -225,9 +234,13 @@ impl CallWindow {
             let (steno, page) = (self.steno.clone(), self.page.clone());
             let (id, focus, pane) = if is_board {
                 let pane = cx.new(|cx| BoardPane::new(steno, page, name.clone(), cx));
+                let weak = pane.downgrade();
+                self.finishes.push(Box::new(move |cx| drop(weak.update(cx, |pane, cx| pane.finish_all(cx)))));
                 (PanelId::from(pane.entity_id()), focus_of(&pane, cx), panel_handle(pane))
             } else {
                 let pane = cx.new(|cx| PaperPane::new(steno, page, name.clone(), cx));
+                let weak = pane.downgrade();
+                self.finishes.push(Box::new(move |cx| drop(weak.update(cx, |pane, cx| pane.finish(cx)))));
                 (PanelId::from(pane.entity_id()), focus_of(&pane, cx), panel_handle(pane))
             };
             let notes = PanelId::from(self.notes.entity_id());
@@ -681,6 +694,7 @@ fn layout(kept: &PanelState, known: &BTreeMap<&str, Arc<dyn PanelView>>, cx: &Ap
 pub fn bind_keys(cx: &mut App) {
     transcript::bind_keys(cx);
     board::bind_keys(cx);
+    paper::bind_keys(cx);
     let here = Some("Call");
     cx.bind_keys([
         KeyBinding::new("ctrl-cmd-left", MoveLeft, here),

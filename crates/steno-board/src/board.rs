@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::{
     drawing::{Drawing, WIDTH},
     hand::Color,
+    image::File,
     shape::Rect,
     step::{Step, same_but},
     thing::{Kind, Thing},
@@ -44,6 +45,18 @@ pub struct Board {
     /// Whether they threw everything away, and did nothing else since.
     is_emptied: bool,
     id_count: u32,
+    /// Goes up with every change, whoever made it.
+    #[serde(default)]
+    revision: u64,
+}
+
+/// Why a board doesn't take a step that was worked out on a copy of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// Somebody changed the board since that copy.
+    IsOlder,
+    /// The owner is busy with something of it right now.
+    IsBusy,
 }
 
 /// What an agent can decide about a thing, as long as the owner didn't.
@@ -137,8 +150,10 @@ pub struct Outcome {
 }
 
 /// A change on its way.
-struct Work {
+struct Work<'a> {
     agent: Agent,
+    /// The board that the agent's names are about, when that isn't this one.
+    seen: Option<&'a Board>,
     /// The ids behind the names that the agent uses.
     named: HashMap<String, String>,
     homeless: Vec<Homeless>,
@@ -168,6 +183,30 @@ impl Board {
         &self.drawing
     }
 
+    /// Two copies of a board with the same number are the same.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The drawing without what the owner is still writing, for whoever only gets what is done.
+    pub fn settled(&self) -> Drawing {
+        let mut drawing = self.drawing.clone();
+        if let Some([id, before]) = &self.typing {
+            let is_new_text = before.is_empty() && drawing.thing(id).is_some_and(|thing| thing.kind() == Kind::Text);
+            if is_new_text {
+                drawing.delete(std::slice::from_ref(id));
+            } else if before != drawing.words(id) {
+                drawing.write(id, before);
+            }
+        }
+        drawing
+    }
+
+    /// Takes the images out, for whoever keeps those somewhere else. Their places stay.
+    pub fn take_files(&mut self) -> Vec<(String, File)> {
+        self.drawing.take_files()
+    }
+
     /// Whether the owner cleared the board. No agent draws on it by itself then, until the owner does something on it.
     pub fn is_emptied(&self) -> bool {
         self.is_emptied
@@ -183,21 +222,74 @@ impl Board {
         self.typing.as_ref().filter(|[typing, _]| typing == id).map_or(self.drawing.words(id), |[_, before]| before)
     }
 
+    /// The same board as somebody else may see it: with other texts, and without what is in its images. `words` gets the id of a
+    /// thing and its text, as from [`Self::words`]. What the owner decided and is busy with stays, so whatever [`Self::change`]
+    /// does and says on this copy gives nothing away that isn't in the texts.
+    pub fn with_words(&self, mut words: impl FnMut(&str, &str) -> String) -> Self {
+        let mut copy = Self { removed: Vec::new(), ..self.clone() };
+        copy.drawing.take_files();
+        for thing in self.drawing.things().filter(|thing| thing.holder().is_none()) {
+            let (id, old) = (thing.id(), self.words(thing.id()));
+            let new = if old.is_empty() { String::new() } else { words(id, old) };
+            if new != self.drawing.words(id) {
+                copy.drawing.write(id, &new);
+            }
+            if let Some([_, before]) = copy.typing.as_mut().filter(|[typing, _]| typing == id) {
+                *before = new;
+            }
+        }
+        copy
+    }
+
+    /// Takes over a step that an agent worked out on a copy, because somebody asked it to. That copy had this `revision`. On a
+    /// newer board the step could undo what somebody did meanwhile, or use an id that is taken by now.
+    pub fn take(&mut self, step: &Step, revision: u64) -> Result<(), Refused> {
+        if revision != self.revision {
+            return Err(Refused::IsOlder);
+        }
+        if step.ids().any(|id| self.is_busy(self.drawing.thing(id).and_then(Thing::holder).unwrap_or(id))) {
+            return Err(Refused::IsBusy);
+        }
+        self.decide(step, true, self.typing.clone());
+        Ok(())
+    }
+
+    /// The owner begins to write in this thing, and nobody else touches it until [`Self::end`]. What they write counts as one
+    /// change then. Before that, everybody else gets the text from now.
+    pub fn begin(&mut self, id: &str) {
+        self.end();
+        self.typing = Some([id.to_owned(), self.drawing.words(id).to_owned()]);
+        self.revision += 1;
+    }
+
+    /// The owner is done writing. Nothing else ends it.
+    pub fn end(&mut self) {
+        if self.typing.is_some() {
+            self.decide(&Step::default(), false, None);
+        }
+    }
+
+    /// Whether the owner writes in something.
+    pub fn is_written_in(&self) -> bool {
+        self.typing.is_some()
+    }
+
     /// The owner holds these with the mouse, until this gets an empty list. No agent touches them meanwhile.
     pub fn hold(&mut self, ids: &[String]) {
         self.held = self.drawing.together(ids);
     }
 
-    /// Takes over what the owner did. While they type, only the whole edit counts as a change.
+    /// Takes over what the owner did.
     pub fn edit(&mut self, step: &Step) {
-        self.decide(step, false);
+        self.decide(step, false, self.typing.clone());
     }
 
     /// Does a step that counts as the owner's own, also when an agent did it because somebody asked for it.
-    fn decide(&mut self, step: &Step, is_asked: bool) {
+    fn decide(&mut self, step: &Step, is_asked: bool, typing: Option<[String; 2]>) {
         let old = self.drawing.clone();
         step.apply(&mut self.drawing);
-        let typed = std::mem::replace(&mut self.typing, step.typing.clone());
+        self.revision += 1;
+        let typed = std::mem::replace(&mut self.typing, typing);
         let new = &self.drawing;
         let before = |id: &str| match &typed {
             Some([typed, text]) if typed == id => text.clone(),
@@ -225,10 +317,17 @@ impl Board {
                 self.removed.push(text);
             }
         }
-        let is_cleared = new.is_empty() && !old.is_empty();
+        // A new text that nobody wrote in was never there for anybody.
+        let is_nothing = |thing: &Thing| {
+            thing.kind() == Kind::Text
+                && typed.as_ref().is_some_and(|[id, before]| id == thing.id() && before.is_empty())
+        };
+        let is_cleared = new.is_empty() && !old.things().all(is_nothing);
         // What only lost an arrow or its group wasn't drawn by anybody.
+        // A text that somebody still writes may go away empty, so that counts when they are done.
         let is_drawn = |id: &&str| match (old.thing(id), new.thing(id)) {
-            (Some(was), Some(thing)) => !same_but(was, thing, &["frameId"]) || old.words(id) != new.words(id),
+            (_, Some(thing)) if thing.kind() == Kind::Text && !is_done(id) => false,
+            (Some(was), Some(thing)) => !same_but(was, thing, &["frameId"]) || before(id) != new.words(id),
             (None, thing) => thing.is_some(),
             _ => false,
         };
@@ -300,7 +399,7 @@ impl Board {
     }
 
     /// Whether an agent can decide this about a thing. The outcome says why not, or what of the owner's it is.
-    fn may(&self, work: &mut Work, name: &str, id: &str, what: Trait) -> bool {
+    fn may(&self, work: &mut Work<'_>, name: &str, id: &str, what: Trait) -> bool {
         let field = what.name();
         if self.is_busy(id) {
             work.outcome.refused.push(format!("{name} keeps its {field}, because the owner is busy with it right now"));
@@ -390,10 +489,75 @@ impl Board {
 
     /// Does what an agent wants. One that draws by itself only gets what the owner has no other opinion on, and nobody touches
     /// what the owner is busy with. Boxes without a place get a free one, and nothing else moves for that.
-    pub fn change(&mut self, agent: Agent, Change { boxes, arrows, remove }: Change) -> Outcome {
+    pub fn change(&mut self, agent: Agent, change: Change) -> Outcome {
+        self.do_change(agent, change, None)
+    }
+
+    /// The same for an agent that somebody asked, when the board isn't the one any more that it had `seen`. Its names are about
+    /// that one, so any other name means something new, also when something here got that name since.
+    ///
+    /// When somebody changed what it names, nothing happens. Then this says what is different now, in words for the agent.
+    pub fn change_since(&mut self, seen: &Self, change: Change) -> Result<Outcome, Vec<String>> {
+        let touched = self.touched(seen, &change);
+        if touched.is_empty() { Ok(self.do_change(Agent::Asked, change, Some(seen))) } else { Err(touched) }
+    }
+
+    /// What is different about everything that this change names.
+    fn touched(&self, seen: &Self, change: &Change) -> Vec<String> {
+        let arrow = |from: &str, to: &str| {
+            let ends = seen.meant(from).zip(seen.meant(to))?;
+            let of = |board: &Self| Some(board.drawing.arrow([&ends.0, &ends.1])?.id().to_owned());
+            of(seen).or(of(self))
+        };
+        let group = |name: &str| {
+            let of = |board: &Self| Some(board.drawing.groups(name).next()?.id().to_owned());
+            of(seen).or(of(self)).filter(|_| !words(name).is_empty())
+        };
+        let mut named: Vec<(String, Option<String>)> = Vec::new();
+        for BoxChange { id, text, group: of, .. } in &change.boxes {
+            named.push((id.clone(), seen.meant(id)));
+            // A box with this text would be the one that it means.
+            named.extend(text.iter().map(|text| (text.clone(), seen.meant(text))));
+            named.extend(of.iter().map(|name| (name.clone(), group(name))));
+        }
+        for ArrowChange { from, to, .. } in &change.arrows {
+            named.extend([from, to].map(|name| (name.clone(), seen.meant(name))));
+            named.push((format!("{from}>{to}"), arrow(from, to)));
+        }
+        for name in &change.remove {
+            let id = name.split_once('>').map_or_else(|| seen.meant(name), |(from, to)| arrow(from, to));
+            named.push((name.clone(), id));
+        }
+        let mut touched = Vec::new();
+        for (name, id) in named {
+            let Some(id) = id else { continue };
+            let why = match (seen.drawing.thing(&id), self.drawing.thing(&id)) {
+                (Some(_), None) => format!("{name} is gone"),
+                (None, _) => format!("{name} is there now"),
+                (Some(_), Some(_)) if seen.words(&id) != self.words(&id) => {
+                    format!("{name} says \"{}\" now", one_line(self.words(&id)))
+                }
+                (Some(was), Some(is)) if !same_but(was, is, &[]) => {
+                    format!("{name} looks different or is somewhere else now")
+                }
+                _ => continue,
+            };
+            if !touched.contains(&why) {
+                touched.push(why);
+            }
+        }
+        touched
+    }
+
+    /// The id that an agent means by a name.
+    fn named(&self, name: &str, work: &Work) -> Option<String> {
+        work.seen.unwrap_or(self).meant(name).filter(|id| self.drawing.thing(id).is_some())
+    }
+
+    fn do_change(&mut self, agent: Agent, Change { boxes, arrows, remove }: Change, seen: Option<&Self>) -> Outcome {
         let old = self.drawing.clone();
         let (named, homeless, outcome) = Default::default();
-        let mut work = Work { agent, named, homeless, outcome };
+        let mut work = Work { agent, seen, named, homeless, outcome };
         if agent == Agent::ByItself && self.is_emptied {
             let why = "the owner cleared the board, so nothing gets on it until they draw something";
             work.outcome.refused.push(why.into());
@@ -412,7 +576,7 @@ impl Board {
         let mut led = Vec::new();
         for ArrowChange { from, to, text } in arrows {
             let end = |name: &String| {
-                let known = work.named.get(name.trim()).cloned().or_else(|| self.meant(name));
+                let known = work.named.get(name.trim()).cloned().or_else(|| self.named(name, &work));
                 known.filter(|id| self.is_box(id) || homeless.iter().any(|new| new.thing.id() == id))
             };
             let refused = match (end(&from), end(&to)) {
@@ -457,18 +621,17 @@ impl Board {
         // Again, as any other step.
         self.drawing = old;
         match agent {
-            Agent::ByItself => outcome.step.apply(&mut self.drawing),
-            Agent::Asked => {
-                // The owner goes on typing.
-                let mut step = outcome.step.clone();
-                step.typing = self.typing.clone();
-                self.decide(&step, true);
+            _ if outcome.step.is_empty() => {}
+            Agent::ByItself => {
+                outcome.step.apply(&mut self.drawing);
+                self.revision += 1;
             }
+            Agent::Asked => self.decide(&outcome.step, true, self.typing.clone()),
         }
         outcome
     }
 
-    fn change_box(&mut self, new: BoxChange, work: &mut Work) {
+    fn change_box(&mut self, new: BoxChange, work: &mut Work<'_>) {
         let name = new.id.trim().to_owned();
         let text = new.text.as_deref().map(one_line);
         let is_away = |text: &str| work.agent == Agent::ByItself && self.is_removed(text);
@@ -485,8 +648,8 @@ impl Board {
             work.outcome.refused.push(format!("{name} needs both x and y for a place"));
         }
         let place = place.filter(|_| words(&wants).is_empty());
-        let given = work.named.get(&name).cloned().or_else(|| self.drawing.thing(&name).map(|_| name.clone()));
-        let given = given.or_else(|| self.meant(&name).filter(|_| name.len() >= NAME));
+        let known = || self.named(&name, work).filter(|id| *id == name || name.len() >= NAME);
+        let given = work.named.get(&name).cloned().or_else(known);
         let is_group = |id: &str| self.drawing.thing(id).is_some_and(|thing| thing.kind() == Kind::Group);
         if given.as_ref().is_some_and(|id| self.drawing.thing(id).is_some() && !self.is_box(id) && !is_group(id)) {
             return work.outcome.refused.push(format!("{name} isn't a box"));
@@ -497,6 +660,7 @@ impl Board {
         // only two when they are in two groups. One without a group goes into the one that is named now.
         let there = self.drawing.things().filter(|thing| self.is_box(thing.id()));
         let there = there.filter(|thing| is_same(self.drawing.words(thing.id())));
+        let there = there.filter(|thing| work.seen.is_none_or(|seen| is_same(seen.drawing.words(thing.id()))));
         let there = there.filter(|thing| {
             let group = self.group_of(thing);
             group.is_empty() || words(&wants).is_empty() || group == words(&wants)
@@ -594,7 +758,7 @@ impl Board {
             // What is grouped with it goes along, so all of that has to be free.
             let mut all = self.drawing.together(std::slice::from_ref(&id));
             all.sort_by_key(|other| !self.is_busy(other));
-            let may = |work: &mut Work, other: &String| {
+            let may = |work: &mut Work<'_>, other: &String| {
                 self.may(work, if *other == id { &name } else { self.name(other) }, other, Trait::Place)
             };
             if (by != [0., 0.] || leaves) && all.iter().all(|other| may(work, other)) {
@@ -682,13 +846,13 @@ impl Board {
     }
 
     /// Removes a box with its arrows, or one arrow.
-    fn remove(&mut self, name: &str, work: &mut Work) {
+    fn remove(&mut self, name: &str, work: &mut Work<'_>) {
         let id = match name.split_once('>') {
             Some((from, to)) => {
-                let ends = self.meant(from).zip(self.meant(to));
+                let ends = self.named(from, work).zip(self.named(to, work));
                 ends.and_then(|(from, to)| Some(self.drawing.arrow([&from, &to])?.id().to_owned()))
             }
-            None => self.meant(name),
+            None => self.named(name, work),
         };
         let is_whole = |id: &String| self.drawing.thing(id).is_some_and(|thing| thing.holder().is_none());
         let Some(id) = id.filter(is_whole) else {

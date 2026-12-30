@@ -1,4 +1,4 @@
-//! Every Call as a Markdown file and its whiteboards as canvas files, in a folder of the owner's.
+//! Every Call as a Markdown file and its whiteboards as Excalidraw files, in a folder of the owner's.
 //!
 //! These are copies of what the store has. The folder can be on a full disk or on a server that doesn't answer, so every
 //! folder has a thread and a connection of its own, and nobody waits for them.

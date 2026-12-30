@@ -130,7 +130,9 @@ fn a_whiteboard_from_before_becomes_a_board() {
     let members: Vec<_> =
         drawing.members("g").filter(|thing| thing.holder().is_none()).map(|thing| thing.id()).collect();
     assert_eq!((members, drawing.thing("a").unwrap().is_filled()), (vec!["a", "b"], true));
-    assert_eq!(Drawing::from_canvas("no"), Err(Error::NotABoard));
+    for broken in ["no", "[]", "{\"nodes\": 7}", "{\"nodes\": [{\"text\": \"without an id\"}]}"] {
+        assert_eq!(Drawing::from_canvas(broken), Err(Error::NotABoard), "{broken}");
+    }
 }
 
 #[test]

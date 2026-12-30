@@ -51,7 +51,12 @@ impl Main {
     }
 
     fn agents(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = vec![self.switch("Let my agents read Calls and add documents", "", Switch::Agents, cx)];
+        let mut rows = vec![self.switch(
+            "Let my agents read Calls, add documents and draw on whiteboards",
+            "",
+            Switch::Agents,
+            cx,
+        )];
         let state = self.state(cx);
         let Some(key) = state.agent_key.as_ref().filter(|_| state.is_on(Switch::Agents)) else { return rows };
         rows.extend([Service::ClaudeCode, Service::Codex].map(|service| {

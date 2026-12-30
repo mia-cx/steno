@@ -107,4 +107,5 @@ fn file_id(bytes: &[u8]) -> String {
     format!("steno-{hash:032x}")
 }
 
-pub(crate) type File = Arc<Value>;
+/// An image as the file has it, with its bytes. Whoever keeps it somewhere else stores it as JSON.
+pub type File = Arc<Value>;

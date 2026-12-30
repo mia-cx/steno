@@ -8,7 +8,7 @@ use std::{
     process::{Command, Stdio},
     thread,
 };
-use steno_mcp::{Answer, Ask, KEY, NOT_THERE, OTHER_KEY, Question, serve};
+use steno_mcp::{Answer, Ask, KEY, NOT_THERE, OTHER_KEY, Part, Question, serve};
 
 /// Sends these messages, and gives the answers and what was asked of Steno.
 fn talk(messages: &[Value]) -> (Vec<Value>, Vec<Ask>) {
@@ -18,7 +18,8 @@ fn talk(messages: &[Value]) -> (Vec<Value>, Vec<Ask>) {
         asked.borrow_mut().push(ask.clone());
         match ask {
             Ask::Read { call: 7, .. } => Err("There is no Call 7.".to_owned()),
-            _ => Ok(vec!["one\ntwo".to_owned(), "the end".to_owned()]),
+            Ask::LookAtBoard { .. } => Ok(vec![Part::Png { png: "iVBOR".into() }]),
+            _ => Ok(vec!["one\ntwo".to_owned().into(), "the end".to_owned().into()]),
         }
     };
     serve(input.as_bytes(), &mut output, ask).unwrap();
@@ -39,18 +40,23 @@ fn an_agent_gets_the_tools_and_their_answers() {
         message(2, "tools/call", json!({ "name": "list_calls" })),
         message(3, "tools/call", json!({ "name": "read", "arguments": { "call": 7, "what": "notes" } })),
         message(4, "ping", json!({})),
+        message(5, "tools/call", json!({ "name": "look_at_board", "arguments": { "call": 1, "board": "a" } })),
     ]);
-    assert_eq!(answers.iter().map(|answer| answer["id"].as_i64().unwrap()).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+    assert_eq!(answers.iter().map(|answer| answer["id"].as_i64().unwrap()).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+    let picture = json!({ "type": "image", "data": "iVBOR", "mimeType": "image/png" });
+    assert_eq!(answers[5]["result"]["content"], json!([picture]));
     assert_eq!(answers[0]["result"]["protocolVersion"], "2025-06-18");
     let tools = answers[1]["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["list_calls", "read", "add_document"]);
-    assert!(tools.iter().all(|tool| tool["annotations"]["destructiveHint"] == false));
+    assert_eq!(names, ["list_calls", "read", "add_document", "change_board", "look_at_board"]);
+    let changes = |tool: &&Value| tool["annotations"]["destructiveHint"] == true;
+    assert_eq!(tools.iter().filter(changes).map(|tool| &tool["name"]).collect::<Vec<_>>(), ["change_board"]);
     assert_eq!(answers[2]["result"]["content"][0], json!({ "type": "text", "text": "one\ntwo" }));
     assert_eq!((&answers[2]["result"]["isError"], &answers[3]["result"]["isError"]), (&json!(false), &json!(true)));
     assert_eq!(answers[3]["result"]["content"][0]["text"], "There is no Call 7.");
     let read = Ask::Read { call: 7, what: "notes".into(), from: None };
-    assert_eq!(asked, [Ask::ListCalls { from: None }, read]);
+    let look = Ask::LookAtBoard { call: 1, board: "a".into() };
+    assert_eq!(asked, [Ask::ListCalls { from: None }, read, look]);
 }
 
 /// Steno never hears of these.
@@ -100,7 +106,7 @@ fn the_program_passes_a_question_on_with_its_key() {
         let (mut guest, _) = steno.accept().unwrap();
         let mut question = String::new();
         BufReader::new(&guest).read_line(&mut question).unwrap();
-        let answer: Answer = Ok(vec!["[]".into()]);
+        let answer: Answer = Ok(vec!["[]".to_owned().into()]);
         writeln!(guest, "{}", serde_json::to_string(&answer).unwrap()).unwrap();
         // The next one gets no answer.
         drop(steno.accept().unwrap());

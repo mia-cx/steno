@@ -1,11 +1,12 @@
 //! A Call as its window shows it. The Engine and the window each have one, and both change it with the same [`Change`]s.
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::SystemTime};
+use steno_board::Step;
 use steno_core::{
     call::Status,
     transcript::{SourceId, SpeakerId, Transcript, Turn, TurnChange, TurnId, Update},
 };
-use steno_notes::{Call, Draft, Notes, Request, Whiteboard};
+use steno_notes::{Call, Draft, Notes, Request, Sketch};
 use steno_redact::Kind;
 use steno_store::{CallId, Gap, Source, Speakers};
 
@@ -21,6 +22,8 @@ pub struct Page {
     pub gaps: Vec<Gap>,
     pub notes: Notes,
     pub papers: Vec<Paper>,
+    /// The names of those that can't be read. What the store has of them stays as it is.
+    pub unread: Vec<String>,
     /// `None` when there is nothing left to do.
     pub status: Option<Status>,
     /// Everything else is done, and the Notes come once there is a model for them.
@@ -44,6 +47,41 @@ pub struct Paper {
     pub steps: u64,
     /// An agent of the owner wrote it, so no model of Steno works on it.
     pub written: Option<Written>,
+    /// What agents wrote on a board: for each thing their own words, and the same with the real details. They get their own back
+    /// for as long as nobody changed that, as with a document.
+    pub own: BTreeMap<String, [String; 2]>,
+}
+
+/// While the owner writes in a document or on a board, nobody else touches that or sees what isn't done. It begins when the
+/// keyboard is in the text and ends when they are done, and nothing else ends it. For both kinds, that is only here.
+impl Paper {
+    /// `id` is the thing on a board.
+    pub fn begin(&mut self, id: &str) {
+        match &mut self.sheet {
+            Sheet::Document(draft) => draft.begin(),
+            Sheet::Board(board) => board.begin(id),
+        }
+    }
+
+    pub fn end(&mut self) {
+        match &mut self.sheet {
+            Sheet::Document(draft) => {
+                let before = draft.settled();
+                draft.end();
+                if draft.settled() != before {
+                    self.written.iter_mut().for_each(|written| written.text = None);
+                }
+            }
+            Sheet::Board(board) => board.end(),
+        }
+    }
+
+    pub fn is_written_in(&self) -> bool {
+        match &self.sheet {
+            Sheet::Document(draft) => draft.is_written_in(),
+            Sheet::Board(board) => board.board().is_written_in(),
+        }
+    }
 }
 
 /// A document in the words of the agent that wrote it. It only ever gets these back. In a text with the real details, it
@@ -59,19 +97,27 @@ pub struct Written {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sheet {
     Document(Draft),
-    Board(Box<Whiteboard>),
+    Board(Box<Sketch>),
 }
 
 impl Sheet {
-    /// The content of its file.
+    /// What the owner has now.
     pub fn text(&self) -> String {
         match self {
             Self::Document(draft) => draft.text(),
-            Self::Board(board) => board.canvas(),
+            Self::Board(board) => board.board().drawing().file(),
         }
     }
 
-    pub fn board(&self) -> Option<&Whiteboard> {
+    /// The content of its file, without what the owner is still writing.
+    pub fn settled(&self) -> String {
+        match self {
+            Self::Document(draft) => draft.settled(),
+            Self::Board(board) => board.board().settled().file(),
+        }
+    }
+
+    pub fn board(&self) -> Option<&Sketch> {
         match self {
             Self::Document(_) => None,
             Self::Board(board) => Some(board),
@@ -95,7 +141,7 @@ impl Sheet {
     pub fn take(&mut self, request: &Request, answer: &str, is_cut_off: bool) -> steno_notes::Result<()> {
         match self {
             Self::Document(draft) => draft.take(request, answer, is_cut_off),
-            Self::Board(board) => board.take(request, answer),
+            Self::Board(board) => board.take(request, answer).map(drop),
         }
     }
 }
@@ -118,9 +164,11 @@ pub enum Change {
     Gap(Gap),
     Notes(Box<Notes>),
     /// This one is new, or another version of the one with the same name.
-    Paper(Paper),
+    Paper(Box<Paper>),
     /// The owner deleted this one.
     NoPaper(Box<Paper>),
+    /// An agent did this on the board with this name, and the owner can take it back.
+    Drawn(String, Box<Step>),
     Title(String),
     Status(Option<Status>),
     Late(bool),
@@ -147,10 +195,12 @@ impl Page {
             }
             Change::Notes(notes) => self.notes = *notes,
             Change::Paper(paper) => match self.papers.iter_mut().find(|there| there.name == paper.name) {
-                Some(there) => *there = paper,
-                None => self.papers.push(paper),
+                Some(there) => *there = *paper,
+                None => self.papers.push(*paper),
             },
             Change::NoPaper(paper) => self.papers.retain(|there| there.name != paper.name),
+            // The board itself comes right after it.
+            Change::Drawn(..) => {}
             Change::Title(title) => self.title = title,
             Change::Status(status) => self.status = status,
             Change::Late(is_late) => self.is_late = is_late,
@@ -162,6 +212,11 @@ impl Page {
         if !speaker.is_open() && !self.people.contains(&speaker) {
             self.people.push(speaker);
         }
+    }
+
+    /// Whether a paper has this name.
+    pub fn has(&self, name: &str) -> bool {
+        self.papers.iter().map(|paper| &paper.name).chain(&self.unread).any(|there| there == name)
     }
 
     /// A turn that is finished, or still grows.

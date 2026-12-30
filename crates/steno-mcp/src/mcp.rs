@@ -1,5 +1,5 @@
 //! The Model Context Protocol, as far as a server with a few tools needs it: one JSON message on a line.
-use crate::{Answer, Ask, INSTRUCTIONS, tools};
+use crate::{Answer, Ask, INSTRUCTIONS, Part, tools};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
@@ -45,12 +45,16 @@ fn answer(line: &str, ask: impl Fn(&Ask) -> Answer) -> Option<Value> {
             let arguments = fields.get("arguments").filter(|fields| !fields.is_null()).unwrap_or(&nothing);
             match serde_json::from_value(json!({ "name": fields["name"], "arguments": arguments })) {
                 Ok(asked) => {
-                    let (texts, is_error) = match ask(&asked) {
-                        Ok(texts) => (texts, false),
-                        Err(why) => (vec![why], true),
+                    let (parts, is_error) = match ask(&asked) {
+                        Ok(parts) => (parts, false),
+                        Err(why) => (vec![Part::Text(why)], true),
                     };
-                    let texts: Vec<_> = texts.into_iter().map(|text| json!({ "type": "text", "text": text })).collect();
-                    json!({ "content": texts, "isError": is_error })
+                    let part = |part| match part {
+                        Part::Text(text) => json!({ "type": "text", "text": text }),
+                        Part::Png { png } => json!({ "type": "image", "data": png, "mimeType": "image/png" }),
+                    };
+                    let parts: Vec<_> = parts.into_iter().map(part).collect();
+                    json!({ "content": parts, "isError": is_error })
                 }
                 Err(error) => return Some(failed(id, WRONG_FIELDS, error.to_string())),
             }

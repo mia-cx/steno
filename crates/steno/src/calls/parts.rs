@@ -1,7 +1,8 @@
 //! Everything outside the Engine of a Call: the microphone and the app, the models and the window.
-use super::{Change, Input, Paper, step::Step};
+use super::{Change, Input, Paper};
 use serde_json::Value;
 use std::{path::PathBuf, time::SystemTime};
+use steno_board::Step;
 use steno_core::{
     call::{MutedBy, Phase},
     transcript::SourceId,
@@ -145,7 +146,7 @@ pub struct Now {
 }
 
 /// What the owner does in the window or the menu.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Wish {
     /// Records the microphone, and this app too when there is one: its bundle ID and its name.
     Start(Option<(String, String)>),
@@ -170,6 +171,12 @@ pub enum Wish {
     Board(CallId, String),
     /// What the owner did on the whiteboard with this name.
     EditBoard(CallId, String, Box<Step>),
+    /// They begin to write in a document, or in the thing with this id on a whiteboard.
+    Begin(CallId, String, String),
+    /// They are done with that.
+    End(CallId, String),
+    /// They hold these things on it with the mouse, until this comes with nothing.
+    HoldBoard(CallId, String, Vec<String>),
     /// Lets a model go on with it after a failure.
     DraftAgain(CallId, String),
     DeleteDraft(CallId, String),

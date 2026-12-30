@@ -1,4 +1,4 @@
-//! What a [`Draft`](crate::Draft) and a [`Whiteboard`](crate::Whiteboard) share.
+//! What a [`Draft`](crate::Draft) and a [`Sketch`](crate::Sketch) share.
 
 use std::{cmp::Reverse, collections::HashSet};
 

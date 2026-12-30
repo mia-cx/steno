@@ -8244,10 +8244,12 @@ name = "steno"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "dispatch2",
  "futures",
  "gpui-kit",
  "hound",
+ "image",
  "jiff 1.1.1",
  "libc",
  "markdown",
@@ -8257,6 +8259,7 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
+ "steno-board",
  "steno-core",
  "steno-mac",
  "steno-mcp",

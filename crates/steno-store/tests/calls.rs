@@ -419,8 +419,8 @@ fn notes_and_drafts_go_on_where_they_were() {
     assert_eq!(store.notes::<Vec<u32>>(call).unwrap(), None);
     store.save_notes(call, &[1, 2], &NotesText::default()).unwrap();
     let mail = |content: &str| Artifact { name: "mail.md".into(), content: content.into() };
-    store.save_draft(call, &mail("Hi"), &("asked", 1)).unwrap();
-    store.save_draft(call, &mail("Hi Sam"), &("asked", 2)).unwrap();
+    store.save_draft(call, &mail("Hi"), &("asked", 1), false).unwrap();
+    store.save_draft(call, &mail("Hi Sam"), &("asked", 2), false).unwrap();
     drop(store);
     let store = open(&folder);
     assert_eq!(store.notes::<Vec<u32>>(call).unwrap(), Some(vec![1, 2]));
@@ -566,4 +566,44 @@ fn nobody_is_sure_of_a_call_whose_state_is_changing() {
     assert!(!sure.is_sure(call), "it comes back after a doubt");
     sure.vouch(call, || true).unwrap();
     assert!(sure.is_sure(call));
+}
+
+/// A Call that is over.
+fn whole_call(store: &Store, title: &str) -> CallId {
+    let call = store.start_call(title, SystemTime::now()).unwrap();
+    store.stop_call(call, SystemTime::now()).unwrap();
+    store.complete_call(call).unwrap();
+    call
+}
+
+#[test]
+fn an_image_is_kept_once_and_goes_with_its_call() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = open(&folder);
+    let [call, other] = ["Plan", "Other"].map(|title| whole_call(&store, title));
+    for (call, name, content) in [(call, "a", "one"), (call, "a", "one"), (call, "b", "two"), (other, "a", "one")] {
+        store.save_image(call, name, content).unwrap();
+    }
+    assert_eq!(store.image(call, "a").unwrap().as_deref(), Some("one"));
+    store.keep_images(call, &["b".into()]).unwrap();
+    assert_eq!((store.image(call, "a").unwrap(), store.image(call, "b").unwrap()), (None, Some("two".into())));
+    assert!(store.image(other, "a").unwrap().is_some(), "each Call has its own");
+    store.delete_call(call).unwrap();
+    assert_eq!(store.image(call, "b").unwrap(), None);
+}
+
+#[test]
+fn a_draft_that_the_owner_was_writing_in_is_found() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder);
+    let calls = ["Plan", "Other"].map(|title| whole_call(&store, title));
+    let save = |call, name: &str, is_written_in| {
+        let artifact = Artifact { name: name.into(), content: Vec::new() };
+        store.save_draft(call, &artifact, &(), is_written_in).unwrap();
+    };
+    save(calls[0], "a.md", false);
+    ["a.md", "b.md"].iter().for_each(|name| save(calls[1], name, true));
+    assert_eq!(store.written_in().unwrap(), [calls[1]]);
+    ["a.md", "b.md"].iter().for_each(|name| save(calls[1], name, false));
+    assert_eq!(store.written_in().unwrap(), []);
 }

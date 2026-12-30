@@ -14,6 +14,7 @@ mod look;
 mod made_up;
 mod menu;
 mod models;
+mod picture;
 mod state;
 mod tab;
 mod texts;
@@ -213,8 +214,20 @@ fn open_call(page: calls::Page, cx: &mut App) {
     .detach_and_log_err(cx);
 }
 
+/// The Engine hears what the owner is in the middle of, before it hears that the window is gone.
+fn finish_call(call: CallId, cx: &mut App) {
+    let window = cx.global::<Running>().calls.get(&call).and_then(|open| open.window.clone());
+    window.into_iter().for_each(|(_, view)| view.update(cx, |view, cx| view.finish(cx)));
+}
+
+fn finish_calls(cx: &mut App) {
+    let calls: Vec<_> = cx.global::<Running>().calls.keys().copied().collect();
+    calls.into_iter().for_each(|call| finish_call(call, cx));
+}
+
 /// The Call goes on without its window.
 fn forget_call(call: CallId, cx: &mut App) {
+    finish_call(call, cx);
     cx.global_mut::<Running>().calls.remove(&call);
     let steno = cx.global::<Running>().steno.clone();
     steno.send(Action::Call(Wish::Close(call)), cx);
@@ -241,6 +254,8 @@ fn real(again: u32, cx: &mut App) -> Steno {
     let (inbox, input) = channel();
     let (window, mut updates) = mpsc::unbounded();
     let (answers, for_engine) = (inbox.clone(), gate.clone());
+    let images = calls::Images::default();
+    let for_store = images.clone();
     let tabs = channel();
     let for_tab = tabs.0.clone();
     // Goes away together with the Engine.
@@ -258,6 +273,7 @@ fn real(again: u32, cx: &mut App) -> Steno {
             tabs,
             answers,
             window,
+            for_store,
         );
         let memory = NSProcessInfo::processInfo().physicalMemory() >> 30;
         Engine::new(world, folders, keys, memory).run(&input);
@@ -266,7 +282,8 @@ fn real(again: u32, cx: &mut App) -> Steno {
     // restart, there are only some tenths of a second, and the next start makes the rest.
     let last = inbox.clone();
     let has_left = RefCell::new(Some(has_left));
-    cx.on_app_quit(move |_| {
+    cx.on_app_quit(move |cx| {
+        finish_calls(cx);
         let _ = last.send(Input::Quit { loses: true });
         let has_left = has_left.take();
         async move {
@@ -318,13 +335,14 @@ fn real(again: u32, cx: &mut App) -> Steno {
         }
     })
     .detach();
-    Steno::new(state, shown, move |action, _| {
+    let steno = Steno::new(state, shown, move |action, _| {
         // The moment of the click counts, and not the one when the Engine gets to it.
         if let Action::Call(wish) = &action {
             gate.hear(wish);
         }
         let _ = inbox.send(Input::Action(action));
-    })
+    });
+    steno.with_images(images)
 }
 
 /// Tells the Engine to finish. It can still need the main thread, to give the clipboard back.
@@ -395,7 +413,9 @@ fn ask_about(
 /// Quits once the last sound is kept and the text that is on its way has landed. The windows go at once.
 fn leave(cx: &mut App) {
     let Some(Leaves(engine, gate)) = cx.try_global::<Leaves>() else { return cx.quit() };
+    let (engine, gate) = (engine.clone(), gate.clone());
     gate.end();
+    finish_calls(cx);
     if engine.send(Input::Quit { loses: false }).is_err() {
         return cx.quit();
     }

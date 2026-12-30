@@ -159,7 +159,7 @@ fn answer(
     mut guest: &UnixStream,
     settings: &Settings,
     reading: &mut Reading,
-    is_still: impl Fn() -> bool + Send + 'static,
+    is_still: impl Fn() -> bool + Clone + Send + 'static,
 ) -> io::Result<()> {
     let question: Question = serde_json::from_slice(&line(guest)?)?;
     let answer: Answer = if !settings.key.as_ref().is_some_and(|key| is_same(key, &question.key)) {

@@ -26,6 +26,13 @@ use std::{
     path::Path,
     sync::Arc,
 };
+use steno_store::CallId;
+
+actions!(paper, [Done]);
+
+pub(super) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", Done, Some("DraftText"))]);
+}
 
 pub struct PaperPane {
     steno: Steno,
@@ -36,7 +43,7 @@ pub struct PaperPane {
     /// The last PDF didn't get to its place.
     has_no_pdf: bool,
     focus: FocusHandle,
-    _changes: Subscription,
+    _changes: [Subscription; 2],
 }
 
 impl PaperPane {
@@ -47,7 +54,10 @@ impl PaperPane {
                 cx.notify();
             }
         });
-        Self { steno, page, name, editor: None, has_no_pdf: false, focus: cx.focus_handle(), _changes: changes }
+        // Its Engine would wait for the end of the edit for ever.
+        let gone = cx.on_release(|this, cx| this.finish(cx));
+        let _changes = [changes, gone];
+        Self { steno, page, name, editor: None, has_no_pdf: false, focus: cx.focus_handle(), _changes }
     }
 
     fn paper<'a>(&self, cx: &'a App) -> Option<&'a Paper> {
@@ -71,15 +81,28 @@ impl PaperPane {
         self.name.trim_end_matches(".md").to_owned().into()
     }
 
+    fn wish(&self, wish: impl FnOnce(CallId, String) -> Wish, cx: &mut App) {
+        self.steno.send(Action::Call(wish(self.page.read(cx).id, self.name.clone())), cx);
+    }
+
+    /// The owner is done, or the window closes.
+    pub fn finish(&mut self, cx: &mut App) {
+        if self.editor.take().is_some() {
+            self.wish(Wish::End, cx);
+        }
+    }
+
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx);
+        // From here on, no model changes the text under the editor.
+        self.wish(|call, name| Wish::Begin(call, name, String::new()), cx);
         let editor = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         // Every change is kept at once, so closing the window loses nothing.
         let typed = cx.subscribe(&editor, |this, editor, event, cx| {
             if matches!(event, InputEvent::Change) {
-                let (call, text) = (this.page.read(cx).id, editor.read(cx).value().to_string());
-                this.steno.clone().send(Action::Call(Wish::EditDraft(call, this.name.clone(), text)), cx);
+                let text = editor.read(cx).value().to_string();
+                this.wish(|call, name| Wish::EditDraft(call, name, text), cx);
             }
         });
         self.editor = Some((editor, typed));
@@ -111,7 +134,7 @@ impl PaperPane {
         let edit = match self.editor {
             None => button("edit", "Edit").on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
             Some(_) => button("done", "Done").on_click(cx.listener(|this, _, _, cx| {
-                this.editor = None;
+                this.finish(cx);
                 cx.notify();
             })),
         };
@@ -122,6 +145,8 @@ impl PaperPane {
             .pr(px(4.))
             .when(is_writing, |all| all.child(look.caption("Writing…")));
         let has_text = !text.is_empty();
+        // One without a text can still get one, and an editor always has its end.
+        let can_edit = has_text || self.editor.is_some() || !is_writing;
         let (steno, delete) = (self.steno.clone(), Wish::DeleteDraft(self.page.read(cx).id, self.name.clone()));
         let delete = Button::new("delete draft")
             .ghost()
@@ -133,8 +158,8 @@ impl PaperPane {
             controls
                 .when(has_text, |all| {
                     all.child(Clipboard::new("copy draft").xsmall().accessibility_label("Copy the draft").value(text))
-                        .child(edit)
                 })
+                .when(can_edit, |all| all.child(edit))
                 .when(has_text && !is_writing, |all| {
                     let save = button("pdf", "PDF").accessibility_label("Save as PDF");
                     all.child(save.on_click(cx.listener(|this, _, _, cx| this.save_pdf(cx))))
@@ -145,7 +170,7 @@ impl PaperPane {
 }
 
 /// Writes it beside the old file, which then makes room for it. So a full disk costs nothing.
-fn put(path: &Path, content: &[u8]) -> io::Result<()> {
+pub(super) fn put(path: &Path, content: &[u8]) -> io::Result<()> {
     // Others may read it as far as the owner's own rule for new files says.
     let mut new = tempfile::Builder::new();
     let mut beside = new.permissions(Permissions::from_mode(0o666)).tempfile_in(path.with_file_name(""))?;
@@ -181,6 +206,12 @@ impl Render for PaperPane {
         if let Some((editor, _)) = &self.editor {
             let editor =
                 Textarea::new(editor).appearance(false).h_full().text_size(px(BODY)).aria_label("Text of the draft");
+            let done = cx.listener(|this, _: &Done, window, cx| {
+                this.finish(cx);
+                window.focus(&this.focus, cx);
+                cx.notify();
+            });
+            let all = all.key_context("DraftText").on_action(done);
             return all.px(px(8.)).pb(px(8.)).child(editor).into_any_element();
         }
         let Some(paper) = self.paper(cx) else { return all.into_any_element() };
@@ -248,7 +279,7 @@ mod tests {
             let mut paper = page.papers[0].clone();
             let Sheet::Document(draft) = &mut paper.sheet else { panic!("no document") };
             draft.edit("Look: ![a cat](https://example.com/cat.png?who=sam)\n\n![](https://example.com/2.png)");
-            page.apply(Change::Paper(paper.clone()));
+            page.apply(Change::Paper(paper.clone().into()));
             paper.name
         });
         cx.add_window(|_, cx| PaperPane::new(steno, page, name, cx));

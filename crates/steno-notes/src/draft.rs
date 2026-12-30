@@ -35,6 +35,9 @@ pub struct Draft {
     is_written: bool,
     /// Whether the owner threw everything away. A model can also leave nothing, and then it writes anew.
     is_emptied: bool,
+    /// The owner has it in an editor, with this text so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    typing: Option<String>,
     reader: Reader,
 }
 
@@ -72,13 +75,41 @@ impl Draft {
             removed: Vec::new(),
             is_written: false,
             is_emptied: false,
+            typing: None,
             reader: Reader::default(),
         }
     }
 
-    /// The document as the model gave it. Empty until the first answer.
+    /// The document as the owner has it now. Empty until the first answer.
     pub fn text(&self) -> String {
+        self.typing.clone().unwrap_or_else(|| self.settled())
+    }
+
+    /// The same without what the owner is still typing. Nobody can tell yet that a part of a card number is private, so this is
+    /// all that anybody else may see.
+    pub fn settled(&self) -> String {
         self.lines.iter().map(|line| format!("{}\n", line.text)).collect()
+    }
+
+    /// The owner opens it in an editor. Until [`Self::end`], no model works on it, and what they write counts as one change then.
+    pub fn begin(&mut self) {
+        self.typing = Some(self.text());
+        // The answer to an earlier question would change what the owner has in front of them.
+        self.reader.ask_again();
+    }
+
+    /// What the owner has in the editor now.
+    pub fn type_in(&mut self, text: &str) {
+        self.typing = Some(text.into());
+    }
+
+    /// The owner is done. Nothing else ends it.
+    pub fn end(&mut self) {
+        self.typing.take().into_iter().for_each(|text| self.edit(&text));
+    }
+
+    pub fn is_written_in(&self) -> bool {
+        self.typing.is_some()
     }
 
     /// Takes over the document as the owner changed it.
@@ -117,9 +148,9 @@ impl Draft {
     }
 
     /// What to ask next: first for the document, and then for changes to it from every further part of the transcript.
-    /// `None` when all of it is read, or when the owner emptied the document.
+    /// `None` when all of it is read, when the owner emptied the document, or while they have it in an editor.
     pub fn next(&self, call: &Call, notes: &Notes) -> Option<Request> {
-        if self.is_emptied {
+        if self.is_emptied || self.typing.is_some() {
             return None;
         }
         let is_new = self.lines.iter().all(Line::is_blank);

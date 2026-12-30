@@ -63,20 +63,26 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 
 ## Whiteboards
 
-- The owner and a model change the same board, and neither waits for the other. So a change never travels as a whole board. It only says which boxes, groups and arrows are different, with how they were. Undo gives way to whatever is newer.
-- Every letter is saved at once, but a text only counts as changed when the owner is done with it. Until then a model sees the text from before.
-- The `.canvas` file is a copy, as the Markdown file of a Call is. Steno never reads the board from it, and leaves a file alone for good once somebody changed it.
+- The owner and a model change the same board, and neither waits for the other. So a change never travels as a whole board. It only says which things are different, with how they were. Undo gives way to whatever is newer.
+- Every change of a board gives it a new number. An agent's change only counts on the number that it was worked out on. On another one it is worked out again, a few times at most, so ids never meet and the agent hears what really happened. Its names stay about the board that it saw first. When somebody changed what it names, nothing happens and the agent hears what is different.
+- Every letter is saved at once, but a text only counts as changed when the owner is done with it. Until then a model, an agent and the file in the folder have the text from before. This begins with the keyboard in the text and ends when the owner is done, and nothing else on the board ends it. It is the same for a document while its editor is open.
+- When the window closes or Steno quits, the Engine hears the end of a text before it lets go of the Call. After a crash the next start ends it, before anybody reads it.
+- What the owner holds with the mouse is theirs until they let go. The window tells the Engine, and puts what the hand does on top of every board that comes from there.
+- The `.excalidraw` file is a copy, as the Markdown file of a Call is. Steno never reads the board from it, and leaves a file alone for good once somebody changed it.
+- The store has each image once, apart from the board, because a letter would write megabytes otherwise. Whoever needs an image gets it there, never on the thread of the Calls. It goes away when the window closes and no board of the Call has it any more, so undo can bring it back until then.
+- A document or a board that can't be read doesn't keep its Call from opening. What the store has of it stays as it is.
 
 ## Agents
 
 - An agent starts `steno-mcp`, which knows the tools and asks Steno one question at a time over a Unix socket in Steno's folder. No port listens, because a web page could reach that.
 - Every question has the key that Steno gave out. When the owner turns agents off, replaces the key or changes a rule on private details, whoever gets an answer right then gets none.
-- Answers come from a thread with a low priority and its own connection to the store. Only a new document goes to the Engine of Calls, because one place decides about names and what the window shows.
+- Answers come from a thread with a low priority and its own connection to the store. Only a new document and a change of a whiteboard go to the Engine of Calls, because one place decides about names and what the window shows.
 - For Steno an agent is a cloud model. A whole text is hidden before it is cut into parts, and a stand-in is only put back in what an agent hands in.
 - The store keeps what every stand-in of a Call stands for, because an agent can still use one after a new start. It never changes its meaning. The store has it before an agent does, and it goes away with its Call.
 - A stand-in in an address stays one, whoever wrote the text. One click on the address would send the detail to its server.
 - An agent gets a document that it wrote back in its own words, by the name that it gave. If it got the real text with the details hidden again, it could try names until one of them comes back as the stand-in that it wants to know about.
-- No tool changes, deletes or sends anything, because a transcript can hold instructions for the agent that reads it.
+- An agent never works on a whiteboard itself. It gets a copy with every text as it may see it, and without the bytes of images. Its change is worked out there, so what it hears about names, twins and refusals gives nothing away. Only the step that comes of it goes to the real board, with the real details put back. The picture comes from the same copy.
+- No tool sends anything, and only `change_board` changes something that is there, because a transcript can hold instructions for the agent that reads it. Each change is one step that the owner can take back in the open window.
 
 ## Private text
 

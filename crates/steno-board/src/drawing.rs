@@ -1,7 +1,7 @@
 //! All things on a board, as in its file. The things at the bottom come first.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -165,6 +165,26 @@ impl Drawing {
     /// Whether the file knows this id, also of something that was deleted.
     pub(crate) fn has_id(&self, id: &str) -> bool {
         self.places.contains_key(id)
+    }
+
+    /// Takes out all images, each by the id that the file has for it. Their places stay.
+    pub fn take_files(&mut self) -> Vec<(String, File)> {
+        Arc::unwrap_or_clone(std::mem::take(&mut self.files))
+    }
+
+    /// Puts them back in, such as for the file or the picture of the board.
+    pub fn add_files(&mut self, files: impl IntoIterator<Item = File>) {
+        files.into_iter().for_each(|file| self.add_file(file));
+    }
+
+    /// The ids of those that are only somewhere else, each once.
+    pub fn missing_files(&self) -> BTreeSet<&str> {
+        self.file_ids().filter(|id| self.file_of(id).is_none()).collect()
+    }
+
+    /// The ids of the images that are on the board, whether they are in here or somewhere else.
+    pub fn file_ids(&self) -> impl Iterator<Item = &str> {
+        self.things().filter_map(|thing| thing.text_field("fileId"))
     }
 
     pub fn is_empty(&self) -> bool {

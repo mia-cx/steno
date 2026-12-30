@@ -7,6 +7,7 @@
 mod borders;
 mod copies;
 mod gate;
+mod images;
 mod live;
 pub mod mac;
 #[cfg(test)]
@@ -17,13 +18,13 @@ mod parts;
 #[cfg(test)]
 mod real;
 mod sound;
-pub mod step;
 #[cfg(test)]
 mod tests;
 
 pub use gate::Gate;
+pub use images::Images;
 pub use page::{Change, Page, Paper, Sheet, Work, Written};
-pub use papers::free_name;
+pub use papers::{Drawn, NotDrawn, free_name};
 pub use parts::{Answer, Failure, Now, Parts, Pressure, Question, Settings, TextModel, Update, Wish};
 
 use crate::{
@@ -49,7 +50,7 @@ use steno_core::{
 };
 use steno_notes::Notes;
 use steno_redact::{Country, Kind as Detail, Redactor, Session};
-use steno_store::{Call, CallId, CallState, Error, Gap, NoteLine, NotesText, Speakers, Store, Sure};
+use steno_store::{Artifact, Call, CallId, CallState, Error, Gap, NoteLine, NotesText, Speakers, Store, Sure};
 
 /// When Steno was gone for longer than this, the Call that a crash cut off is over.
 const OVER: Duration = Duration::from_secs(15 * 60);
@@ -61,6 +62,9 @@ const LAST_FILE: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(1);
 /// A Call that can't go on now gets another try after this long.
 const AGAIN: Duration = Duration::from_secs(60);
+
+/// What an agent hears when the owner changed something about agents while it asked.
+const OTHER_SETTINGS: &str = "Steno has other settings now. Ask once more.";
 
 /// Everything that the Engine of a Call hears about.
 pub enum Input {
@@ -106,6 +110,14 @@ pub enum Input {
         /// Whether the owner still lets agents in, and with the same settings.
         is_still: Box<dyn Fn() -> bool + Send>,
         answer: Sender<Result<(), String>>,
+    },
+    /// An agent changed a whiteboard, as with a document.
+    Drawn {
+        call: CallId,
+        name: String,
+        drawn: Drawn,
+        is_still: Box<dyn Fn() -> bool + Send>,
+        answer: Sender<Result<(), NotDrawn>>,
     },
     Tick,
     /// `loses` when what isn't on the disk by now may go.
@@ -224,6 +236,11 @@ impl<P: Parts> Calls<P> {
             }
             self.unfinished.push_back(call.id);
         }
+        // Opening one ends what the owner was writing when everything stopped, and stores that before anybody reads it.
+        let written_in = self.desk.write("nobody knows what the owner was writing", |store| store.written_in());
+        written_in.unwrap_or_default().into_iter().for_each(|call| {
+            self.desk.open(call);
+        });
         self.find_calls_without_notes();
         self.settle(now);
     }
@@ -289,6 +306,8 @@ impl<P: Parts> Calls<P> {
         if let Some(live) = &mut self.live {
             live.let_go(&mut self.desk);
         }
+        let calls: Vec<_> = self.desk.pages.keys().copied().collect();
+        calls.into_iter().for_each(|call| self.papers.end_all(call, &mut self.desk));
         self.desk.save_late();
         self.desk.copies.finish(LAST_FILE);
         self.desk.parts.show(Update::Left);
@@ -333,7 +352,13 @@ impl<P: Parts> Calls<P> {
             Input::Document { call, name, text, hidden, written, is_still, answer } => {
                 let _ = answer.send(match is_still() {
                     true => papers::add_written(call, &name, &text, hidden, written, &mut self.desk),
-                    false => Err("Steno has other settings now. Ask once more.".into()),
+                    false => Err(OTHER_SETTINGS.into()),
+                });
+            }
+            Input::Drawn { call, name, drawn, is_still, answer } => {
+                let _ = answer.send(match is_still() {
+                    true => papers::draw_as_asked(call, &name, drawn, &mut self.desk),
+                    false => Err(NotDrawn::Because(OTHER_SETTINGS.into())),
                 });
             }
             Input::Quit { loses } => {
@@ -408,8 +433,15 @@ impl<P: Parts> Calls<P> {
         };
         let gone: Vec<_> = desk.pages.keys().filter(|call| !is_needed(call)).copied().collect();
         for call in gone {
-            desk.pages.remove(&call);
             desk.sessions.remove(&call);
+            let Some(page) = desk.pages.remove(&call) else { continue };
+            // Nobody can take back any more that an image went away. What can't be read may need any of them.
+            if page.unread.is_empty() {
+                let boards = page.papers.iter().filter_map(|paper| paper.sheet.board());
+                let used = boards.flat_map(|board| board.board().drawing().file_ids().map(str::to_owned));
+                let used: Vec<_> = used.collect();
+                desk.write("the images of a Call stay longer", |store| store.keep_images(call, &used));
+            }
         }
     }
 
@@ -430,10 +462,16 @@ impl<P: Parts> Calls<P> {
                     self.papers.find(call, &mut self.desk);
                 }
             }
-            Wish::Close(call) => drop(self.desk.shown.remove(&call)),
+            Wish::Close(call) => {
+                self.papers.end_all(call, &mut self.desk);
+                self.desk.shown.remove(&call);
+            }
             Wish::Draft(call, asked) => self.papers.write(call, &asked, &mut self.desk),
             Wish::Board(call, asked) => self.papers.draw(call, &asked, &mut self.desk),
             Wish::EditBoard(call, name, step) => self.papers.change(call, &name, &step, &mut self.desk),
+            Wish::Begin(call, name, id) => self.papers.begin(call, &name, &id, &mut self.desk),
+            Wish::End(call, name) => self.papers.end(call, &name, &mut self.desk),
+            Wish::HoldBoard(call, name, ids) => self.papers.hold(call, &name, &ids, &mut self.desk),
             Wish::EditDraft(call, name, text) => self.papers.edit(call, &name, &text, &mut self.desk),
             Wish::DraftAgain(call, name) => self.papers.again(call, &name, &mut self.desk),
             Wish::DeleteDraft(call, name) => self.papers.delete(call, &name, &mut self.desk),
@@ -574,15 +612,17 @@ impl<P: Parts> Desk<P> {
     fn open(&mut self, call: CallId) -> bool {
         if !self.pages.contains_key(&call) {
             let page = self.write("a Call can't be opened", |store| load(store, call));
-            self.pages.extend(page.map(|mut page| {
-                // A crash can come in the middle of a text on a whiteboard. What is there of it stays.
-                for paper in &mut page.papers {
-                    if let Sheet::Board(board) = &mut paper.sheet {
-                        let _ = step::Step::default().apply_to(board);
-                    }
-                }
-                (call, page)
-            }));
+            let Some(page) = page else { return false };
+            if !page.unread.is_empty() {
+                self.log.write(&format!("{} documents of Call {} can't be read", page.unread.len(), call.0));
+            }
+            let written_in = page.papers.iter().filter(|paper| paper.is_written_in()).cloned().collect::<Vec<_>>();
+            self.pages.insert(call, page);
+            // A crash came in the middle of that. What is there of it stays.
+            for mut paper in written_in {
+                paper.end();
+                self.save_paper(call, paper);
+            }
         }
         self.pages.contains_key(&call)
     }
@@ -787,10 +827,19 @@ pub fn load(store: &Store, call: CallId) -> steno_store::Result<Page> {
     let Call { id, title, started_at, sources, misses_words, wants_notes, state, .. } = store.call(call)?;
     let transcripts = sources.iter().map(|source| Ok((source.id, store.transcript(call, source.id)?)));
     let transcripts: BTreeMap<_, _> = transcripts.collect::<steno_store::Result<_>>()?;
-    let papers = store.artifacts(call)?.into_iter().filter_map(|artifact| {
-        let kept = store.draft::<papers::Kept>(call, &artifact.name).transpose()?;
-        kept.map(|kept| kept.paper(artifact.name)).transpose()
-    });
+    let (mut papers, mut unread) = (Vec::new(), Vec::new());
+    for Artifact { name, .. } in store.artifacts(call)? {
+        // One that is damaged doesn't take the Call along.
+        match store.draft::<papers::Kept>(call, &name) {
+            Ok(None) => {}
+            Ok(Some(kept)) => match kept.paper(name.clone()) {
+                Some(paper) => papers.push(paper),
+                None => unread.push(name),
+            },
+            Err(Error::Damaged) => unread.push(name),
+            Err(error) => return Err(error),
+        }
+    }
     let mut page = Page {
         id,
         title,
@@ -800,7 +849,8 @@ pub fn load(store: &Store, call: CallId) -> steno_store::Result<Page> {
         speakers: store.speakers(call)?,
         gaps: store.gaps(call)?,
         notes: store.notes(call)?.unwrap_or_default(),
-        papers: papers.collect::<steno_store::Result<_>>()?,
+        papers,
+        unread,
         status: misses_words.then(words_missing),
         is_late: false,
         wants_notes: wants_notes && matches!(state, CallState::Complete(_)),

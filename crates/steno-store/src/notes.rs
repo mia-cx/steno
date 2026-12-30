@@ -1,6 +1,6 @@
 //! The Notes of a Call, and the documents made from it.
 
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{CallId, Result, Store, found};
@@ -54,10 +54,45 @@ impl Store {
         Ok(())
     }
 
-    /// Saves an Artifact that a model still works on, with its state, like [`save_notes`](Self::save_notes).
-    pub fn save_draft(&self, call: CallId, artifact: &Artifact, state: &impl Serialize) -> Result<()> {
-        let sql = "INSERT OR REPLACE INTO artifacts (call, name, content, state) VALUES (?1, ?2, ?3, ?4)";
-        self.db.execute(sql, params![call.0, artifact.name, artifact.content, serde_json::to_string(state)?])?;
+    /// Saves an Artifact that a model still works on, with its state, like [`save_notes`](Self::save_notes). While the owner
+    /// writes in it, the content is without that, and [`written_in`](Self::written_in) finds it after a crash.
+    pub fn save_draft(
+        &self,
+        call: CallId,
+        artifact: &Artifact,
+        state: &impl Serialize,
+        is_written_in: bool,
+    ) -> Result<()> {
+        let sql = "INSERT OR REPLACE INTO artifacts (call, name, content, state, is_written_in)
+            VALUES (?1, ?2, ?3, ?4, ?5)";
+        let state = serde_json::to_string(state)?;
+        self.db.execute(sql, params![call.0, artifact.name, artifact.content, state, is_written_in])?;
+        Ok(())
+    }
+
+    /// The Calls with a draft that the owner was writing in when everything stopped.
+    pub fn written_in(&self) -> Result<Vec<CallId>> {
+        let mut query = self.db.prepare("SELECT DISTINCT call FROM artifacts WHERE is_written_in ORDER BY call")?;
+        let calls = query.query_map([], |row| Ok(CallId(row.get(0)?)))?;
+        Ok(calls.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keeps an image of a whiteboard, unless this Call has it already.
+    pub fn save_image(&self, call: CallId, name: &str, content: &str) -> Result<()> {
+        let sql = "INSERT INTO images (call, name, content) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING";
+        self.db.execute(sql, params![call.0, name, content])?;
+        Ok(())
+    }
+
+    pub fn image(&self, call: CallId, name: &str) -> Result<Option<String>> {
+        let query = "SELECT content FROM images WHERE call = ?1 AND name = ?2";
+        Ok(self.db.query_row(query, params![call.0, name], |row| row.get(0)).optional()?)
+    }
+
+    /// Deletes all images of a Call except these.
+    pub fn keep_images(&self, call: CallId, names: &[String]) -> Result<()> {
+        let sql = "DELETE FROM images WHERE call = ?1 AND name NOT IN (SELECT value FROM json_each(?2))";
+        self.db.execute(sql, params![call.0, serde_json::to_string(names)?])?;
         Ok(())
     }
 

@@ -68,6 +68,7 @@
         "button.background": "#363636",
         "button.hover.background": "#424242",
         "button.active.background": "#3a3a3b",
+        "secondary.active.background": "#4a4a4b",
         "button.foreground": "#ffffffd9",
         "button.primary.background": "#006ee6",
         "button.primary.hover.background": "#006ee6",
