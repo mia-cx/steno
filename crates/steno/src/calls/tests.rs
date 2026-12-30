@@ -2052,7 +2052,8 @@ fn nothing_but_the_owner_ends_what_the_owner_writes() {
 /// The three ways in which it can stop while the owner writes in a document and on a board.
 #[test]
 fn what_the_owner_was_writing_is_done_before_anybody_reads_it() {
-    let ends: [(&str, fn(&mut Room, CallId)); 3] = [
+    type End = fn(&mut Room, CallId);
+    let ends: [(&str, End); 3] = [
         ("the window closes", |room, call| room.wish(Wish::Close(call))),
         ("Steno quits", |room, _| {
             room.wish(Wish::Stop);

@@ -64,9 +64,13 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 ## Whiteboards
 
 - The owner and a model change the same board, and neither waits for the other. So a change never travels as a whole board. It only says which things are different, with how they were. Undo gives way to whatever is newer.
-- Every letter is saved at once, but a text only counts as changed when the owner is done with it. Until then a model and an agent see the text from before. The same goes for a document while its editor is open, and no model works on it then.
+- Every change of a board gives it a new number. An agent's change only counts on the number that it was worked out on. On another one it is worked out again, a few times at most, so ids never meet and the agent hears what really happened.
+- Every letter is saved at once, but a text only counts as changed when the owner is done with it. Until then a model, an agent and the file in the folder have the text from before. This begins with the keyboard in the text and ends when the owner is done, and nothing else on the board ends it. It is the same for a document while its editor is open.
+- When the window closes or Steno quits, the Engine hears the end of a text before it lets go of the Call. After a crash the next start ends it, before anybody reads it.
 - What the owner holds with the mouse is theirs until they let go. The window tells the Engine, and puts what the hand does on top of every board that comes from there.
 - The `.excalidraw` file is a copy, as the Markdown file of a Call is. Steno never reads the board from it, and leaves a file alone for good once somebody changed it.
+- The store has each image once, apart from the board, because a letter would write megabytes otherwise. Whoever needs an image gets it there, never on the thread of the Calls. It goes away when the window closes and no board of the Call has it any more, so undo can bring it back until then.
+- A document or a board that can't be read doesn't keep its Call from opening. What the store has of it stays as it is.
 
 ## Agents
 

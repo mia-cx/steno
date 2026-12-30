@@ -63,5 +63,6 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 - A selected thing has a thin line in the accent color a little outside of it, that follows its corners. A line or an arrow only shows its grips. More things have one frame around all, and a faint line each.
 - In the dark, all colors of a board turn around as in Excalidraw, so its files look the same in both. Images keep their colors.
 - With the keyboard, Tab goes through everything as somebody reads. The arrow keys move a thing a little and with Shift further, Return writes in it, and Return with a tool puts something new in the middle. VoiceOver says what a thing is, what it says, and what its arrows go to.
+- Copy, Cut and Paste work with other boards and with Excalidraw. What is pasted comes to the pointer, or to the middle when that is somewhere else. A text becomes a text on the board, and goes into the one that somebody is writing.
 - All letters that are written in one go are one thing to undo, and so is all that an agent did in one go.
 - The sentence about the recording is in the first language of the Mac that Steno knows, English or Dutch. The owner can change it in Settings, and an empty field brings Steno's own back.

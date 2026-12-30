@@ -646,6 +646,7 @@ fn images_come_by_drop_and_paste(cx: &mut TestAppContext) {
 fn a_text_begins_with_the_keyboard_in_it_and_ends_when_the_owner_is_done(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let table = table(garden(), cx);
+    table.hands.step(cx, |window, _| window.activate_window());
     let is_written_in = |cx: &mut TestAppContext| {
         table.settle(cx);
         table.engine.borrow().board.is_written_in()
@@ -661,7 +662,7 @@ fn a_text_begins_with_the_keyboard_in_it_and_ends_when_the_owner_is_done(cx: &mu
     let is_there = |pane: &BoardPane| pane.drawing.things().any(|thing| thing.kind() == Kind::Picture);
     assert!(table.see(cx, is_there) && is_written_in(cx), "an image arrived");
     VisualTestContext::from_window(table.hands.0, cx).deactivate_window();
-    table.hands.step(cx, |_, _| {});
+    table.hands.step(cx, |window, _| assert!(!window.is_window_active()));
     assert!(is_written_in(cx), "another app is in front");
     table.hands.step(cx, |window, _| window.activate_window());
     table.write(" barrel", cx);

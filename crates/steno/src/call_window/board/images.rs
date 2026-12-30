@@ -15,8 +15,10 @@ const APART: f64 = 24.;
 pub struct Images {
     loaded: HashMap<String, Option<Arc<RenderImage>>>,
     /// Those that are turned or inside out, with how.
-    turned: Rc<RefCell<HashMap<String, (Turned, Arc<RenderImage>)>>>,
+    turned: Rc<RefCell<AllTurned>>,
 }
+
+type AllTurned = HashMap<String, (Turned, Arc<RenderImage>)>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Turned {
