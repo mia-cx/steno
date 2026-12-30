@@ -3,7 +3,10 @@ use super::{
     Answer, Failure, Input, Now, Parts, Pressure, Question, TextModel, Update,
     live::{TOKENS, read},
 };
-use crate::engine::{self, Log};
+use crate::{
+    engine::{self, Log},
+    texts::{Local, Texts},
+};
 use futures::channel::mpsc::UnboundedSender;
 use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::NSString;
@@ -14,7 +17,6 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
         mpsc::Sender,
     },
     thread,
@@ -27,8 +29,8 @@ use steno_mac::{
 };
 use steno_speech::{Client, Company, Delay, Event, JobId, ModelFile, Settings};
 use steno_store::{CallId, Store};
-use steno_text::{Harness, Llama, Message, Model, Prompt, RUNNING, Request, Role, Task, Tools};
-use tokio::{runtime::Runtime, sync::OnceCell, task::AbortHandle};
+use steno_text::{Harness, Message, Prompt, RUNNING, Request, Role, Task};
+use tokio::task::AbortHandle;
 
 /// A model that nobody asked anything for this long leaves memory. The Notes ask about once a minute.
 const IDLE: Duration = Duration::from_secs(180);
@@ -58,17 +60,18 @@ pub struct Links {
     pub window: UnboundedSender<engine::Update>,
     pub models: PathBuf,
     pub speech: Arc<Client>,
+    pub texts: Arc<Texts>,
     pub older: Older,
     pub log: Log,
 }
 
 impl Mac {
     /// `servers` are the llama servers to look at before Steno starts its own.
-    pub fn new(links: Links, servers: Vec<String>) -> io::Result<Self> {
-        let Links { inbox, engine, window, models, speech, older, log } = links;
-        let thinker = Thinker::new(models.clone(), servers, log, inbox.clone())?;
+    pub fn new(links: Links, servers: Vec<String>) -> Self {
+        let Links { inbox, engine, window, models, speech, texts, older, log } = links;
+        let thinker = Thinker::new(texts, servers, log, inbox.clone());
         let (streams, cleaning) = Default::default();
-        Ok(Self {
+        Self {
             inbox,
             engine,
             window,
@@ -80,7 +83,7 @@ impl Mac {
             cleaning,
             thinker,
             now: None,
-        })
+        }
     }
 
     fn file(&self, file: &ModelFile) -> PathBuf {
@@ -237,74 +240,31 @@ impl Parts for Mac {
 
 /// Asks text models, on threads of its own.
 struct Thinker {
-    runtime: Runtime,
-    /// The local model that is in memory.
-    local: Arc<tokio::sync::Mutex<Option<(PathBuf, Model)>>>,
-    /// Goes up with every question, so that a model knows whether it is still wanted.
-    count: Arc<AtomicU64>,
-    /// The owner's command line tools. Asking the shell for them takes a moment.
-    tools: Arc<OnceCell<Tools>>,
-    servers: Vec<String>,
-    folder: PathBuf,
+    texts: Arc<Texts>,
+    local: Local,
     asked: HashMap<u64, AbortHandle>,
     log: Arc<Log>,
     inbox: Sender<Input>,
 }
 
 impl Thinker {
-    fn new(folder: PathBuf, servers: Vec<String>, log: Log, inbox: Sender<Input>) -> io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-        Ok(Self {
-            runtime,
-            local: Arc::default(),
-            count: Arc::default(),
-            tools: Arc::default(),
-            servers,
-            folder,
-            asked: HashMap::new(),
-            log: Arc::new(log),
-            inbox,
-        })
+    fn new(texts: Arc<Texts>, servers: Vec<String>, log: Log, inbox: Sender<Input>) -> Self {
+        let local = Local::new(texts.clone(), TOKENS as u32, servers, IDLE);
+        Self { texts, local, asked: HashMap::new(), log: Arc::new(log), inbox }
     }
 
     fn ask(&mut self, ask: u64, model: TextModel, question: Question) {
         self.asked.retain(|_, asked| !asked.is_finished());
-        let count = self.count.fetch_add(1, Ordering::Relaxed) + 1;
-        let (local, last, tools) = (self.local.clone(), self.count.clone(), self.tools.clone());
-        let (servers, folder) = (self.servers.clone(), self.folder.clone());
+        let (texts, local) = (self.texts.clone(), self.local.clone());
         let (inbox, log) = (self.inbox.clone(), self.log.clone());
-        let work = self.runtime.spawn(async move {
-            let tools = tools.get_or_init(Tools::read).await;
-            let is_local = !model.is_elsewhere();
+        let work = self.texts.runtime.spawn(async move {
             let answer = match model {
-                TextModel::Local(file) => {
-                    let open = async |file: PathBuf| {
-                        let mut local = local.lock().await;
-                        if let Some((_, model)) = local.as_ref().filter(|(there, _)| *there == file) {
-                            return Ok(model.clone());
-                        }
-                        // The old one leaves memory before the new one comes.
-                        *local = None;
-                        let context = TOKENS as u32;
-                        let llama = Llama {
-                            model: file.clone(),
-                            adapter: None,
-                            context,
-                            running: servers,
-                            start: true,
-                            folder,
-                        };
-                        let model = llama.open(tools).await?;
-                        *local = Some((file, model.clone()));
-                        Ok(model)
-                    };
-                    match open(file).await {
-                        Ok(model) => model.ask(request(question)).finish().await,
-                        Err(error) => Err(error),
-                    }
-                }
-                TextModel::ClaudeCode => ask_harness(Harness::claude(tools), question).await,
-                TextModel::Codex => ask_harness(Harness::codex(tools), question).await,
+                TextModel::Local(file) => match local.model(&file).await {
+                    Ok(model) => model.ask(request(question)).finish().await,
+                    Err(error) => Err(error),
+                },
+                TextModel::ClaudeCode => ask_harness(Harness::claude(texts.tools().await), question).await,
+                TextModel::Codex => ask_harness(Harness::codex(texts.tools().await), question).await,
             };
             let answer = answer.map(|answer| Answer { text: answer.text, is_cut_off: answer.cut_off });
             let answer = answer.map_err(|error| {
@@ -312,12 +272,6 @@ impl Thinker {
                 if matches!(error, steno_text::Error::TooLong) { Failure::TooLong } else { Failure::Other }
             });
             let _ = inbox.send(Input::Answered { ask, answer });
-            if is_local {
-                tokio::time::sleep(IDLE).await;
-                if last.load(Ordering::Relaxed) == count {
-                    *local.lock().await = None;
-                }
-            }
         });
         self.asked.insert(ask, work.abort_handle());
     }
@@ -326,8 +280,7 @@ impl Thinker {
     fn stop(&mut self, ask: u64) {
         let Some(asked) = self.asked.remove(&ask).filter(|asked| !asked.is_finished()) else { return };
         asked.abort();
-        let local = self.local.clone();
-        self.runtime.spawn(async move { *local.lock().await = None });
+        self.local.leave();
     }
 }
 

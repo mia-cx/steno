@@ -191,11 +191,12 @@ fn a_real_call_from_two_recordings() {
         window,
         models: models.clone(),
         speech: Arc::new(speech),
+        texts: Arc::new(crate::texts::Texts::new(models.clone()).unwrap()),
         older,
         log: Log::to(log.clone()),
     };
     // A server of its own, so nothing of somebody else's is touched.
-    let mac = Mac::new(links, Vec::new()).unwrap();
+    let mac = Mac::new(links, Vec::new());
     let real = Real { mac, inbox: inbox.clone(), sounds, stops: Arc::default() };
     let settings = Settings {
         memory: 16,

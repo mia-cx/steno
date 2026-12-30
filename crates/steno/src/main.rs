@@ -14,6 +14,8 @@ mod made_up;
 mod menu;
 mod models;
 mod state;
+mod tab;
+mod texts;
 mod window;
 
 use call_window::CallWindow;
