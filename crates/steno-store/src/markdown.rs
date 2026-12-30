@@ -7,17 +7,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use jiff::{Timestamp, tz::Offset};
+use jiff::{Timestamp, civil::DateTime, tz::Offset};
 use rusqlite::params;
 use sha2::{Digest, Sha256};
 use steno_core::{SAMPLE_RATE, transcript};
 
 use crate::{
-    CallId, Error, Gap, Result, Store,
+    Artifact, CallId, Error, Gap, Result, Store,
     folder::Naming,
+    from_millis,
     key::{Id, hex},
 };
 
+/// How the name of every file begins.
+const MOMENT: &str = "%Y-%m-%d %H.%M";
+/// The end of the name of a whiteboard, and how its file begins.
+const BOARD: &str = ".canvas";
+const BOARD_START: &str = "{\n  \"steno\": \"";
 /// In characters. File systems allow 255 bytes, and one character can take four.
 const LONGEST_TITLE: usize = 50;
 
@@ -35,15 +41,52 @@ impl Store {
             self.db.query_row(query, [call.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
         let (text, new_name) = self.markdown(call)?;
         let text = format!("---\nsteno: {}\n{text}", fingerprint(&text, &mark));
-        let new_names = (1..).map(|number| match number {
-            1 => format!("{new_name}.md"),
-            _ => format!("{new_name} {number}.md"),
-        });
-        for name in last_name.into_iter().chain(new_names) {
+        let new_names = numbered(new_name, ".md");
+        let is_ours = |there: &[u8]| is_ours(there, &mark);
+        let names = last_name.into_iter().chain(new_names);
+        let Some(name) = self.write_copy(folder, names, &text, is_ours, is_wanted)? else { return Ok(None) };
+        self.db.execute("UPDATE calls SET markdown_file = ?2 WHERE id = ?1", params![call.0, name])?;
+        Ok(Some(folder.join(name)))
+    }
+
+    /// Writes the whiteboards of a Call beside its own file, by the same rules. The fingerprint is in a field that other
+    /// programs don't know.
+    pub fn write_boards(&self, call: CallId, folder: &Path, is_wanted: impl Fn() -> bool) -> Result<()> {
+        let (mark, moment): (Id, String) = (
+            self.db.query_row("SELECT mark FROM calls WHERE id = ?1", [call.0], |row| row.get(0))?,
+            self.moment(call)?.strftime(MOMENT).to_string(),
+        );
+        for Artifact { name, content } in self.artifacts(call)? {
+            let Some(title) = name.strip_suffix(BOARD) else { continue };
+            // Every board has a mark of its own, or two with the same name would take each other's file.
+            let mark = [&mark[..], name.as_bytes()].concat();
+            let text = String::from_utf8_lossy(&content);
+            let rest = text.strip_prefix('{').ok_or(Error::Damaged)?;
+            let text = format!("{BOARD_START}{}\",{rest}", fingerprint(rest, &mark));
+            let is_ours = |there: &[u8]| {
+                let parts = || str::from_utf8(there).ok()?.strip_prefix(BOARD_START)?.split_once("\",");
+                parts().is_some_and(|(there, rest)| there == fingerprint(rest, &mark))
+            };
+            self.write_copy(folder, numbered(format!("{moment} {title}"), BOARD), &text, is_ours, &is_wanted)?;
+        }
+        Ok(())
+    }
+
+    /// Puts a text in the first of these files that is ours or free, and gives its name. One that somebody else wrote or
+    /// changed stays as it is.
+    fn write_copy(
+        &self,
+        folder: &Path,
+        names: impl Iterator<Item = String>,
+        text: &str,
+        is_ours: impl Fn(&[u8]) -> bool,
+        is_wanted: impl Fn() -> bool,
+    ) -> Result<Option<String>> {
+        for name in names {
             let path = folder.join(&name);
             let is_new = match fs::read(&path) {
-                Ok(there) if there == text.as_bytes() => return Ok(Some(path)),
-                Ok(there) if !is_ours(&there, &mark) => continue,
+                Ok(there) if there == text.as_bytes() => return Ok(Some(name)),
+                Ok(there) if !is_ours(&there) => continue,
                 Ok(_) => false,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => true,
                 Err(error) => return Err(error.into()),
@@ -52,30 +95,28 @@ impl Store {
                 return Ok(None);
             }
             match self.write_file(&path, !is_new, &is_wanted, |file| Ok(file.write_all(text.as_bytes())?))? {
-                Naming::Done => {}
-                Naming::Taken => continue,
+                Naming::Done => return Ok(Some(name)),
+                Naming::Taken => {}
                 Naming::Unwanted => return Ok(None),
             }
-            self.db.execute("UPDATE calls SET markdown_file = ?2 WHERE id = ?1", params![call.0, name])?;
-            return Ok(Some(path));
         }
         unreachable!("there is always a next number")
     }
 
-    /// A name for the file of a Call without ".md". It begins with the day and the time.
-    pub(crate) fn file_name(&self, call: CallId) -> Result<String> {
-        Ok(self.markdown(call)?.1)
+    /// When the Call began, on the clock of where it was.
+    fn moment(&self, id: CallId) -> Result<DateTime> {
+        let query = "SELECT started_at, utc_offset FROM calls WHERE id = ?1";
+        let (at, offset): (i64, i32) = self.db.query_row(query, [id.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let (Ok(at), Ok(offset)) = (Timestamp::try_from(from_millis(at)), Offset::from_seconds(offset)) else {
+            return Err(Error::Damaged);
+        };
+        Ok(offset.to_datetime(at))
     }
 
     /// The content of the file without its first two lines, and a name for it without ".md".
     fn markdown(&self, id: CallId) -> Result<(String, String)> {
         let call = self.call(id)?;
-        let query = "SELECT utc_offset FROM calls WHERE id = ?1";
-        let offset = Offset::from_seconds(self.db.query_row(query, [id.0], |row| row.get(0))?);
-        let (Ok(started_at), Ok(offset)) = (Timestamp::try_from(call.started_at), offset) else {
-            return Err(Error::Damaged);
-        };
-        let started_at = offset.to_datetime(started_at);
+        let started_at = self.moment(id)?;
         let title = if call.title.trim().is_empty() { "Call" } else { call.title.trim() };
 
         let mut text = format!("---\n\n# {}\n\n{}\n", one_line(title), started_at.strftime("%Y-%m-%d %H:%M"));
@@ -121,7 +162,7 @@ impl Store {
             let _ = write!(text, "\n{line}\n");
         }
 
-        let name = format!("{} {}", started_at.strftime("%Y-%m-%d %H.%M"), file_name(title));
+        let name = format!("{} {}", started_at.strftime(MOMENT), file_name(title));
         Ok((text, name))
     }
 }
@@ -132,7 +173,12 @@ fn is_ours(file: &[u8], mark: &Id) -> bool {
     parts().is_some_and(|(there, rest)| there == fingerprint(rest, mark))
 }
 
-fn fingerprint(text: &str, mark: &Id) -> String {
+/// The names to try, one after the other.
+fn numbered(name: String, end: &str) -> impl Iterator<Item = String> {
+    (1..).map(move |number| if number == 1 { format!("{name}{end}") } else { format!("{name} {number}{end}") })
+}
+
+fn fingerprint(text: &str, mark: &[u8]) -> String {
     hex(&Sha256::new().chain_update(mark).chain_update(text).finalize())
 }
 

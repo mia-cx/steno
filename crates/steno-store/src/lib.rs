@@ -21,7 +21,6 @@
 //! - Deleted things on the disk itself. Steno overwrites deleted text inside the database, but an SSD or a backup can still
 //!   hold old, encrypted blocks.
 
-mod boards;
 mod calls;
 mod dictations;
 mod export;
@@ -47,7 +46,6 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, ffi, functions::Functio
 use serde::{Serialize, de::DeserializeOwned};
 use steno_core::word_lists::WordLists;
 
-pub use boards::Exchange;
 pub use calls::{Call, CallId, CallState, Gap, NewSource, Source, Speakers};
 pub use dictations::{Dictation, DictationId, LearnedId};
 use folder::RecordingLock;
@@ -63,7 +61,7 @@ pub use recording::{Audio, Listener, Piece, Recorder};
 pub use search::Hit;
 
 /// Each one runs once, in order. Never change one that has shipped: add the next.
-const MIGRATIONS: [&str; 11] = [
+const MIGRATIONS: [&str; 10] = [
     include_str!("schema_1.sql"),
     include_str!("schema_2.sql"),
     include_str!("schema_3.sql"),
@@ -74,7 +72,6 @@ const MIGRATIONS: [&str; 11] = [
     include_str!("schema_8.sql"),
     include_str!("schema_9.sql"),
     include_str!("schema_10.sql"),
-    include_str!("schema_11.sql"),
 ];
 
 /// No message holds what somebody typed or said.

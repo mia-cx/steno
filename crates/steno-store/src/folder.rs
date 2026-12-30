@@ -217,7 +217,18 @@ impl Store {
         write: impl FnOnce(&mut File) -> Result<()>,
     ) -> Result<Naming> {
         let path = std::path::absolute(path)?;
-        let (name, file, written) = self.write_beside(&path, write)?;
+        let folder = path.parent().ok_or(io::Error::from(io::ErrorKind::InvalidFilename))?;
+        let (name, mut file) = loop {
+            let (name, file) = self.unfinished_file(folder)?;
+            // The lock says that somebody still works on it. The next start removes it when nobody does.
+            file.as_file().lock()?;
+            // Another connection can have taken it for abandoned before that.
+            if file.path().exists() {
+                self.db.execute("INSERT OR IGNORE INTO unfinished_files (path) VALUES (?1)", [&name])?;
+                break (name, file);
+            }
+        };
+        let written = write(file.as_file_mut()).and_then(|()| Ok(file.as_file().sync_all()?));
         let result = written.and_then(|()| {
             if !is_wanted() {
                 return Ok(Naming::Unwanted);
@@ -233,58 +244,6 @@ impl Store {
         let naming = result?;
         forgotten?;
         Ok(naming)
-    }
-
-    /// Puts a new file in the place of the one that is there, and asks what that one holds. When that isn't as it
-    /// `was_expected`, the old one comes back and this gives `false`.
-    pub(crate) fn swap_file(
-        &self,
-        path: &Path,
-        write: impl FnOnce(&mut File) -> Result<()>,
-        was_expected: impl Fn(&Path) -> bool,
-    ) -> Result<bool> {
-        let path = std::path::absolute(path)?;
-        let (name, file, written) = self.write_beside(&path, write)?;
-        // From here on it can be the only place of what somebody else wrote, so no start removes it.
-        let forgotten = self.forget_file(&name);
-        written?;
-        forgotten?;
-        if !was_expected(&path) {
-            return Ok(false);
-        }
-        match swap(file.path(), &path) {
-            Ok(()) => {}
-            // Not every disk can do that. Then the look right before has to do.
-            Err(error) if is_unable(&error) => return Ok(file.persist(&path).map(|_| true).map_err(|it| it.error)?),
-            Err(error) => return Err(error.into()),
-        }
-        let is_done = was_expected(file.path());
-        if !is_done && let Err(error) = swap(file.path(), &path) {
-            // Better a strange file beside it than a change that is gone.
-            let _ = file.keep();
-            return Err(error.into());
-        }
-        Ok(is_done)
-    }
-
-    /// Writes a new file in the same folder, for the place of another one. Nobody else touches it while it is open.
-    fn write_beside(
-        &self,
-        path: &Path,
-        write: impl FnOnce(&mut File) -> Result<()>,
-    ) -> Result<(String, NamedTempFile, Result<()>)> {
-        let folder = path.parent().ok_or(io::Error::from(io::ErrorKind::InvalidFilename))?;
-        loop {
-            let (name, mut file) = self.unfinished_file(folder)?;
-            // The lock says that somebody still works on it. The next start removes it when nobody does.
-            file.as_file().lock()?;
-            // Another connection can have taken it for abandoned before that.
-            if file.path().exists() {
-                self.db.execute("INSERT OR IGNORE INTO unfinished_files (path) VALUES (?1)", [&name])?;
-                let written = write(file.as_file_mut()).and_then(|()| Ok(file.as_file().sync_all()?));
-                return Ok((name, file, written));
-            }
-        }
     }
 
     /// Its name is known before it is there, so that a kill at any moment leaves nothing that the next start doesn't find.
@@ -335,38 +294,19 @@ impl Store {
     }
 }
 
-/// Lets two files change places at once, so that neither is ever gone.
-#[cfg(target_os = "macos")]
-fn swap(one: &Path, other: &Path) -> io::Result<()> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let [one, other] = [one, other].map(|path| CString::new(path.as_os_str().as_bytes()));
-    // SAFETY: both are strings with a zero at the end.
-    let result = unsafe { libc::renamex_np(one?.as_ptr(), other?.as_ptr(), libc::RENAME_SWAP) };
-    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn swap(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
-fn is_unable(error: &io::Error) -> bool {
-    matches!(error.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput)
-}
-
 fn unfinished_files(db: &Connection) -> Result<Vec<String>> {
     let mut query = db.prepare("SELECT path FROM unfinished_files")?;
     Ok(query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::KeyStore;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[derive(Default)]
-    pub(crate) struct Keys(Mutex<Option<Vec<u8>>>);
+    struct Keys(Mutex<Option<Vec<u8>>>);
 
     impl KeyStore for Keys {
         fn read(&self, _: &str) -> Result<Vec<u8>> {
