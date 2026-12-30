@@ -108,7 +108,11 @@ impl Agents {
                 };
                 let Some(settings) = inside.welcome(other) else { return };
                 let began = Instant::now();
-                let _ = answer(&guest, &settings, &mut reading, || inside.is_still(&settings));
+                let is_still = {
+                    let (inside, settings) = (inside.clone(), settings.clone());
+                    move || inside.is_still(&settings)
+                };
+                let _ = answer(&guest, &settings, &mut reading, is_still);
                 (inside.visit().guest, _) = (None, guest);
                 thread::sleep((began.elapsed() * REST).min(PATIENCE));
             }
@@ -155,7 +159,7 @@ fn answer(
     mut guest: &UnixStream,
     settings: &Settings,
     reading: &mut Reading,
-    is_still: impl Fn() -> bool,
+    is_still: impl Fn() -> bool + Send + 'static,
 ) -> io::Result<()> {
     let question: Question = serde_json::from_slice(&line(guest)?)?;
     let answer: Answer = if !settings.key.as_ref().is_some_and(|key| is_same(key, &question.key)) {

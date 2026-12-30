@@ -53,12 +53,8 @@ impl Kept {
     }
 
     pub fn paper(self, name: String) -> Option<Paper> {
-        let board = self.board.map(|mut board| {
-            // A crash can come in the middle of a text. What is there of it stays.
-            let _ = Step::default().apply_to(&mut board);
-            Sheet::Board(Box::new(board))
-        });
-        let sheet = self.draft.map(Sheet::Document).or(board)?;
+        let board = || Some(Sheet::Board(Box::new(self.board?)));
+        let sheet = self.draft.map(Sheet::Document).or_else(board)?;
         Some(Paper { name, sheet, hidden: self.hidden, work: Work::Done, steps: 0, written: self.written })
     }
 }
@@ -108,8 +104,8 @@ impl Papers {
 
     pub fn again<P: Parts>(&mut self, call: CallId, name: &str, desk: &mut Desk<P>) {
         if let Some(paper) = desk.paper(call, name) {
+            self.wait(call, &paper);
             desk.change(call, Change::Paper(Paper { work: Work::Waits, ..paper }));
-            self.wait(call, name);
         }
     }
 
@@ -125,25 +121,35 @@ impl Papers {
         desk.change(call, Change::NoPaper(Box::new(paper)));
     }
 
-    /// Undoes that, unless another one has its name by now.
-    pub fn bring_back<P: Parts>(&mut self, call: CallId, paper: Paper, desk: &mut Desk<P>) {
-        if desk.open(call) && desk.paper(call, &paper.name).is_none() {
-            self.wait(call, &paper.name);
-            desk.save_paper(call, paper);
+    /// Undoes that. When another one has its name by now, it gets a number.
+    pub fn bring_back<P: Parts>(&mut self, call: CallId, mut paper: Paper, desk: &mut Desk<P>) {
+        if !desk.open(call) {
+            return;
         }
+        let papers = &desk.pages[&call].papers;
+        let free = |name: &str, is_taken: &dyn Fn(&Paper, &str) -> bool| {
+            let (name, end) = name.rsplit_once('.').unwrap_or((name, ""));
+            free_name(name, &format!(".{end}"), |name| papers.iter().any(|paper| is_taken(paper, name)))
+        };
+        paper.name = free(&paper.name, &|other, name| other.name == name);
+        if let Some(written) = &mut paper.written {
+            written.name =
+                free(&written.name, &|other, name| other.written.as_ref().is_some_and(|other| other.name == name));
+        }
+        self.wait(call, &paper);
+        desk.save_paper(call, paper);
     }
 
     /// Goes on with those that a crash or a quit cut off.
     pub fn find<P: Parts>(&mut self, call: CallId, desk: &mut Desk<P>) {
-        let names: Vec<_> = desk.pages[&call].papers.iter().map(|paper| paper.name.clone()).collect();
-        names.iter().for_each(|name| self.wait(call, name));
+        desk.pages[&call].papers.iter().for_each(|paper| self.wait(call, paper));
     }
 
     /// Lets every document of this Call read the whole transcript once more.
     pub fn read_again<P: Parts>(&mut self, call: CallId, desk: &mut Desk<P>) {
         for mut paper in desk.pages.get(&call).map(|page| page.papers.clone()).unwrap_or_default() {
             paper.sheet.read_again();
-            self.wait(call, &paper.name);
+            self.wait(call, &paper);
             desk.save_paper(call, paper);
         }
     }
@@ -161,15 +167,23 @@ impl Papers {
             || self.running.as_ref().is_some_and(|running| running.call == call)
     }
 
-    fn wait(&mut self, call: CallId, name: &str) {
-        if !self.waiting.iter().any(|(other, there)| *other == call && there == name) {
-            self.waiting.push_back((call, name.to_owned()));
+    /// Nobody works on what an agent wrote.
+    fn wait(&mut self, call: CallId, paper: &Paper) {
+        let is_there = self.waiting.iter().any(|(other, name)| *other == call && *name == paper.name);
+        if !is_there && paper.written.is_none() {
+            self.waiting.push_back((call, paper.name.clone()));
         }
     }
 
     /// Asks the next question. A model on this Mac needs `has_room` for that.
     pub fn go_on<P: Parts>(&mut self, has_room: bool, desk: &mut Desk<P>) {
-        let Some(model) = desk.settings.drafts.clone().filter(|model| has_room || model.is_elsewhere()) else { return };
+        let Some(model) = desk.settings.drafts.clone() else {
+            // Whatever waits keeps its Call in memory. A new model finds it again.
+            return self.waiting.clear();
+        };
+        if !has_room && !model.is_elsewhere() {
+            return;
+        }
         while self.running.is_none()
             && let Some((call, name)) = self.waiting.pop_front()
         {
@@ -177,10 +191,7 @@ impl Papers {
                 continue;
             }
             let Some(paper) = desk.paper(call, &name) else { continue };
-            let is_ours = paper.written.is_none();
-            let request =
-                is_ours.then(|| desk.with_call(call, |shown, notes| paper.sheet.next(shown, notes))).flatten();
-            let Some(request) = request else {
+            let Some(request) = desk.with_call(call, |shown, notes| paper.sheet.next(shown, notes)) else {
                 if paper.work != Work::Done {
                     desk.change(call, Change::Paper(Paper { work: Work::Done, ..paper }));
                 }

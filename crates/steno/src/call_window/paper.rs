@@ -24,6 +24,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::PermissionsExt,
     path::Path,
+    sync::Arc,
 };
 
 pub struct PaperPane {
@@ -194,7 +195,9 @@ impl Render for PaperPane {
             let again = push("pdf again", "Try Again").on_click(cx.listener(|this, _, _, cx| this.save_pdf(cx)));
             Look::of(cx).row("The PDF couldn't be saved", "", [again.into_any_element()])
         });
-        let text = TextView::markdown("text", paper.sheet.text()).selectable(true);
+        // A document can come from somebody else, and loading its pictures would tell their server something.
+        let nothing = |_: &SharedUri| ImageSource::Custom(Arc::new(|_, _| None));
+        let text = TextView::markdown("text", paper.sheet.text()).selectable(true).image_source(nothing);
         // A heading as large as the kit's shouts in a pane.
         let text =
             text.style(TextViewStyle::default().heading_font_size(|level, _| px(if level == 1 { 17. } else { 14. })));
@@ -206,9 +209,12 @@ impl Render for PaperPane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Running, call_window::tests::screen, made_up::Disk};
+    use crate::{Running, call_window::tests::screen, calls::Sheet, made_up::Disk};
     use core::prelude::v1::test;
-    use std::fs;
+    use std::{
+        fs,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     #[gpui_kit::test]
     fn a_pdf_has_the_letters_that_the_engine_does_not_have_yet(cx: &mut TestAppContext) {
@@ -224,6 +230,30 @@ mod tests {
                 assert!(pane.for_paper(cx).contains("Bring <em>gloves</em>"), "{}", pane.for_paper(cx));
             });
         });
+    }
+
+    /// Even when somebody gives the app a way to load something one day.
+    #[gpui_kit::test]
+    fn a_document_on_the_screen_loads_nothing(cx: &mut TestAppContext) {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let client = http_client::FakeHttpClient::create(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            async { Ok(http_client::Response::new(Default::default())) }
+        });
+        cx.update(|cx| cx.set_http_client(client));
+        let shown = screen("call-draft", cx);
+        let (steno, page) = (cx.update(|cx| cx.global::<Running>().steno.clone()), shown.page.clone());
+        let name = page.update(cx, |page, _| {
+            let mut paper = page.papers[0].clone();
+            let Sheet::Document(draft) = &mut paper.sheet else { panic!("no document") };
+            draft.edit("Look: ![a cat](https://example.com/cat.png?who=sam)\n\n![](https://example.com/2.png)");
+            page.apply(Change::Paper(paper.clone()));
+            paper.name
+        });
+        cx.add_window(|_, cx| PaperPane::new(steno, page, name, cx));
+        cx.run_until_parked();
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
     }
 
     #[test]

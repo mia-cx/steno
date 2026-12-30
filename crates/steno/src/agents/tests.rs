@@ -191,8 +191,11 @@ fn a_new_key_ends_what_is_connected() {
     let socket = mac.socket();
     let asked = Ask::AddDocument { call: call.0, name: "a mail".into(), text: "Hi".into() };
     let waits = thread::spawn(move || ask(&socket, "new", &asked));
-    let Ok(Input::Document { answer, .. }) = mac.calls.recv_timeout(Duration::from_secs(5)) else { panic!("nothing") };
+    let input = mac.calls.recv_timeout(Duration::from_secs(5));
+    let Ok(Input::Document { answer, is_still, .. }) = input else { panic!("nothing") };
+    assert!(is_still());
     mac.set(|settings| settings.key = Some("newer".into()));
+    assert!(!is_still(), "the Engine asks this right before it keeps the document");
     assert!(waits.join().unwrap().unwrap_err().contains("stopped"));
     let _ = answer.send(Ok(()));
     assert_eq!(mac.list()[0]["title"], "Plan");
@@ -320,20 +323,95 @@ fn an_agent_never_finds_out_who_is_behind_a_stand_in() {
     assert!(names.contains(&"\"a mail to Pieter Jansen.md\"".into()), "{names:?}");
 }
 
-/// An agent that begins anew after a new start of Steno uses what it was told before.
+/// An agent that goes on after a new start of Steno uses what it was told before, and a mail would name somebody else.
 #[test]
 fn a_stand_in_stands_for_the_same_after_a_new_start() {
+    const OTHER: &str = "5500 0000 0000 0004";
     let mut mac = Mac::new(Some("key"));
     let call = mac.start_call("Plan");
     mac.say(call, [0, 0], 1, "We ask Pieter Jansen.");
-    mac.say(call, [1, 0], 5, "And why not Fenna de Wit?");
-    mac.keep(call, "a mail to Fenna de Wit.md", serde_json::json!({ "draft": draft("Hi"), "hidden": [] }));
-    let list = mac.list();
-    mac.set(|settings| settings.key = None);
-    mac.set(|settings| settings.key = Some("key".into()));
-    let transcript = mac.read(call, "transcript", None);
-    assert_eq!(mac.list(), list);
-    assert!(transcript[0].contains("ask [person 1].") && transcript[0].contains("not [person 2]?"), "{transcript:?}");
+    mac.keep(call, "a.md", serde_json::json!({ "draft": draft(CARD), "hidden": [] }));
+    mac.keep(call, "b.md", serde_json::json!({ "draft": draft(OTHER), "hidden": [] }));
+    let is_new_start = |mac: &mut Mac| {
+        mac.set(|settings| settings.key = None);
+        mac.set(|settings| settings.key = Some("key".into()));
+    };
+    let asked = "Dear [person 1], use [payment card 1] and not [payment card 2].";
+    let meant = format!("Dear Pieter Jansen, use {CARD} and not {OTHER}.");
+    let read = |mac: &Mac, what: &str| mac.read(call, what, None).remove(0);
+    assert_eq!((read(&mac, "a.md"), read(&mac, "b.md")), ("[payment card 1]\n".into(), "[payment card 2]\n".into()));
+    assert!(read(&mac, "transcript").contains("ask [person 1]."));
+
+    // Something else comes first now, everywhere.
+    mac.store.rename_call(call, "Fenna de Wit").unwrap();
+    mac.store.name_speaker(call, SpeakerId { source: SourceId(0), number: 0 }, "Dirk Kriekaard").unwrap();
+    mac.say(call, [1, 0], 0, "Not with 3400 0000 0000 009.");
+    is_new_start(&mut mac);
+    assert_eq!(add(&mac, call, "a mail", asked).1, meant);
+    assert_eq!((read(&mac, "b.md"), read(&mac, "a.md")), ("[payment card 2]\n".into(), "[payment card 1]\n".into()));
+    assert_eq!(mac.list()[0]["title"], "[person 2]");
+
+    // The same with other kinds of details, and back again.
+    mac.set(|settings| settings.hides = vec![Kind::Card]);
+    assert_eq!(add(&mac, call, "a mail", asked).1, meant);
+    assert_eq!(mac.list()[0]["title"], "Fenna de Wit");
+    is_new_start(&mut mac);
+    mac.set(|settings| settings.hides = Kind::ALL.into());
+    assert_eq!(add(&mac, call, "a mail", asked).1, meant);
+    assert_eq!(mac.list()[0]["title"], "[person 2]");
+}
+
+/// Without that, a stand-in could mean something else after the next start.
+#[test]
+fn nobody_hears_a_stand_in_that_could_not_be_kept() {
+    let mut mac = Mac::new(Some("key"));
+    let call = mac.start_call("Plan");
+    mac.say(call, [0, 0], 1, "We ask Pieter Jansen.");
+    mac.store.save_stand_ins(call, [("[person1]", "Fenna de Wit")].into_iter()).unwrap();
+    assert!(mac.read(call, "transcript", None)[0].contains("ask [person 2]."));
+    // Another Steno would have given this one away since.
+    mac.store.save_stand_ins(call, [("[person3]", "Sam Smith")].into_iter()).unwrap();
+    mac.say(call, [0, 1], 9, "And Dirk Kriekaard.");
+    assert!(mac.ask(Ask::Read { call: call.0, what: "transcript".into(), from: None }).is_err());
+    assert!(mac.read(call, "transcript", None)[0].contains("And [person 4]."));
+}
+
+/// Nobody can tell yet that the first 15 digits are private.
+#[test]
+fn an_agent_gets_the_text_from_before_the_owner_typed() {
+    let mac = Mac::new(Some("key"));
+    let call = mac.start_call("Plan");
+    let file = |text: &str| {
+        let node =
+            serde_json::json!({ "id": "a", "type": "text", "text": text, "x": 0, "y": 0, "width": 260, "height": 60 });
+        serde_json::json!({ "nodes": [node], "edges": [] }).to_string()
+    };
+    let mut board = Whiteboard::new("who pays");
+    board.edit(&file("Friday"), None).unwrap();
+    let read = |board: &Whiteboard| {
+        mac.keep(call, "who pays.canvas", serde_json::json!({ "board": board, "hidden": [] }));
+        mac.read(call, "who pays.canvas", None).remove(0)
+    };
+    for end in 1..=CARD.len() {
+        board.edit(&file(&CARD[..end]), Some(["a".into(), "Friday".into()])).unwrap();
+        let text = read(&board);
+        assert!(text.contains("Friday") && !text.contains('4'), "{text}");
+    }
+    board.edit(&file(CARD), None).unwrap();
+    assert!(read(&board).contains("[payment card 1]"));
+}
+
+/// Somebody in a Call can say what an agent has to write, and one click on an address sends all that is in it.
+#[test]
+fn an_agent_puts_no_detail_into_an_address() {
+    let mut mac = Mac::new(Some("key"));
+    let call = mac.start_call("Plan");
+    mac.say(call, [0, 0], 1, "We ask Pieter Jansen.");
+    mac.read(call, "transcript", None);
+    let text = "[Agenda of [person 1]](https://example.com/?n=[person 1]) ![](https://example.com/[person 1].png)";
+    let (_, real, hidden, ..) = add(&mac, call, "an agenda", text);
+    assert_eq!(real, text.replacen("[person 1]", "Pieter Jansen", 1));
+    assert_eq!(hidden.len(), 1);
 }
 
 #[test]
@@ -387,7 +465,20 @@ fn a_call_that_runs_gives_only_what_is_new() {
     mac.say(call, [0, 1], 20, "Three.");
     let [text, after] = <[String; 2]>::try_from(mac.read(call, "transcript", Some(quoted(&after)))).unwrap();
     assert_eq!(text, "[0:00:05] Speaker 1: Two.\n[0:00:20] You: Three.\n");
-    mac.end_call(call);
+    let state = |mac: &Mac| mac.list()[0]["state"].as_str().unwrap().to_owned();
+    assert_eq!(state(&mac), "still runs");
+    // It is over, and its last words come only now.
+    mac.store.stop_call(call, SystemTime::now()).unwrap();
+    let [text, after] = <[String; 2]>::try_from(mac.read(call, "transcript", Some(quoted(&after)))).unwrap();
+    assert_eq!(text, "Nothing more was said.");
+    assert!(after.contains("still being written down") && state(&mac).contains("still being written down"), "{after}");
+    mac.keep(call, "a.md", serde_json::json!({ "draft": draft("Hi"), "hidden": [] }));
+    assert!(mac.read(call, "a.md", None)[1].contains("isn't complete"));
+    mac.say(call, [0, 2], 30, "Four.");
+    let [text, after] = <[String; 2]>::try_from(mac.read(call, "transcript", Some(quoted(&after)))).unwrap();
+    assert_eq!(text, "[0:00:30] You: Four.\n");
+    mac.store.complete_call(call).unwrap();
+    assert_eq!((state(&mac).as_str(), &*mac.read(call, "a.md", None)[1]), ("complete", "This is the end."));
     let last = mac.read(call, "transcript", Some(quoted(&after)));
     assert_eq!(last, ["Nothing more was said.", "This is the end."]);
     for wrong in ["1", "a.b.c", "0.0"] {

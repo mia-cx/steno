@@ -495,7 +495,8 @@ fn from_agent(room: &mut Room, call: CallId, name: &str, text: &str) -> Result<(
     let (answer, answered) = std::sync::mpsc::channel();
     let hidden = vec![(steno_redact::Kind::Name, "Will".into())];
     let written = Written { name: format!("{name} for agents"), text: Some("in its words".into()) };
-    room.send(Input::Document { call, name: name.into(), text: text.into(), hidden, written, answer });
+    let is_still = Box::new(|| true);
+    room.send(Input::Document { call, name: name.into(), text: text.into(), hidden, written, is_still, answer });
     answered.try_recv().unwrap()
 }
 
@@ -577,12 +578,84 @@ fn a_deleted_document_can_be_brought_back() {
     assert!(is_there(&room));
     let text = |room: &Room| room.page(call).papers[0].sheet.text();
     assert!(text(&room).contains("friday"), "a model goes on with it: {}", text(&room));
-    // One with the same name isn't written over.
-    let old = room.page(call).papers[0].clone();
-    room.wish(Wish::DeleteDraft(call, name.into()));
-    from_agent(&mut room, call, "a mail to Sam", "Another").unwrap();
-    room.wish(Wish::KeepDraft(call, Box::new(old)));
-    assert_eq!(text(&room), "Another\n");
+    // When another one has its name by now, both stay.
+    for _ in 0..2 {
+        let old = room.page(call).papers.iter().find(|paper| paper.name == name).unwrap().clone();
+        room.wish(Wish::DeleteDraft(call, name.into()));
+        from_agent(&mut room, call, "a mail to Sam", "Another").unwrap();
+        room.wish(Wish::KeepDraft(call, Box::new(old)));
+    }
+    let page = room.page(call);
+    let mut names: Vec<_> = page.papers.iter().map(|paper| paper.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a mail to Sam 2.md", "a mail to Sam 3.md", "a mail to Sam.md"]);
+    let texts: Vec<_> = page.papers.iter().map(|paper| paper.sheet.text()).collect();
+    assert_eq!(texts.iter().filter(|text| *text == "Another\n").count(), 2);
+    assert!(texts.iter().any(|text| text.contains("friday")), "{texts:?}");
+    let mut known: Vec<_> = page.papers.iter().filter_map(|paper| Some(&paper.written.as_ref()?.name)).collect();
+    known.dedup();
+    assert_eq!(known.len(), 2, "an agent can tell them apart too");
+}
+
+#[test]
+fn a_document_that_was_on_its_way_when_agents_were_turned_off_is_not_kept() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    let (answer, answered) = std::sync::mpsc::channel();
+    let written = Written { name: "a.md".into(), text: None };
+    let (name, text, is_still) = ("a".into(), "Hi".into(), Box::new(|| false));
+    room.send(Input::Document { call, name, text, hidden: Vec::new(), written, is_still, answer });
+    assert!(answered.try_recv().unwrap().is_err());
+    assert_eq!(room.page(call).papers, []);
+}
+
+#[test]
+fn a_closed_call_does_not_stay_in_memory() {
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    room.wish(Wish::Open(call));
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    from_agent(&mut room, call, "from an agent", "Hi").unwrap();
+    let is_there = |room: &Room| room.calls.as_ref().unwrap().desk.pages.contains_key(&call);
+    for drafts in [Some(TextModel::ClaudeCode), None] {
+        room.settings.drafts = drafts;
+        room.send(Input::Settings(room.settings.clone().into()));
+        room.wish(Wish::Open(call));
+        assert!(is_there(&room));
+        room.wish(Wish::Close(call));
+        room.wait(seconds(10));
+        assert!(!is_there(&room), "{:?}", room.settings.drafts);
+    }
+    // What waited for a model gets one once there is one again.
+    room.wish(Wish::Open(call));
+    room.wish(Wish::Draft(call, "a mail to Kim".into()));
+    let kim =
+        |room: &Room| room.page(call).papers.iter().find(|paper| paper.name.contains("Kim")).unwrap().sheet.text();
+    assert_eq!(kim(&room), "");
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.send(Input::Settings(room.settings.clone().into()));
+    room.wait(seconds(10));
+    assert!(kim(&room).contains("friday"));
+}
+
+/// Drafts, whiteboards and Notes all come back through this.
+#[test]
+fn a_model_puts_no_detail_into_an_address() {
+    let mut session = redactor(&steno_redact::Kind::ALL, &["NL".into()]).session();
+    session.hide("We ask Pieter Jansen.");
+    let address = "https://example.com/?n=[person 1]";
+    let answer = json!({ "boxes": [{ "id": "a", "text": address }], "text": format!("[person 1]: <{address}>") });
+    let (text, details) = restore(Some(&session), &answer.to_string());
+    let expected = json!({ "boxes": [{ "id": "a", "text": address }], "text": format!("Pieter Jansen: <{address}>") });
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), expected);
+    assert_eq!(details.len(), 1);
 }
 
 /// A model can put a stand-in anywhere, and gets the document back in the next question.

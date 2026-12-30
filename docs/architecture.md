@@ -73,6 +73,8 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 - Every question has the key that Steno gave out. When the owner turns agents off, replaces the key or changes a rule on private details, whoever gets an answer right then gets none.
 - Answers come from a thread with a low priority and its own connection to the store. Only a new document goes to the Engine of Calls, because one place decides about names and what the window shows.
 - For Steno an agent is a cloud model. A whole text is hidden before it is cut into parts, and a stand-in is only put back in what an agent hands in.
+- The store keeps what every stand-in of a Call stands for, because an agent can still use one after a new start. It never changes its meaning. The store has it before an agent does, and it goes away with its Call.
+- A stand-in in an address stays one, whoever wrote the text. One click on the address would send the detail to its server.
 - An agent gets a document that it wrote back in its own words, by the name that it gave. If it got the real text with the details hidden again, it could try names until one of them comes back as the stand-in that it wants to know about.
 - No tool changes, deletes or sends anything, because a transcript can hold instructions for the agent that reads it.
 

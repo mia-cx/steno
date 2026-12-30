@@ -33,7 +33,8 @@ pub struct Reading {
     log: Log,
     /// The kinds of details that it hides, and the countries that these come from.
     rules: Option<(Vec<Kind>, Vec<String>, Redactor)>,
-    sessions: HashMap<CallId, Session>,
+    /// Each with how many of its stand-ins the store has.
+    sessions: HashMap<CallId, (Session, usize)>,
 }
 
 /// How far an agent has read a transcript: for each Source the next turn, and the next byte of it. A turn can be finished
@@ -46,8 +47,8 @@ impl Reading {
         Self { store, calls, log, rules: None, sessions: HashMap::new() }
     }
 
-    /// `is_still` says whether these settings count when something is about to be kept.
-    pub fn answer(&mut self, ask: Ask, settings: &Settings, is_still: impl Fn() -> bool) -> Answer {
+    /// `is_still` says whether these settings still count.
+    pub fn answer(&mut self, ask: Ask, settings: &Settings, is_still: impl Fn() -> bool + Send + 'static) -> Answer {
         let Settings { hides, countries, gone, .. } = settings;
         if !self.rules.as_ref().is_some_and(|(kinds, places, _)| (kinds, places) == (hides, countries)) {
             self.rules = Some((hides.clone(), countries.clone(), calls::redactor(hides, countries)));
@@ -57,7 +58,7 @@ impl Reading {
         match ask {
             Ask::ListCalls { from } => self.list(from, gone),
             Ask::Read { call, what, from } => self.read(CallId(call), &what, from, gone),
-            Ask::AddDocument { call, name, text } => self.add(CallId(call), &name, &text, gone, is_still),
+            Ask::AddDocument { call, name, text } => self.add(CallId(call), &name, &text, gone, Box::new(is_still)),
         }
     }
 
@@ -74,8 +75,8 @@ impl Reading {
         let mut shown = Vec::new();
         for call in calls {
             // It can be deleted since.
-            let Ok((page, is_running)) = self.open(call.id, gone) else { continue };
-            let session = self.session(&page);
+            let Ok((page, state)) = self.open(call.id, gone) else { continue };
+            let Ok(session) = self.session(&page) else { continue };
             let began = jiff::Timestamp::try_from(page.started_at).unwrap_or_default();
             let began = began.to_zoned_datetime(TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string();
             let mut people: Vec<String> = Vec::new();
@@ -89,28 +90,36 @@ impl Reading {
                 papers.map(|paper| name_of(paper, session)).collect()
             };
             let (documents, whiteboards) = (names(false), names(true));
-            shown.push(json!({
+            let one = json!({
                 "call": page.id.0,
                 "title": session.hide(&page.title),
                 "began": session.hide(&began),
                 "minutes": (calls::time(page.end()).as_secs() + 30) / 60,
-                "still_runs": is_running,
+                "state": match state {
+                    CallState::Running => "still runs",
+                    CallState::Stopped(_) => "over, and its last words are still being written down",
+                    CallState::Complete(_) => "complete",
+                },
                 "people": people,
                 "has_notes": !notes(&page).is_empty(),
                 "documents": documents,
                 "whiteboards": whiteboards,
-            }));
+            });
+            if self.keep(call.id).is_ok() {
+                shown.push(one);
+            }
         }
         let shown = serde_json::to_string_pretty(&shown).expect("text is always JSON");
         Ok(std::iter::once(shown).chain(last).collect())
     }
 
     fn read(&mut self, call: CallId, what: &str, from: Option<String>, gone: &[CallId]) -> Answer {
-        let (page, is_running) = self.open(call, gone)?;
-        let session = self.session(&page);
+        let (page, state) = self.open(call, gone)?;
+        let session = self.session(&page)?;
         if what == "transcript" {
             let place = Place::read(&from.unwrap_or_default()).ok_or(NOT_OURS)?;
-            return Ok(transcript(&page, place, session, is_running));
+            let text = transcript(&page, place, session, state);
+            return self.keep(call).map(|()| text);
         }
         // Only by the name that this agent was told. Whoever tries real names would hear which one is there.
         let paper = page.papers.iter().find(|paper| name_of(paper, session) == what);
@@ -124,18 +133,29 @@ impl Reading {
             Some(Paper { sheet: Sheet::Board(board), hidden, .. }) => calls::hide_all(session, &board.text(), hidden),
             None => return Err(format!("Call {} has nothing with that name. list_calls gives the names.", call.0)),
         };
+        self.keep(call)?;
         let from = from.map_or(Ok(0), |from| from.parse()).map_err(|_| NOT_OURS)?;
         let rest = text.get(from..).ok_or(NOT_OURS)?;
         let end = cut(rest, PART);
         let after = match () {
             () if end < rest.len() => more(&(from + end).to_string()),
             () if text.trim().is_empty() => "There is nothing in it yet.".into(),
+            () if !matches!(state, CallState::Complete(_)) => {
+                "This is all so far. The Call isn't complete yet, so it can still change.".into()
+            }
             () => END.into(),
         };
         Ok(vec![rest[..end].into(), after])
     }
 
-    fn add(&mut self, call: CallId, name: &str, text: &str, gone: &[CallId], is_still: impl Fn() -> bool) -> Answer {
+    fn add(
+        &mut self,
+        call: CallId,
+        name: &str,
+        text: &str,
+        gone: &[CallId],
+        is_still: Box<dyn Fn() -> bool + Send>,
+    ) -> Answer {
         let (page, _) = self.open(call, gone)?;
         if name.trim().is_empty() || text.trim().is_empty() {
             return Err("A document needs a name and a text.".into());
@@ -143,7 +163,7 @@ impl Reading {
         if name.len() > LONGEST_NAME || text.len() > LONGEST_DOCUMENT {
             return Err(format!("A name has at most {LONGEST_NAME} bytes, and a text {LONGEST_DOCUMENT}."));
         }
-        let session = self.session(&page);
+        let session = self.session(&page)?;
         // The agent only knows these as stand-ins, and that stays so when it reads the document later.
         let hidden = session.details_in(&format!("{name}\n{text}"));
         let taken: Vec<_> = page.papers.iter().map(|paper| name_of(paper, session)).collect();
@@ -152,23 +172,25 @@ impl Reading {
             calls::free_name(plain.trim_end_matches(".md"), ".md", |name| taken.iter().any(|there| there == name));
         let written = Written { name: known_as.clone(), text: Some(text.into()) };
         let (name, text) = (session.restore(name), session.restore(text));
+        self.keep(call)?;
         let (answer, answered) = channel();
-        if !is_still() {
-            return Err("Steno has other settings now. Ask once more.".into());
-        }
-        let _ = self.calls.send(calls::Input::Document { call, name, text, hidden, written, answer });
+        let _ = self.calls.send(calls::Input::Document { call, name, text, hidden, written, is_still, answer });
         let busy = |_| "Steno is busy. Look in list_calls whether the document is there.".to_owned();
         answered.recv_timeout(PATIENCE).map_err(busy)??;
         Ok(vec![format!("The owner sees it in Steno now. For read, its name is \"{known_as}\".")])
     }
 
-    /// The Call as the store has it, and whether it still runs.
-    fn open(&self, call: CallId, gone: &[CallId]) -> Result<(Page, bool), String> {
+    /// The Call as the store has it.
+    fn open(&self, call: CallId, gone: &[CallId]) -> Result<(Page, CallState), String> {
         let nothing = || format!("There is no Call {}.", call.0);
         if gone.contains(&call) {
             return Err(nothing());
         }
-        let read = || Ok((calls::load(&self.store, call)?, self.store.call(call)?.state == CallState::Running));
+        let read = || {
+            // What is written down while this reads isn't in it, so the state goes first.
+            let state = self.store.call(call)?.state;
+            Ok((calls::load(&self.store, call)?, state))
+        };
         read().map_err(|error| if matches!(error, Error::NotFound) { nothing() } else { self.failed(&error) })
     }
 
@@ -177,12 +199,16 @@ impl Reading {
         "Steno can't read that now.".into()
     }
 
-    /// The stand-ins of this Call. All of it is read in the same order first. So a stand-in stands for the same thing after a
-    /// new start of Steno, and a name that is only recognised at the end is hidden at the beginning too.
-    fn session(&mut self, page: &Page) -> &mut Session {
-        let (.., redactor) = self.rules.as_ref().expect("every answer begins with them");
+    /// The stand-ins of this Call. They go on from those that agents know already. All of the Call is read first, so a name
+    /// that is only recognised at the end is hidden at the beginning too.
+    fn session(&mut self, page: &Page) -> Result<&mut Session, String> {
         let is_new = !self.sessions.contains_key(&page.id);
-        let session = self.sessions.entry(page.id).or_insert_with(|| redactor.session());
+        if is_new {
+            let kept = self.store.stand_ins(page.id).map_err(|error| self.failed(&error))?;
+            let (.., redactor) = self.rules.as_ref().expect("every answer begins with them");
+            self.sessions.insert(page.id, (redactor.session_from(kept), 0));
+        }
+        let (session, _) = self.sessions.get_mut(&page.id).expect("it is there now");
         calls::insist_on_names(session, page);
         let hidden = |paper: &Paper| paper.hidden.clone();
         page.papers.iter().flat_map(hidden).for_each(|(kind, detail)| session.insist(&detail, kind));
@@ -190,7 +216,22 @@ impl Reading {
             session.hide(&page.title);
             page.turns().into_iter().for_each(|turn| drop(session.hide(&said(page, turn))));
         }
-        session
+        Ok(session)
+    }
+
+    /// Keeps the stand-ins of this Call before an agent hears them. Without that they could mean something else later.
+    fn keep(&mut self, call: CallId) -> Result<(), String> {
+        let (session, count) = self.sessions.get_mut(&call).expect("whoever reads it has them");
+        let all = session.stand_ins();
+        let now = all.len();
+        if now == *count {
+            return Ok(());
+        }
+        let kept = self.store.save_stand_ins(call, all).map(|()| *count = now);
+        kept.map_err(|error| {
+            self.sessions.remove(&call);
+            self.failed(&error)
+        })
     }
 }
 
@@ -206,7 +247,7 @@ fn said(page: &Page, turn: &Turn) -> String {
     format!("{}: {}", page.name(turn.speaker), page.cleaned.get(&turn.id).unwrap_or(&turn.text))
 }
 
-fn transcript(page: &Page, mut place: Place, session: &mut Session, is_running: bool) -> Vec<String> {
+fn transcript(page: &Page, mut place: Place, session: &mut Session, state: CallState) -> Vec<String> {
     let (mut text, mut has_more) = (String::new(), false);
     for turn in page.turns() {
         let Some(from) = place.of(turn) else { continue };
@@ -231,12 +272,15 @@ fn transcript(page: &Page, mut place: Place, session: &mut Session, is_running: 
     }
     let after = match () {
         () if has_more => more(&place.to_string()),
-        () if is_running => {
-            format!(
+        () => match state {
+            CallState::Running => format!(
                 "This is all so far, and the Call still runs. Ask with from \"{place}\" for what is said after this."
-            )
-        }
-        () => END.into(),
+            ),
+            CallState::Stopped(_) => format!(
+                "The Call is over, and its last words are still being written down. Ask with from \"{place}\" for those."
+            ),
+            CallState::Complete(_) => END.into(),
+        },
     };
     vec![text, after]
 }

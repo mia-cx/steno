@@ -103,6 +103,8 @@ pub enum Input {
         hidden: Vec<(Detail, String)>,
         /// The same as the agent wrote it.
         written: Written,
+        /// Whether the owner still lets agents in, and with the same settings.
+        is_still: Box<dyn Fn() -> bool + Send>,
         answer: Sender<Result<(), String>>,
     },
     Tick,
@@ -309,7 +311,11 @@ impl<P: Parts> Calls<P> {
                     self.desk.copies.use_folder(&self.desk.store, new.folder.clone());
                     self.desk.late.retain(|late| late.what != FILE);
                 }
-                if old.notes != new.notes {
+                if old.drafts != new.drafts {
+                    let calls: Vec<_> = self.desk.pages.keys().copied().collect();
+                    calls.into_iter().for_each(|call| self.papers.find(call, &mut self.desk));
+                }
+                if old.notes != self.desk.settings.notes {
                     self.find_calls_without_notes();
                 }
             }
@@ -324,8 +330,11 @@ impl<P: Parts> Calls<P> {
                 }
             }
             Input::Deleted(calls) => calls.into_iter().for_each(|call| self.deleted(call)),
-            Input::Document { call, name, text, hidden, written, answer } => {
-                let _ = answer.send(papers::add_written(call, &name, &text, hidden, written, &mut self.desk));
+            Input::Document { call, name, text, hidden, written, is_still, answer } => {
+                let _ = answer.send(match is_still() {
+                    true => papers::add_written(call, &name, &text, hidden, written, &mut self.desk),
+                    false => Err("Steno has other settings now. Ask once more.".into()),
+                });
             }
             Input::Quit { loses } => {
                 self.leaves = Some(Leaves { by: now + LEAVING, loses, has_asked: false });
@@ -565,7 +574,15 @@ impl<P: Parts> Desk<P> {
     fn open(&mut self, call: CallId) -> bool {
         if !self.pages.contains_key(&call) {
             let page = self.write("a Call can't be opened", |store| load(store, call));
-            self.pages.extend(page.map(|page| (call, page)));
+            self.pages.extend(page.map(|mut page| {
+                // A crash can come in the middle of a text on a whiteboard. What is there of it stays.
+                for paper in &mut page.papers {
+                    if let Sheet::Board(board) = &mut paper.sheet {
+                        let _ = step::Step::default().apply_to(board);
+                    }
+                }
+                (call, page)
+            }));
         }
         self.pages.contains_key(&call)
     }
