@@ -177,6 +177,11 @@ impl Drawing {
         files.into_iter().for_each(|file| self.add_file(file));
     }
 
+    /// The ids of those that are only somewhere else.
+    pub fn missing_files(&self) -> impl Iterator<Item = &str> {
+        self.file_ids().filter(|id| self.file_of(id).is_none())
+    }
+
     /// The ids of the images that are on the board, whether they are in here or somewhere else.
     pub fn file_ids(&self) -> impl Iterator<Item = &str> {
         self.things().filter_map(|thing| thing.text_field("fileId"))

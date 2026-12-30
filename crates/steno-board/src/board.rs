@@ -315,7 +315,12 @@ impl Board {
                 self.removed.push(text);
             }
         }
-        let is_cleared = new.is_empty() && !old.is_empty();
+        // A new text that nobody wrote in was never there for anybody.
+        let is_nothing = |thing: &Thing| {
+            thing.kind() == Kind::Text
+                && typed.as_ref().is_some_and(|[id, before]| id == thing.id() && before.is_empty())
+        };
+        let is_cleared = new.is_empty() && !old.things().all(is_nothing);
         // What only lost an arrow or its group wasn't drawn by anybody.
         let is_drawn = |id: &&str| match (old.thing(id), new.thing(id)) {
             (Some(was), Some(thing)) => !same_but(was, thing, &["frameId"]) || old.words(id) != new.words(id),

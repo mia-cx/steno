@@ -632,6 +632,13 @@ fn only_the_owner_ends_what_they_write() {
     edit(&mut board, |drawing| drawing.draw_text("t", "", [0., 900.]));
     board.begin("t");
     assert!(board.settled().thing("t").is_none() && board.drawing().thing("t").is_some());
+    // When it goes again without a text, the owner didn't clear the board.
+    let mut board = Board::default();
+    board.begin("t");
+    let new = edit(&mut board, |drawing| drawing.draw_text("t", "", [0., 0.]));
+    board.edit(&new.undone());
+    board.end();
+    assert!(board.drawing().is_empty() && !board.is_emptied());
 }
 
 #[test]
