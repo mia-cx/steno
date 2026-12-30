@@ -60,13 +60,14 @@ pub use recording::{Audio, Listener, Piece, Recorder};
 pub use search::Hit;
 
 /// Each one runs once, in order. Never change one that has shipped: add the next.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("schema_1.sql"),
     include_str!("schema_2.sql"),
     include_str!("schema_3.sql"),
     include_str!("schema_4.sql"),
     include_str!("schema_5.sql"),
     include_str!("schema_6.sql"),
+    include_str!("schema_7.sql"),
 ];
 
 /// No message holds what somebody typed or said.
