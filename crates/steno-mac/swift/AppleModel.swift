@@ -36,12 +36,37 @@ public func stop(handle: UnsafeMutableRawPointer) {
     (Unmanaged<AnyObject>.fromOpaque(handle).takeRetainedValue() as! Task<Void, Never>).cancel()
 }
 
+/// A session that has read these instructions already. It answers some tenths of a second sooner than a new one.
+@available(macOS 26, *)
+private actor Next {
+    static let shared = Next()
+    private var ready: (instructions: String, session: LanguageModelSession)?
+
+    func take(_ instructions: String) -> LanguageModelSession {
+        defer { ready = nil }
+        if let ready, ready.instructions == instructions { return ready.session }
+        return make(instructions)
+    }
+
+    func prepare(_ instructions: String) {
+        let session = make(instructions)
+        session.prewarm()
+        ready = (instructions, session)
+    }
+
+    private func make(_ instructions: String) -> LanguageModelSession {
+        // Someone else's words come in, so the model may not refuse them for what they say.
+        let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+        return LanguageModelSession(model: model, instructions: instructions)
+    }
+}
+
 /// 1: stopped, 2: too busy, try later, 3: too long, 4: the model won't answer this, 5: anything else.
 private func answer(_ instructions: String, _ prompt: String) async -> (Int32, String) {
     guard #available(macOS 26, *) else { return (5, "") }
-    // Someone else's words come in, so the model may not refuse them for what they say.
-    let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
-    let session = LanguageModelSession(model: model, instructions: instructions)
+    let session = await Next.shared.take(instructions)
+    // Every question gets a session of its own, so that no answer depends on an earlier one.
+    defer { Task { await Next.shared.prepare(instructions) } }
     do {
         let options = GenerationOptions(samplingMode: .greedy)
         let answer = try await session.respond(to: prompt, options: options).content
