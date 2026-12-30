@@ -6,10 +6,11 @@ use std::{fs, path::Path, thread, time::Duration};
 
 use common::{Keys, SECOND, copy, day, files, names, recordings, tone, turn};
 use steno_core::{
+    call::MutedBy,
     transcript::{SpeakerId, TurnId},
     word_lists::{Pair, WordLists},
 };
-use steno_store::{Artifact, Audio, Delivery, Destination, Error, Note, Store};
+use steno_store::{Artifact, Audio, Delivery, Destination, Error, Gap, NewSource, NoteLine, NotesText, Store};
 
 /// In every text and name below.
 const SECRET: &str = "Quokka";
@@ -38,7 +39,11 @@ fn fill(store: &mut Store) {
     store.set_setting(&secret("setting"), &secret("value")).unwrap();
 
     let call = store.start_call(&secret("title"), day(1)).unwrap();
-    let mic = store.add_source(call, &secret("source")).unwrap();
+    let (key, name) = (secret("key"), secret("source"));
+    let source = NewSource { key: &key, name: &name, is_owner: true, is_steady: false };
+    let mic = store.add_source(call, source).unwrap();
+    store.set_muted_by(call, Some(MutedBy::App)).unwrap();
+    store.add_gap(call, &Gap { source: Some(mic), gap: 5..9 }).unwrap();
     // Enough text that SQLite moves it out of its memory and into its files.
     for number in 0..400 {
         let said = secret(&format!("said {number} ")).repeat(20);
@@ -47,7 +52,12 @@ fn fill(store: &mut Store) {
     store.save_cleaned(call, TurnId { source: mic, number: 0 }, &secret("cleaned")).unwrap();
     store.name_speaker(call, SpeakerId { source: mic, number: 0 }, &secret("name")).unwrap();
     store.join_speakers(call, SpeakerId { source: mic, number: 1 }, SpeakerId { source: mic, number: 0 }).unwrap();
-    store.save_notes(call, &[Note { text: secret("note"), turn: None, is_from_owner: true }]).unwrap();
+    let line = |what| vec![NoteLine { text: secret(what), at: Some(0) }];
+    let (decisions, todos, questions) = (line("decision"), line("to-do"), line("question"));
+    let text = NotesText { summary: secret("summary"), decisions, todos, questions };
+    store.save_notes(call, &secret("state of the notes"), &text).unwrap();
+    let draft = Artifact { name: secret("mail.md"), content: secret("mail").into() };
+    store.save_draft(call, &draft, &secret("state of the draft")).unwrap();
     store.save_artifact(call, &Artifact { name: secret("spec.md"), content: secret("spec").into() }).unwrap();
     let mut recorder = store.record(Audio::Call(call, mic)).unwrap();
     recorder.append(&sound()).unwrap();
@@ -71,8 +81,11 @@ fn everything_but(store: &Store, left_out: &[Audio]) -> String {
         let (id, source) = (call.id, call.sources[0].id);
         audio.push(Audio::Call(id, source));
         all += &format!("{call:?}{:?}", store.transcript(id, source));
-        all += &format!("{:?}{:?}", store.cleaned(id), store.speakers(id));
-        all += &format!("{:?}{:?}", store.notes(id), store.artifacts(id));
+        all += &format!("{:?}{:?}{:?}", store.cleaned(id), store.speakers(id), store.gaps(id));
+        all += &format!("{:?}{:?}", store.notes::<String>(id), store.artifacts(id));
+        for artifact in store.artifacts(id).unwrap() {
+            all += &format!("{:?}", store.draft::<String>(id, &artifact.name));
+        }
     }
     for audio in audio.into_iter().filter(|audio| !left_out.contains(audio)) {
         let mut listener = store.listen(audio).unwrap().unwrap();
@@ -214,7 +227,7 @@ fn an_export_leaves_out_what_is_damaged_or_missing_and_says_so() {
     };
     let damaged = Audio::Dictation(store.start_dictation("Mail", day(3)).unwrap());
     let call = store.start_call("Plan", day(3)).unwrap();
-    let missing = Audio::Call(call, store.add_source(call, "Mic").unwrap());
+    let missing = Audio::Call(call, store.add_source(call, common::steady("Mic")).unwrap());
     let ((damaged_path, mut content), (missing_path, _)) = (record(&store, damaged), record(&store, missing));
     content[500] ^= 1;
     fs::write(damaged_path, content).unwrap();

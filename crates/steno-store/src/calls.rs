@@ -1,13 +1,15 @@
-//! Calls, with everything that belongs to them.
+//! Calls, with their Sources, Speakers and turns.
 
-use std::{collections::BTreeMap, time::SystemTime};
+use std::{collections::BTreeMap, ops::Range, time::SystemTime};
 
 use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Row, params};
-use serde::{Deserialize, Serialize};
-use steno_core::transcript::{Checkpoint, SourceId, SpeakerId, Transcript, Turn, TurnChange, TurnId, Update};
+use steno_core::{
+    call::{MutedBy, Recorded},
+    transcript::{Checkpoint, SourceId, SpeakerId, Transcript, Turn, TurnChange, TurnId, Update},
+};
 
-use crate::{Error, Result, Store, found, from_millis, key::random, to_millis};
+use crate::{Audio, Error, Result, Store, found, from_millis, key::random, to_millis};
 
 /// Never used for another Call, also after an export or when this one is deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -19,6 +21,8 @@ pub struct Call {
     pub title: String,
     pub started_at: SystemTime,
     pub state: CallState,
+    /// Whose mute was on last.
+    pub muted_by: Option<MutedBy>,
     pub sources: Vec<Source>,
 }
 
@@ -35,8 +39,30 @@ pub enum CallState {
 pub struct Source {
     pub id: SourceId,
     pub name: String,
+    /// See [`Recorded`] for both.
+    pub is_owner: bool,
+    pub is_steady: bool,
     /// For [`Turns::resume`](steno_core::turns::Turns::resume), and where to hear the recording again from.
     pub resume_from: Checkpoint,
+}
+
+/// A Source to add to a Call, at the start or while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewSource<'a> {
+    /// What the app knows it by, such as a user on Discord. A Call has one Source with each key.
+    pub key: &'a str,
+    pub name: &'a str,
+    /// See [`Recorded`] for both.
+    pub is_owner: bool,
+    pub is_steady: bool,
+}
+
+/// Where nothing was recorded, and not because of a mute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gap {
+    /// `None` when the whole Call has it, because Steno wasn't there.
+    pub source: Option<SourceId>,
+    pub gap: Range<u64>,
 }
 
 /// What the owner said about the Speakers of a Call. It stays beside the turns, which keep their own Speakers for ever.
@@ -44,25 +70,6 @@ pub struct Source {
 pub struct Speakers {
     names: BTreeMap<SpeakerId, String>,
     people: BTreeMap<SpeakerId, SpeakerId>,
-}
-
-/// One line of the Notes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Note {
-    /// In Markdown.
-    pub text: String,
-    /// Where it was said.
-    pub turn: Option<TurnId>,
-    /// The owner changed this line, so Steno leaves it alone.
-    pub is_from_owner: bool,
-}
-
-/// A document made from a Call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Artifact {
-    /// A file name, such as "spec.md". A Call has one Artifact with each name.
-    pub name: String,
-    pub content: Vec<u8>,
 }
 
 impl Store {
@@ -79,10 +86,61 @@ impl Store {
         Ok(CallId(self.db.last_insert_rowid()))
     }
 
-    pub fn add_source(&self, call: CallId, name: &str) -> Result<SourceId> {
-        let sql = "INSERT INTO sources (call, number, name)
-            VALUES (?1, (SELECT coalesce(max(number) + 1, 0) FROM sources WHERE call = ?1), ?2) RETURNING number";
-        Ok(SourceId(self.db.query_row(sql, params![call.0, name], |row| row.get(0))?))
+    /// Gives the Source that is there already when the Call has one with this key, so somebody who comes back goes on as the
+    /// same one.
+    pub fn add_source(&self, call: CallId, source: NewSource) -> Result<SourceId> {
+        let sql = "INSERT INTO sources (call, number, key, name, is_owner, is_steady)
+            VALUES (?1, (SELECT coalesce(max(number) + 1, 0) FROM sources WHERE call = ?1), ?2, ?3, ?4, ?5)
+            ON CONFLICT (call, key) DO UPDATE SET key = key RETURNING number";
+        let NewSource { key, name, is_owner, is_steady } = source;
+        let row = params![call.0, key, name, is_owner, is_steady];
+        Ok(SourceId(self.db.query_row(sql, row, |row| row.get(0))?))
+    }
+
+    /// Keeps whose mute is on, so that a crash doesn't end it.
+    pub fn set_muted_by(&self, call: CallId, muted_by: Option<MutedBy>) -> Result<()> {
+        let number = muted_by.map(|by| match by {
+            MutedBy::App => 1,
+            MutedBy::Steno => 2,
+        });
+        found(self.db.execute("UPDATE calls SET muted_by = ?2 WHERE id = ?1", params![call.0, number])?)
+    }
+
+    pub fn add_gap(&self, call: CallId, Gap { source, gap }: &Gap) -> Result<()> {
+        let sql = "INSERT INTO gaps (call, source, start, stop) VALUES (?1, ?2, ?3, ?4)";
+        self.db.execute(sql, params![call.0, source.map(|source| source.0), gap.start, gap.end])?;
+        Ok(())
+    }
+
+    /// In the order in which they begin.
+    pub fn gaps(&self, call: CallId) -> Result<Vec<Gap>> {
+        let mut query = self.db.prepare("SELECT source, start, stop FROM gaps WHERE call = ?1 ORDER BY start, id")?;
+        let gaps = query.query_map([call.0], |row| {
+            Ok(Gap { source: row.get::<_, Option<_>>(0)?.map(SourceId), gap: row.get(1)?..row.get(2)? })
+        })?;
+        Ok(gaps.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The Sources of a Call that goes on, with the sound that isn't in the transcript yet, for
+    /// [`Plan`](steno_core::call::Plan). A damaged piece of sound is left out.
+    pub fn recorded(&self, call: CallId) -> Result<Vec<Recorded>> {
+        let recorded = |source: Source| {
+            let heard_until = source.resume_from.moment;
+            let mut sound: Vec<Range<u64>> = Vec::new();
+            if let Some(mut listener) = self.listen(Audio::Call(call, source.id))? {
+                for piece in listener.pieces_from(heard_until).flatten() {
+                    match sound.last_mut().filter(|last| last.end == piece.start) {
+                        Some(last) => last.end = piece.end(),
+                        None => sound.push(piece.start..piece.end()),
+                    }
+                }
+                // The end counts too, also when nothing is left to hear.
+                sound.push(listener.end()..listener.end());
+            }
+            let Source { id, is_owner, is_steady, .. } = source;
+            Ok(Recorded { source: id, is_owner, is_steady, sound, heard_until })
+        };
+        self.call(call)?.sources.into_iter().map(recorded).collect()
     }
 
     /// The Calls whose transcript isn't complete: the one that a crash cut off, and stopped ones that still have to catch up.
@@ -96,7 +154,8 @@ impl Store {
         self.calls_where("NOT is_complete")
     }
 
-    /// Only for a Call that ends on purpose, when its recordings are finished.
+    /// Call this as soon as the owner ends a Call, before its last sound is on the disk. So a crash doesn't start to record
+    /// again.
     pub fn stop_call(&self, call: CallId, at: SystemTime) -> Result<()> {
         self.lock_recording()?;
         found(self.db.execute("UPDATE calls SET stopped_at = ?2 WHERE id = ?1", params![call.0, to_millis(at)])?)
@@ -125,15 +184,20 @@ impl Store {
 
     fn calls_where(&self, condition: &str) -> Result<Vec<Call>> {
         let mut calls = self.db.prepare(&format!(
-            "SELECT id, title, started_at, stopped_at, is_complete FROM calls WHERE {condition} ORDER BY started_at DESC, id DESC"
+            "SELECT id, title, started_at, stopped_at, is_complete, muted_by FROM calls
+                WHERE {condition} ORDER BY started_at DESC, id DESC"
         ))?;
-        let mut sources =
-            self.db.prepare("SELECT number, name, resume_from, resume_words FROM sources WHERE call = ?1")?;
+        let mut sources = self.db.prepare("SELECT * FROM sources WHERE call = ?1 ORDER BY number")?;
         let calls = calls.query_map([], |row| {
             let id = CallId(row.get(0)?);
             let sources = sources.query_map([id.0], |row| {
-                let resume_from = Checkpoint { moment: row.get(2)?, words: row.get(3)? };
-                Ok(Source { id: SourceId(row.get(0)?), name: row.get(1)?, resume_from })
+                Ok(Source {
+                    id: SourceId(row.get("number")?),
+                    name: row.get("name")?,
+                    is_owner: row.get("is_owner")?,
+                    is_steady: row.get("is_steady")?,
+                    resume_from: Checkpoint { moment: row.get("resume_from")?, words: row.get("resume_words")? },
+                })
             })?;
             Ok(Call {
                 id,
@@ -143,6 +207,12 @@ impl Store {
                     (None, _) => CallState::Running,
                     (Some(at), false) => CallState::Stopped(from_millis(at)),
                     (Some(at), true) => CallState::Complete(from_millis(at)),
+                },
+                muted_by: match row.get(5)? {
+                    None => None,
+                    Some(1) => Some(MutedBy::App),
+                    // When in doubt, it is the mute that only the owner ends.
+                    Some::<i64>(_) => Some(MutedBy::Steno),
                 },
                 sources: sources.collect::<rusqlite::Result<_>>()?,
             })
@@ -198,6 +268,14 @@ impl Store {
         found(self.db.execute(sql, params![call.0, turn.source.0, turn.number, text])?)
     }
 
+    /// The finished turns without cleaned text.
+    pub fn uncleaned(&self, call: CallId) -> Result<Vec<Turn>> {
+        let sql =
+            "SELECT * FROM turns WHERE call = ?1 AND is_finished AND cleaned IS NULL ORDER BY start, source, number";
+        let mut query = self.db.prepare(sql)?;
+        Ok(query.query_map([call.0], turn)?.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The Cleaned Transcript, as far as it is there.
     pub fn cleaned(&self, call: CallId) -> Result<BTreeMap<TurnId, String>> {
         let mut query =
@@ -244,30 +322,6 @@ impl Store {
             names: names.collect::<rusqlite::Result<_>>()?,
             people: people.collect::<rusqlite::Result<_>>()?,
         })
-    }
-
-    pub fn notes(&self, call: CallId) -> Result<Vec<Note>> {
-        let notes: String = self.db.query_row("SELECT notes FROM calls WHERE id = ?1", [call.0], |row| row.get(0))?;
-        Ok(serde_json::from_str(&notes)?)
-    }
-
-    /// Replaces the whole page.
-    pub fn save_notes(&self, call: CallId, notes: &[Note]) -> Result<()> {
-        let notes = serde_json::to_string(notes)?;
-        found(self.db.execute("UPDATE calls SET notes = ?2 WHERE id = ?1", params![call.0, notes])?)
-    }
-
-    /// Replaces the Artifact with the same name.
-    pub fn save_artifact(&self, call: CallId, artifact: &Artifact) -> Result<()> {
-        let sql = "INSERT OR REPLACE INTO artifacts (call, name, content) VALUES (?1, ?2, ?3)";
-        self.db.execute(sql, params![call.0, artifact.name, artifact.content])?;
-        Ok(())
-    }
-
-    pub fn artifacts(&self, call: CallId) -> Result<Vec<Artifact>> {
-        let mut query = self.db.prepare("SELECT name, content FROM artifacts WHERE call = ?1 ORDER BY name")?;
-        let artifacts = query.query_map([call.0], |row| Ok(Artifact { name: row.get(0)?, content: row.get(1)? }))?;
-        Ok(artifacts.collect::<rusqlite::Result<_>>()?)
     }
 }
 

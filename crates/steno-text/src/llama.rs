@@ -158,6 +158,8 @@ impl Llama {
         command.args(["--host", "127.0.0.1", "--port", &port, "--ctx-size", &self.context.to_string()]);
         // Two requests at a time, so that Tab doesn't wait for Notes. They share one memory, and each can use all of it.
         command.args(["--parallel", "2", "--kv-unified", "--offline", "--no-webui"]);
+        // It keeps up to 8 GB of earlier prompts otherwise, and that is all the memory some computers have.
+        command.args(["--cache-ram", "0"]);
         if let Some(adapter) = &self.adapter {
             command.arg("--lora").arg(adapter).arg("--lora-init-without-apply");
         }

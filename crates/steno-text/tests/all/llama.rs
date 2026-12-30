@@ -198,7 +198,7 @@ async fn an_own_server_has_its_own_settings() {
     let env = fs::read_to_string(folder.path().join("env")).unwrap();
     assert!(env.contains("LLAMA_API_KEY=") && !env.contains("LLAMA_ARG_"));
     let args = fs::read_to_string(folder.path().join("args")).unwrap();
-    assert!(args.contains("--parallel 2 --kv-unified"));
+    assert!(args.contains("--parallel 2 --kv-unified") && args.contains("--cache-ram 0"));
 }
 
 #[tokio::test]

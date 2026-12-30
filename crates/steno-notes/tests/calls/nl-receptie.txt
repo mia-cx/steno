@@ -1,0 +1,29 @@
+decision a: koffie|koffieapparaat|koffiemachine huren|huur|gehuurd|lease
+todo b: sanne plant|planten
+todo c: milan bord|bordje|bordjes|naambord|bel
+question d: parkeer|parkeren|parkeerplaats|parkeerplaatsen
+maybe: lift
+maybe: water
+---
+Milan: Heb je even? Ik wil een paar dingen over het nieuwe kantoor doornemen.
+Sanne: Ja hoor, ik pak er even iets bij.
+Milan: Eerst het koffieapparaat. Kopen of huren?
+Sanne: Kopen, lijkt me. Dan ben je er in één keer vanaf.
+Milan: Dacht ik ook. Oké, kopen dan.
+Sanne: Alhoewel, het vorige was binnen een jaar kapot, en toen zaten we daar.
+Milan: Dat is waar ook. En dan twee maanden oploskoffie.
+Sanne: Vreselijk. Ik heb toen gewoon thee leren drinken.
+Milan [a]: Weet je wat, dan huren we er een. Dan komen ze het repareren als er iets is.
+Sanne [a]: Ja, huren is beter. Helemaal mee eens.
+Milan: Mooi. En het is wel een beetje kaal bij de ingang, vind je niet?
+Sanne [b]: Heel kaal. Ik koop morgen een paar planten voor bij de ingang.
+Milan: Wel van die planten die niet doodgaan, graag.
+Sanne: Plastic dus.
+Milan: Haha, bij mij wel ja. Oh, en de bezoekers kunnen ons niet vinden, want er hangt niks bij de deur.
+Sanne: Klopt, de koerier stond gisteren bij de tandarts.
+Milan [c]: Ik bestel wel een bordje voor bij de deur. Doe ik vandaag nog.
+Sanne: Heel goed. En mag iedereen hier eigenlijk parkeren?
+Milan [d]: Goeie. Er zijn acht plekken, en we zijn met twaalf. Hoe we die verdelen weet ik nog niet.
+Sanne [d]: Dat wordt nog wat. Daar moeten we een keer goed voor gaan zitten.
+Milan: Zeker. Zo, ik ga even naar buiten, de zon schijnt.
+Sanne: Neem je een ijsje mee?

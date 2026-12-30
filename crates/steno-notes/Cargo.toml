@@ -1,0 +1,21 @@
+[package]
+name = "steno-notes"
+description = "What a text model sees of a Call, and what its answers do to the Notes and drafts. No I/O and no clock."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# Models write the fields in the order of the schema: first where it was said, and then what.
+serde_json = { version = "1", features = ["preserve_order"] }
+steno-core = { path = "../steno-core" }
+thiserror = "2"
+whatlang = "0.18"
+
+[dev-dependencies]
+steno-text = { path = "../steno-text" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

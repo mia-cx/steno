@@ -58,7 +58,7 @@ pub struct Piece {
 }
 
 impl Piece {
-    fn end(&self) -> u64 {
+    pub(crate) fn end(&self) -> u64 {
         self.start + self.samples.len() as u64
     }
 }

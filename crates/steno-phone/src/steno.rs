@@ -9,7 +9,7 @@ use steno_core::{
     transcript::{SpeakerId, Turn, TurnId},
     word_lists,
 };
-use steno_store::{Audio, CallId, CallState, Delivery, Destination, Dictation, StartedMemo, Store};
+use steno_store::{Audio, CallId, CallState, Delivery, Destination, Dictation, NewSource, StartedMemo, Store};
 
 use crate::{Line, Recording, Result, hearing::MIC, lock};
 
@@ -169,7 +169,9 @@ impl Steno {
     pub fn start_call(self: Arc<Self>) -> Result<Arc<Recording>> {
         let store = lock(&self.store);
         let call = store.start_call("Call", SystemTime::now())?;
-        let audio = Audio::Call(call, store.add_source(call, "iPhone")?);
+        // Everybody around the phone is in this one Source, so it isn't the owner's own voice.
+        let phone = NewSource { key: "iphone", name: "iPhone", is_owner: false, is_steady: true };
+        let audio = Audio::Call(call, store.add_source(call, phone)?);
         let recorder = store.record(audio)?;
         drop(store);
         Ok(Recording::new(self, audio, None, Some(recorder)))

@@ -12,11 +12,14 @@ use crate::{CallId, DictationId, Result, Store};
 pub enum Hit {
     Dictation(DictationId),
     Turn(CallId, TurnId),
+    /// The summary or the lines of the Notes.
+    Notes(CallId),
 }
 
 impl Store {
-    /// Dictations and finished turns with all these words, or words that start with them, in the raw or the cleaned text.
-    /// Capitals, accents and punctuation don't matter. The newest ones come first.
+    /// Dictations, finished turns and Notes with all these words, or words that start with them. For dictations and turns
+    /// that is in the raw or the cleaned text. Capitals, accents and punctuation don't matter. The newest ones come first,
+    /// and Notes count from when their Call began.
     pub fn search(&self, words: &str, most: usize) -> Result<Vec<Hit>> {
         // At the same places as the index does, because it finds words that are left together only side by side.
         let words = words.split(|char: char| !char.is_alphanumeric() && !is_combining_mark(char));
@@ -27,21 +30,27 @@ impl Store {
             return Ok(Vec::new());
         }
         let mut query = self.db.prepare(
-            "SELECT at, dictations.id, NULL, NULL
+            "SELECT at, 0, dictations.id, NULL, NULL
                 FROM dictation_words JOIN dictations ON dictations.id = dictation_words.rowid
                 WHERE dictation_words MATCH ?1
             UNION ALL
-            SELECT started_at + start / 16 /* samples in a millisecond */, call, source, number
+            SELECT started_at + start / 16 /* samples in a millisecond */, 1, call, source, number
                 FROM turn_words JOIN turns ON turns.id = turn_words.rowid JOIN calls ON calls.id = call
                 WHERE turn_words MATCH ?1
+            UNION ALL
+            SELECT started_at, 2, id, NULL, NULL
+                FROM note_words JOIN calls ON calls.id = note_words.rowid
+                WHERE note_words MATCH ?1
             ORDER BY 1 DESC LIMIT ?2",
         )?;
         let hits = query.query_map(params![words.join(" "), most], |row| {
-            Ok(match row.get(2)? {
-                None => Hit::Dictation(DictationId(row.get(1)?)),
-                Some(source) => {
-                    Hit::Turn(CallId(row.get(1)?), TurnId { source: SourceId(source), number: row.get(3)? })
+            Ok(match row.get(1)? {
+                0 => Hit::Dictation(DictationId(row.get(2)?)),
+                1 => {
+                    let turn = TurnId { source: SourceId(row.get(3)?), number: row.get(4)? };
+                    Hit::Turn(CallId(row.get(2)?), turn)
                 }
+                _ => Hit::Notes(CallId(row.get(2)?)),
             })
         })?;
         Ok(hits.collect::<rusqlite::Result<_>>()?)

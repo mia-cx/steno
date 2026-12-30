@@ -8,7 +8,7 @@ use std::{
 };
 
 use steno_core::transcript::{SourceId, SpeakerId, Turn, TurnChange, TurnId, Update};
-use steno_store::{Error, KeyStore, Result};
+use steno_store::{Error, KeyStore, NewSource, Result};
 
 pub const SECOND: usize = 16_000;
 
@@ -57,6 +57,11 @@ pub fn copy(from: &Path, to: &Path) {
 
 pub fn day(day: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs((20_000 + day) * 24 * 60 * 60)
+}
+
+/// A Source that always gives sound.
+pub fn steady(name: &str) -> NewSource<'_> {
+    NewSource { key: name, name, is_owner: false, is_steady: true }
 }
 
 /// What a turn builder gives for one finished turn.

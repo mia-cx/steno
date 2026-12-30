@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use steno_core::{SAMPLE_RATE, transcript};
 
 use crate::{
-    CallId, Error, Result, Store,
+    CallId, Error, Gap, Result, Store,
     key::{Id, hex},
 };
 
@@ -65,32 +65,49 @@ impl Store {
         let title = if call.title.trim().is_empty() { "Call" } else { call.title.trim() };
 
         let mut text = format!("---\n\n# {}\n\n{}\n", one_line(title), started_at.strftime("%Y-%m-%d %H:%M"));
+        let notes = self.notes_text(id)?.unwrap_or_default();
+        if !notes.summary.trim().is_empty() {
+            let _ = write!(text, "\n{}\n", one_line(&notes.summary));
+        }
+        for (heading, lines) in
+            [("Decisions", notes.decisions), ("To-dos", notes.todos), ("Open questions", notes.questions)]
+        {
+            if !lines.is_empty() {
+                let _ = write!(text, "\n## {heading}\n\n");
+            }
+            for line in lines {
+                let said = line.at.map_or(String::new(), |at| format!(" ({})", clock(at)));
+                let _ = writeln!(text, "- {}{said}", one_line(&line.text));
+            }
+        }
+
         let transcripts =
             call.sources.iter().map(|source| self.transcript(id, source.id)).collect::<Result<Vec<_>>>()?;
         let turns = transcript::in_order(&transcripts);
-
-        let notes = self.notes(id)?;
-        if !notes.is_empty() {
-            text += "\n## Notes\n\n";
-        }
-        for note in notes {
-            let said = turns.iter().find(|turn| Some(turn.id) == note.turn);
-            let said = said.map_or(String::new(), |turn| format!(" ({})", clock(turn.start)));
-            let _ = writeln!(text, "{}{said}", note.text);
-        }
-
-        if !turns.is_empty() {
+        let gaps = self.gaps(id)?;
+        if !turns.is_empty() || !gaps.is_empty() {
             text += "\n## Transcript\n";
         }
         let (speakers, cleaned) = (self.speakers(id)?, self.cleaned(id)?);
-        for turn in turns {
-            let name = speakers.name(turn.speaker).map(str::to_owned).unwrap_or_else(|| {
-                let person = speakers.person(turn.speaker);
-                let source = call.sources.iter().find(|source| source.id == person.source);
-                format!("Speaker {} ({})", person.number + 1, source.map_or("", |source| source.name.as_str()))
-            });
-            let words = cleaned.get(&turn.id).unwrap_or(&turn.text);
-            let _ = write!(text, "\n**{}** ({}): {}\n", one_line(&name), clock(turn.start), one_line(words));
+        let source_name = |id| call.sources.iter().find(|source| source.id == id).map_or("", |source| &source.name);
+        let mut lines: Vec<_> = turns
+            .iter()
+            .map(|turn| {
+                let name = speakers.name(turn.speaker).map(str::to_owned).unwrap_or_else(|| {
+                    let person = speakers.person(turn.speaker);
+                    format!("Speaker {} ({})", person.number + 1, source_name(person.source))
+                });
+                let words = cleaned.get(&turn.id).unwrap_or(&turn.text);
+                (turn.start, format!("**{}** ({}): {}", one_line(&name), clock(turn.start), one_line(words)))
+            })
+            .collect();
+        lines.extend(gaps.into_iter().map(|Gap { source, gap }| {
+            let what = source.map_or("Nothing was recorded".into(), |id| format!("No sound from {}", source_name(id)));
+            (gap.start, format!("*{} between {} and {}.*", one_line(&what), clock(gap.start), clock(gap.end)))
+        }));
+        lines.sort_by_key(|(start, _)| *start);
+        for (_, line) in lines {
+            let _ = write!(text, "\n{line}\n");
         }
 
         let name = format!("{} {}", started_at.strftime("%Y-%m-%d %H.%M"), file_name(title));

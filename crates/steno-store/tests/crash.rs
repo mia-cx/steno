@@ -44,7 +44,10 @@ fn records_until_it_is_killed() {
         None => store.start_call("Plan", day(0)).unwrap(),
     };
     let sources = store.call(call).unwrap().sources;
-    let source = sources.first().map(|source| source.id).unwrap_or_else(|| store.add_source(call, "Mic").unwrap());
+    let source = sources
+        .first()
+        .map(|source| source.id)
+        .unwrap_or_else(|| store.add_source(call, common::steady("Mic")).unwrap());
     let mut recorder = store.record(Audio::Call(call, source)).unwrap();
     let mut heard = store.call(call).unwrap().sources[0].resume_from.moment / SECOND as u64;
     let mut turns = store.transcript(call, source).unwrap().turns.len() as u32;

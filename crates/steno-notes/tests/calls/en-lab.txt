@@ -1,0 +1,29 @@
+decision a: water|sample|samples freezer|cold|fridge|minus
+todo b: hana sensor|sensors
+todo c: ben report|draft
+question d: boat
+maybe: tuesday|wednesday
+maybe: label
+---
+Hana: The sensor by the bridge stopped again last night. Three hours of nothing.
+Ben: Again? That's the third time this month.
+Hana: I think it's the battery. When it gets cold, it gives up.
+Ben: Can we swap it?
+Hana [b]: Yes, I have two spares. I'll replace the sensor's battery on Wednesday, when I'm there anyway.
+Ben: Cool. And the water samples, where do they go? There's a box of them on my desk, and it smells.
+Hana: Sorry! We used to keep them in the cupboard downstairs.
+Ben: The cupboard gets warm, though. That's how we lost the ones from May.
+Hana [a]: True. Then from now on, all samples go into the freezer, right after we get back.
+Ben [a]: The freezer. Yes, that's the only thing that makes sense.
+Hana: I'll put a sign on the cupboard. No, forget it, nobody reads signs.
+Ben: Ha, no. Nobody read the one about the coffee machine either.
+Hana: That coffee machine is older than I am.
+Ben: It makes a noise like a boat. Oh, speaking of which, can we have the boat in April?
+Hana [d]: No idea. The diving club wants it too, and they asked first.
+Ben [d]: So that's still open. Hm, we really need it, though.
+Hana: Yes. And the report?
+Ben [c]: I'm writing it. You'll get a first draft of the report by the end of next week.
+Hana: Oh, that's early. Nice.
+Ben: I had a train ride of five hours. Not much else to do.
+Hana: Was that the trip to your brother?
+Ben: Yes, he has a dog now. The dog is bigger than him.
