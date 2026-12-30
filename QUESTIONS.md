@@ -19,7 +19,12 @@ Claire made these so the build could go on. Each one is easy to change. Say whic
 10. **Artifacts** start with Markdown documents. Whiteboards follow, and then PDF as an export. A whiteboard is a canvas file that Obsidian opens too.
 11. **Dictating during a Call:** Steno can't see yet whether you are muted in Teams. Until it can, what you dictate stays out of the Call, even when you are not muted.
 
+## Tab
+
+12. **What Tab learns:** the words you accept, with at most 200 characters before them from the same line. Learning from everything you type is off until you turn it on.
+13. **Accepted, then deleted:** an accepted suggestion is kept once it stood for 5 seconds. Deleting it from your text later doesn't make Tab forget it, but "Delete" in Privacy does.
+
 ## iPhone
 
-12. A dictated note is called a **Memo**, because "Notes" already means the running page in a Call.
-13. A Memo goes to a new note in one Obsidian folder unless you choose the daily note, the cursor, or Apple Notes.
+14. A dictated note is called a **Memo**, because "Notes" already means the running page in a Call.
+15. A Memo goes to a new note in one Obsidian folder unless you choose the daily note, the cursor, or Apple Notes.
