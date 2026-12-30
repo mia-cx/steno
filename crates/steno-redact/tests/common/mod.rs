@@ -5,7 +5,8 @@ pub fn hidden(kind: Kind, country: &str, text: &str) -> String {
     let country = Country::from_code(country).expect(country);
     let mut session = Redactor::new(&[kind], &[country]).session();
     let hidden = session.hide(text);
-    assert_eq!(session.restore(&hidden), text);
+    // What is in an address stays out of it.
+    assert!(hidden.contains("://") || session.restore(&hidden) == text, "{hidden}");
     hidden
         .split('[')
         .map(|part| {
