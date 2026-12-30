@@ -333,15 +333,7 @@ fn a_draft_can_be_deleted_and_brought_back(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_draft_is_asked_for_in_one_line_and_can_be_edited(cx: &mut TestAppContext) {
-    let shown = screen("call-done", cx);
-    shown.tab_to("New", cx);
-    shown.press("enter", cx);
-    shown.step(cx, |window, cx| window.input("a list for Robin", cx));
-    shown.press("enter", cx);
-    assert!(shown.has("a list for Robin", cx), "its pane is in front");
-    cx.executor().advance_clock(Duration::from_secs(2));
-    cx.run_until_parked();
-    assert_eq!(shown.page(cx).papers[0].work, Work::Done);
+    let shown = with_a_draft(cx);
     shown.tab_to("Save as PDF", cx);
     shown.press("enter", cx);
     assert!(cx.did_prompt_for_new_path());
@@ -351,6 +343,20 @@ fn a_draft_is_asked_for_in_one_line_and_can_be_edited(cx: &mut TestAppContext) {
     shown.press("cmd-a", cx);
     shown.step(cx, |window, cx| window.input("Bring gloves.", cx));
     assert_eq!(shown.page(cx).papers[0].sheet.text().trim(), "Bring gloves.");
+}
+
+/// The window with a document that a model just made.
+fn with_a_draft(cx: &mut TestAppContext) -> Screen {
+    let shown = screen("call-done", cx);
+    shown.tab_to("New", cx);
+    shown.press("enter", cx);
+    shown.step(cx, |window, cx| window.input("a list for Robin", cx));
+    shown.press("enter", cx);
+    assert!(shown.has("a list for Robin", cx), "its pane is in front");
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(shown.page(cx).papers[0].work, Work::Done);
+    shown
 }
 
 #[gpui_kit::test]
@@ -365,21 +371,53 @@ fn a_whiteboard_is_asked_for_in_the_same_line(cx: &mut TestAppContext) {
     assert!(shown.has("Box: Rain on the shed roof, in Shed, arrow to Two barrels, 200 litres each", cx));
 }
 
-/// Whoever closes the window is done writing and lets go, or no model would ever touch that again.
+/// What the Engine hears when the window closes, after the owner did this.
+fn closed(shown: Screen, cx: &mut TestAppContext) -> Vec<Action> {
+    HELD.set(Some(Vec::new()));
+    let Screen { hands, view, call, .. } = shown;
+    drop(view);
+    cx.update(|cx| crate::forget_call(call, cx));
+    cx.update_window(hands.0, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    HELD.take().unwrap()
+}
+
+/// Whoever closes the window is done writing. The Engine lets go of the Call after that, so it has to hear about the text first.
 #[gpui_kit::test]
-fn closing_the_window_ends_what_the_owner_did_on_a_whiteboard(cx: &mut TestAppContext) {
+fn closing_the_window_ends_what_the_owner_writes(cx: &mut TestAppContext) {
     let shown = screen("call-board", cx);
     ["ctrl-tab", "ctrl-tab", "tab", "enter"].into_iter().for_each(|key| shown.press(key, cx));
     shown.step(cx, |window, cx| window.input("S", cx));
+    let held = closed(shown, cx);
+    assert!(matches!(&held[..], [Action::Call(Wish::End(..)), Action::Call(Wish::Close(_))]), "{held:?}");
+}
+
+#[gpui_kit::test]
+fn closing_the_window_ends_a_document_that_the_owner_writes(cx: &mut TestAppContext) {
+    let shown = with_a_draft(cx);
     HELD.set(Some(Vec::new()));
-    let Screen { hands, view, .. } = shown;
-    drop(view);
-    cx.update(|cx| cx.global_mut::<Running>().calls.clear());
-    cx.update_window(hands.0, |_, window, _| window.remove_window()).unwrap();
-    cx.run_until_parked();
+    shown.tab_to("Edit", cx);
+    shown.press("enter", cx);
     let held = HELD.take().unwrap();
-    let is_end = |action: &Action| matches!(action, Action::Call(Wish::End(..)));
-    assert!(held.iter().any(is_end), "{held:?}");
+    assert!(matches!(&held[..], [Action::Call(Wish::Begin(..))]), "it begins with the keyboard in it: {held:?}");
+    let held = closed(shown, cx);
+    assert!(matches!(&held[..], [Action::Call(Wish::End(..)), Action::Call(Wish::Close(_))]), "{held:?}");
+}
+
+#[gpui_kit::test]
+fn an_empty_document_can_still_be_done_and_written_in(cx: &mut TestAppContext) {
+    let shown = with_a_draft(cx);
+    shown.tab_to("Edit", cx);
+    ["enter", "cmd-a", "backspace"].into_iter().for_each(|key| shown.press(key, cx));
+    assert_eq!(shown.page(cx).papers[0].sheet.text().trim(), "");
+    // Tab belongs to the text, and this goes to the next pane.
+    shown.press("ctrl-tab", cx);
+    shown.tab_to("Done", cx);
+    shown.press("enter", cx);
+    shown.tab_to("Edit", cx);
+    shown.press("enter", cx);
+    shown.step(cx, |window, cx| window.input("Bring gloves.", cx));
+    assert_eq!(shown.page(cx).papers[0].sheet.text().trim(), "Bring gloves.");
 }
 
 #[gpui_kit::test]

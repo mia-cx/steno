@@ -1,11 +1,16 @@
 //! Uses a board with the mouse and the keyboard, while a model and an agent change it too.
 use super::*;
-use crate::{Running, demo, look, made_up::Hands, state::Shown};
+use crate::{
+    Running, demo, look,
+    made_up::{Hands, Keys},
+    state::Shown,
+};
 use core::prelude::v1::test;
 use gpui_kit::test::TestWindowExt;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::SystemTime};
 use steno_board::{Agent, Board, BoxChange, Color, Thing};
 use steno_notes::Sketch;
+use steno_store::Store;
 
 /// A window with only the board, and an Engine that gets to what the owner did when the test says so.
 struct Table {
@@ -396,6 +401,11 @@ fn the_owner_writes_wherever_a_text_can_be(cx: &mut TestAppContext) {
     assert!(table.see(cx, |pane| pane.shown.find("Shed").is_some()));
     table.keys(&["cmd-z"], cx);
     assert_eq!(table.count(cx), count, "the box and its text are one thing");
+    // By the keyboard alone, a text begins in the middle.
+    table.keys(&["t", "enter"], cx);
+    table.write("Hose", cx);
+    table.keys(&["escape"], cx);
+    assert!(table.see(cx, |pane| pane.shown.find("Hose").is_some_and(|thing| thing.kind() == Kind::Text)));
     table.settle(cx);
 }
 
@@ -628,6 +638,166 @@ fn images_come_by_drop_and_paste(cx: &mut TestAppContext) {
     table.hands.step(cx, |_, _| {});
     assert_eq!(images(cx).len(), 1);
     assert!(table.hands.elements(cx).iter().any(|it| it.label() == Some("OK")));
+    table.settle(cx);
+}
+
+/// A window that lets go of the app isn't done: the owner may only look something up.
+#[gpui_kit::test]
+fn a_text_begins_with_the_keyboard_in_it_and_ends_when_the_owner_is_done(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let table = table(garden(), cx);
+    let is_written_in = |cx: &mut TestAppContext| {
+        table.settle(cx);
+        table.engine.borrow().board.is_written_in()
+    };
+    table.press([100., 30.], Modifiers::none(), 2, cx);
+    table.let_go([100., 30.], cx);
+    assert!(is_written_in(cx), "before the first letter");
+    table.write("Rain", cx);
+    let photo = image_file(&folder, "a pond.png");
+    table.pane.update(cx, |pane, cx| pane.add_files(vec![photo], [500., 500.], cx));
+    cx.executor().allow_parking();
+    table.hands.step(cx, |_, _| {});
+    let is_there = |pane: &BoardPane| pane.drawing.things().any(|thing| thing.kind() == Kind::Picture);
+    assert!(table.see(cx, is_there) && is_written_in(cx), "an image arrived");
+    VisualTestContext::from_window(table.hands.0, cx).deactivate_window();
+    table.hands.step(cx, |_, _| {});
+    assert!(is_written_in(cx), "another app is in front");
+    table.hands.step(cx, |window, _| window.activate_window());
+    table.write(" barrel", cx);
+    table.click([300., 400.], cx);
+    assert!(!is_written_in(cx));
+    assert!(table.see(cx, |pane| pane.drawing.words("tap").ends_with("Rain barrel")));
+}
+
+/// Also when it closes in the middle of something.
+#[gpui_kit::test]
+fn a_window_that_closes_keeps_a_stroke_and_puts_back_what_the_hand_holds(cx: &mut TestAppContext) {
+    let table = table(garden(), cx);
+    let before = table.engine.borrow().board.drawing().clone();
+    table.press([100., 1.], plain(), 1, cx);
+    table.pull([300., 90.], plain(), cx);
+    assert!(!table.engine.borrow().waiting.is_empty(), "the Engine knows what the hand holds");
+    table.pane.update(cx, |pane, cx| pane.finish_all(cx));
+    assert!(matches!(table.engine.borrow().waiting.back(), Some(Wish::HoldBoard(_, _, ids)) if ids.is_empty()));
+    table.settle(cx);
+    assert!(table.engine.borrow().board.drawing().is_like(&before));
+
+    table.let_go([300., 90.], cx);
+    table.keys(&["p"], cx);
+    table.press([300., 400.], Modifiers::none(), 1, cx);
+    [[320., 420.], [360., 410.], [400., 440.]].into_iter().for_each(|spot| table.pull(spot, Modifiers::none(), cx));
+    table.pane.update(cx, |pane, cx| pane.finish_all(cx));
+    table.settle(cx);
+    let engine = table.engine.borrow();
+    let stroke = engine.board.drawing().things().find(|thing| thing.kind() == Kind::Stroke).expect("a stroke");
+    assert!(is_near(stroke.rect().size(), [100., 40.]), "{:?}", stroke.rect());
+}
+
+/// Two copies of the same thing are as separate as two other things.
+#[gpui_kit::test]
+fn option_and_drag_makes_another_copy_each_time(cx: &mut TestAppContext) {
+    let mut drawing = garden();
+    drawing.bundle(&["tap".into(), "pump".into()], "together");
+    let table = table(drawing, cx);
+    let option = Modifiers { alt: true, ..plain() };
+    table.drag_with([[4., 1.], [4., 401.]], option, cx);
+    let one = table.selected(cx);
+    table.click([700., 700.], cx);
+    table.drag_with([[4., 1.], [604., 1.]], option, cx);
+    let other = table.selected(cx);
+    assert!(one.len() > 1 && one.len() == other.len());
+    assert!(one.iter().all(|id| !other.contains(id)));
+    // A click takes all of one copy, and nothing of the other one.
+    table.click([700., 700.], cx);
+    table.click([4., 401.], cx);
+    let sorted = |mut ids: Vec<String>| {
+        ids.sort();
+        ids
+    };
+    assert_eq!(sorted(table.selected(cx)), sorted(one));
+    table.settle(cx);
+}
+
+/// On the clipboard of the test. Nobody touches the one of the Mac.
+#[gpui_kit::test]
+fn things_are_copied_cut_and_pasted(cx: &mut TestAppContext) {
+    let table = table(garden(), cx);
+    let text = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+    let middle = |ids: &[String], cx: &TestAppContext| table.rect(&ids[0], cx).middle();
+    cx.write_to_clipboard(ClipboardItem::new_string("ask Noor".into()));
+    table.keys(&["cmd-c", "cmd-x"], cx);
+    assert_eq!(text(cx), "ask Noor", "nothing is selected, so nothing happens");
+
+    // The pointer is over the board.
+    let count = table.count(cx);
+    table.click([100., 1.], cx);
+    table.keys(&["cmd-c"], cx);
+    table.pull([500., 60.], Modifiers::none(), cx);
+    table.keys(&["cmd-v"], cx);
+    let new = table.selected(cx);
+    assert!(is_near(middle(&new, cx), [500., 60.]) && table.count(cx) == count + 2, "the box and its text");
+    assert!(table.see(cx, |pane| pane.shown.words(&new[0]) == TAP));
+    // It isn't, so the middle of what is in sight is the place.
+    let outside = MouseMoveEvent { position: point(px(-9.), px(-9.)), ..MouseMoveEvent::default() };
+    table.hands.step(cx, |window, cx| window.dispatch_event(PlatformInput::MouseMove(outside), cx));
+    table.keys(&["cmd-v"], cx);
+    let sight = table.see(cx, BoardPane::middle);
+    assert!(is_near(middle(&table.selected(cx), cx), sight));
+
+    // Cut is one thing to undo.
+    let there = table.count(cx);
+    table.keys(&["cmd-x"], cx);
+    assert_eq!(table.count(cx), there - 2);
+    table.keys(&["cmd-z"], cx);
+    assert_eq!(table.count(cx), there);
+
+    // While somebody writes, all three are about the text.
+    table.press([100., 230.], Modifiers::none(), 2, cx);
+    table.let_go([100., 230.], cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("Old ".into()));
+    table.keys(&["cmd-a", "right", "cmd-v", "cmd-a", "cmd-c"], cx);
+    assert_eq!(text(cx), format!("{PUMP}Old "));
+    table.keys(&["cmd-x"], cx);
+    assert_eq!((table.count(cx), text(cx)), (there - 1, format!("{PUMP}Old ")));
+    table.keys(&["cmd-v", "escape"], cx);
+    assert_eq!(table.see(cx, |pane| pane.shown.words("pump").trim().to_owned()), format!("{PUMP}Old"));
+
+    // What can't be on a board leaves it alone, and the owner hears it.
+    let there = table.count(cx);
+    let broken = r#"{"type":"excalidraw/clipboard","elements":[{"id":"a","type":"rectangle","x":1e300}]}"#;
+    cx.write_to_clipboard(ClipboardItem::new_string(broken.into()));
+    table.keys(&["cmd-v"], cx);
+    assert_eq!(table.count(cx), there);
+    assert!(table.hands.elements(cx).iter().any(|it| it.label() == Some("OK")));
+    table.settle(cx);
+}
+
+/// The board that the window has is without its images, and they come along all the same.
+#[gpui_kit::test]
+fn an_image_that_is_only_in_the_store_is_copied_and_cut(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(folder.path(), &Keys::new(folder.path().join("keys"))).unwrap();
+    let call = store.start_call("Garden plans", SystemTime::now()).unwrap();
+    let mut drawing = garden();
+    let bytes = std::fs::read(image_file(&folder, "a pond.png")).unwrap();
+    drawing.draw_image("pond", "a pond", &bytes, [40., 20.], [600., 0.]).unwrap();
+    let (id, image) = drawing.take_files().remove(0);
+    store.save_image(call, &id, &image.to_string()).unwrap();
+    let table = table(drawing, cx);
+    assert_eq!(cx.read(|cx| table.page.read(cx).id), call);
+    table.see(cx, |pane| pane.steno.images.read_from(Some(store)));
+    cx.executor().allow_parking();
+    for key in ["cmd-c", "cmd-x"] {
+        table.click([610., 10.], cx);
+        assert_eq!(table.selected(cx), ["pond"]);
+        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        table.keys(&[key], cx);
+        table.hands.step(cx, |_, _| {});
+        let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+        assert!(text.contains(image["dataURL"].as_str().unwrap()), "{key}: {text}");
+    }
+    assert!(table.see(cx, |pane| pane.shown.thing("pond").is_none()));
     table.settle(cx);
 }
 
