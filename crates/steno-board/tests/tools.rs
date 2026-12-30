@@ -844,3 +844,43 @@ fn a_copy_changes_as_the_original_would() {
     assert!(changes > 12, "{changes}");
     assert_eq!(start, Drawing::open(file).unwrap());
 }
+
+/// New things come in the order in which they need each other, and still lie as they lay for whoever made them.
+#[test]
+fn copies_of_boxes_and_the_arrows_below_them_keep_their_order() {
+    use steno_board::Layer::*;
+    let mut start = Drawing::default();
+    for (at, id) in ["a", "b", "c"].into_iter().enumerate() {
+        add_box(&mut start, id, id, [at as f64 * 40., 0.]);
+    }
+    start.connect("r", ["a", "c"]);
+    start.connect("s", ["a", "b"]);
+    start.write("r", "order");
+    let all = ids(["a", "b", "c", "r", "s"]);
+    let order = |drawing: &Drawing| drawing.things().map(|thing| thing.id().to_owned()).collect::<Vec<_>>();
+    for (below, layer) in [(&["r", "s"][..], Back), (&["r"][..], Back), (&["b", "s"][..], Back), (&["a"][..], Front)] {
+        let mut start = start.clone();
+        start.layer(&ids(below.iter().copied()), layer);
+        let copied = step(&start, |drawing| drop(drawing.duplicate(&all, [10., 10.], "copy")));
+        let step = Step::between(&start, &copied);
+        let mut now = start.clone();
+        step.apply(&mut now);
+        assert_eq!(order(&now), order(&copied), "{below:?}");
+        // Somebody else added something on top meanwhile. The copies still lie as they did among each other.
+        let mut now = start.clone();
+        add_box(&mut now, "new", "new", [900., 0.]);
+        step.apply(&mut now);
+        let copies =
+            |drawing: &Drawing| order(drawing).into_iter().filter(|id| id.contains("copy")).collect::<Vec<_>>();
+        assert_eq!(copies(&now), copies(&copied), "{below:?}");
+        // A whole new board, and one that comes back after everything was deleted.
+        let mut now = Drawing::default();
+        Step::between(&now, &copied).apply(&mut now);
+        assert_eq!(order(&now), order(&copied), "{below:?}");
+        let mut gone = copied.clone();
+        gone.delete(&all);
+        let mut now = gone.clone();
+        Step::between(&copied, &gone).undone().apply(&mut now);
+        assert_eq!(order(&now), order(&copied), "{below:?}");
+    }
+}

@@ -44,8 +44,8 @@ pub struct Step {
 struct Piece {
     before: Option<Arc<Thing>>,
     after: Option<Arc<Thing>>,
-    /// What it lies right above, before and after.
-    above: [Option<String>; 2],
+    /// Where it lies, before and after: how many are below it, and which one is right below.
+    above: [Option<(usize, String)>; 2],
 }
 
 /// A thing with those that it lies right above, the nearest first. The bottom of the board has no name.
@@ -155,8 +155,10 @@ impl Step {
         let mut pieces = Vec::new();
         let mut add = |old: Option<&Arc<Thing>>, new: Option<&Arc<Thing>>| {
             let id = new.or(old).expect("there is one").id();
-            let above =
-                [(old, before), (new, after)].map(|(thing, drawing)| drawing.below(thing?.id()).map(str::to_owned));
+            let above = [(old, before), (new, after)].map(|(thing, drawing)| {
+                let id = thing?.id();
+                Some((drawing.height_of(id)?, drawing.below(id)?.to_owned()))
+            });
             debug_assert!(!id.is_empty());
             pieces.push(Piece { before: old.cloned(), after: new.cloned(), above });
         };
@@ -251,7 +253,9 @@ impl Step {
                 }
             }
         }
-        drawing.stack(&work.brought);
+        // From the bottom to the top, so that each one finds the one below it in its place already.
+        work.brought.sort_by_key(|(place, _)| *place);
+        drawing.stack(&work.brought.drain(..).map(|(_, moves)| moves).collect::<Vec<_>>());
         // A text goes and stays with what it is in, when both were made at once.
         let going: HashSet<_> = gone.iter().map(String::as_str).collect();
         let stays = |id: &str| work.piece(id).is_some_and(|piece| piece.after.is_none()) && !going.contains(id);
@@ -308,8 +312,8 @@ struct Work<'a> {
     /// The same as they were before.
     old_labels: HashMap<&'a str, &'a Arc<Thing>>,
     touched: BTreeSet<String>,
-    /// What came back, with what each of these lay right above.
-    brought: Vec<(String, String)>,
+    /// What came back, by where it lay, with what was right below.
+    brought: Vec<(usize, (String, String))>,
 }
 
 impl<'a> Work<'a> {
@@ -352,8 +356,8 @@ impl<'a> Work<'a> {
             thing.needs().for_each(|id| self.bring(id, drawing));
         }
         drawing.add(thing.clone(), None);
-        if let Some(above) = piece.and_then(|piece| piece.above[1].clone()) {
-            self.brought.push((id.to_owned(), above));
+        if let Some((place, below)) = piece.and_then(|piece| piece.above[1].clone()) {
+            self.brought.push((place, (id.to_owned(), below)));
         }
         self.touched.insert(id.to_owned());
         if !gives_way {

@@ -275,7 +275,8 @@ fn random_owners(seeds: std::ops::Range<u64>) -> [usize; 4] {
                     }
                 }
                 10 => {
-                    let some: Vec<_> = (0..2).filter_map(|_| random.one_of(&boxes)).collect();
+                    let all = [&boxes[..], &lines[..]].concat();
+                    let some: Vec<_> = (0..1 + random.below(5)).filter_map(|_| random.one_of(&all)).collect();
                     match random.below(4) {
                         0 => {
                             let all = [Layer::Front, Layer::Forward, Layer::Backward, Layer::Back];
@@ -285,7 +286,8 @@ fn random_owners(seeds: std::ops::Range<u64>) -> [usize; 4] {
                         2 => view.unbundle(&some),
                         _ => {
                             view.duplicate(&some, [40., 40.], &new);
-                            let copies = of(&view, &[Kind::Box, Kind::Ellipse, Kind::Diamond]).into_iter();
+                            let copies = [Kind::Box, Kind::Ellipse, Kind::Diamond, Kind::Arrow];
+                            let copies = of(&view, &copies).into_iter();
                             for id in copies.filter(|id| shown.thing(id).is_none()) {
                                 wants.insert(id, Wanted { is_there: Some(true), ..Wanted::default() });
                             }
@@ -402,6 +404,13 @@ fn random_owners(seeds: std::ops::Range<u64>) -> [usize; 4] {
             }
             let step = Step::between(&shown, &view);
             if !step.is_empty() {
+                // As long as nobody else changes anything, everything lies as they see it.
+                let order = |drawing: &Drawing| drawing.things().map(|thing| thing.id().to_owned()).collect::<Vec<_>>();
+                let mut same = shown.clone();
+                step.apply(&mut same);
+                assert_eq!(order(&same), order(&view), "seed {seed}, round {round}");
+                step.clone().undone().apply(&mut same);
+                assert_eq!(order(&same), order(&shown), "seed {seed}, round {round}, taken back");
                 let before = wants.keys().map(|id| (id.clone(), wanted.get(id).cloned())).collect();
                 wants.into_iter().for_each(|(id, new)| wanted.entry(id).or_default().then(new));
                 shown = view;

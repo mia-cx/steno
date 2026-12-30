@@ -171,6 +171,11 @@ impl Drawing {
         self.things().next().is_none()
     }
 
+    /// How many things lie below this one.
+    pub(crate) fn height_of(&self, id: &str) -> Option<usize> {
+        self.places.get(id).copied()
+    }
+
     /// The thing right below another one. It has no name for the one at the bottom.
     pub(crate) fn below(&self, id: &str) -> Option<&str> {
         let at = *self.places.get(id)?;
