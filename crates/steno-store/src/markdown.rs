@@ -28,12 +28,7 @@ impl Store {
     ///
     /// A folder on a server can take hours to answer, so `is_wanted` is asked again before anything is written. `None` when
     /// it isn't.
-    pub fn write_markdown(
-        &self,
-        call: CallId,
-        folder: &Path,
-        is_wanted: impl Fn() -> bool,
-    ) -> Result<Option<PathBuf>> {
+    pub fn write_markdown(&self, call: CallId, folder: &Path, is_wanted: impl Fn() -> bool) -> Result<Option<PathBuf>> {
         let query = "SELECT mark, markdown_file FROM calls WHERE id = ?1";
         let (mark, last_name): (Id, Option<String>) =
             self.db.query_row(query, [call.0], |row| Ok((row.get(0)?, row.get(1)?)))?;

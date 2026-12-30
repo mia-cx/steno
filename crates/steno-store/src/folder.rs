@@ -15,6 +15,8 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
 };
 
 use rusqlite::Connection;
@@ -31,6 +33,10 @@ const TEMPORARY: &str = "steno-temporary";
 /// A file in the folder above. Without it, that folder is somebody else's.
 const MARK: &str = "made-by-steno";
 const MARK_TEXT: &str = "Steno made this folder, and removes everything else in it.\n";
+
+/// Every program that starts holds a copy of the locks of the one that starts it, for some milliseconds. And a Steno that
+/// is just going still has them. So nobody gives up at the first try.
+const ALMOST_FREE: Duration = Duration::from_millis(500);
 
 /// Held by the one process that records and continues Calls.
 pub(crate) struct RecordingLock {
@@ -178,8 +184,12 @@ impl Store {
             return Ok(lock.clone());
         }
         let file = lock_file(&self.folder, "recording.lock")?;
-        if !is_locked(&file)? {
-            return Err(Error::InUse);
+        let began = Instant::now();
+        while !is_locked(&file)? {
+            if began.elapsed() > ALMOST_FREE {
+                return Err(Error::InUse);
+            }
+            thread::sleep(Duration::from_millis(10));
         }
         Ok(self.recording_lock.get_or_init(|| Arc::new(RecordingLock { _file: file, taken: Mutex::default() })).clone())
     }
@@ -199,11 +209,26 @@ impl Store {
     ) -> Result<bool> {
         let path = std::path::absolute(path)?;
         let folder = path.parent().ok_or(io::Error::from(io::ErrorKind::InvalidFilename))?;
-        let mut file = tempfile::Builder::new().prefix(TEMPORARY).tempfile_in(folder)?;
+        // Its name is known before it is there, so that a kill at any moment leaves nothing that the next start doesn't find.
+        let mut name = String::new();
+        let mut result = Ok(());
+        let file = tempfile::Builder::new().prefix(TEMPORARY).make_in(folder, |path| {
+            name = path.to_str().ok_or(io::ErrorKind::InvalidFilename)?.to_owned();
+            result = self.db.execute("INSERT INTO unfinished_files (path) VALUES (?1)", [&name]).map(drop);
+            if result.is_err() {
+                return Err(io::ErrorKind::Other.into());
+            }
+            let mut options = File::options();
+            // Nobody else on this Mac may read it.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let file = options.read(true).write(true).create_new(true).open(path);
+            file.inspect_err(|_| drop(self.forget_file(&name)))
+        });
+        result?;
+        let mut file = file?;
         // The lock says that somebody still works on it. The next start removes it when nobody does.
         file.as_file().lock()?;
-        let name = file.path().to_str().ok_or(io::Error::from(io::ErrorKind::InvalidFilename))?.to_owned();
-        self.db.execute("INSERT INTO unfinished_files (path) VALUES (?1)", [&name])?;
         let written = write(file.as_file_mut()).and_then(|()| Ok(file.as_file().sync_all()?));
         let result = written.and_then(|()| {
             let result = if replaces { file.persist(&path) } else { file.persist_noclobber(&path) };

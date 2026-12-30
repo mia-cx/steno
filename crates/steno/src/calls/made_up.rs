@@ -372,15 +372,6 @@ impl Room {
             now: None,
         };
         let store = Store::open(&self.store, &*self.keys).unwrap();
-        // A program that another test starts has the lock of the last Steno too, for a moment.
-        let is_free = (0..200).any(|_| {
-            let is_free = store.resume_calls().is_ok();
-            if !is_free {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            is_free
-        });
-        assert!(is_free, "the last Steno still runs");
         let log = Log::to(self.folder.path().join("steno.log"));
         let mut calls = Calls::new(fake, store, self.settings.clone(), log, gate);
         self.seen = None;
