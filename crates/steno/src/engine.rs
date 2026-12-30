@@ -149,6 +149,13 @@ pub enum Input {
     },
 }
 
+struct Leaves {
+    by: Duration,
+    /// What a Call couldn't save may go.
+    loses: bool,
+    is_late: bool,
+}
+
 pub enum Progress {
     Bytes(u64),
     Done,
@@ -188,7 +195,8 @@ pub struct Engine<W> {
     /// The dictation that the microphone records now.
     recording: Option<Id>,
     /// Until when Steno may still finish what it does before it quits.
-    leaves_by: Option<Duration>,
+    /// The owner quit. Talk gets until then, and a Call too when the owner gave up what isn't saved of it.
+    leaves: Option<Leaves>,
     clear_at: Duration,
     /// The number of the last download, or of the stop after it.
     downloads: u64,
@@ -271,7 +279,7 @@ impl<W: World> Engine<W> {
             has_calls: false,
             call_settings: None,
             recording: None,
-            leaves_by: None,
+            leaves: None,
             clear_at: Duration::ZERO,
             downloads: 0,
             to_download: VecDeque::new(),
@@ -307,7 +315,8 @@ impl<W: World> Engine<W> {
         let noticing = self.noticing.as_ref().map(|(_, noticing)| noticing.wake_at());
         let clear = self.store.is_some().then_some(self.clear_at);
         let save = (self.store.is_some() && self.is_late()).then_some(self.save_at);
-        [self.talk.wake_at(), noticing, clear, save, self.leaves_by].into_iter().flatten().min()
+        let leaves = self.leaves.as_ref().filter(|leaves| !leaves.is_late).map(|leaves| leaves.by);
+        [self.talk.wake_at(), noticing, clear, save, leaves].into_iter().flatten().min()
     }
 
     pub fn hear(&mut self, input: Input, now: Duration) {
@@ -318,7 +327,7 @@ impl<W: World> Engine<W> {
                 }
             }
             Input::Press => {
-                if self.leaves_by.is_none() {
+                if self.leaves.is_none() {
                     self.press(now);
                 }
                 self.world.key_is_known();
@@ -425,15 +434,8 @@ impl<W: World> Engine<W> {
             Input::CallEntries(entries) => self.show_calls(entries),
             // The bar shows it, because the owner can be anywhere.
             Input::CallNotStarted(error) => self.tell(self.recording_failed(&error), now),
-            Input::CallUnsaved(call) => {
-                // From here on, only the disk or the owner ends it.
-                self.leaves_by = Some(Duration::MAX);
-                self.world.show(Update::Unsaved(call));
-            }
-            Input::CallsLeft => {
-                self.has_calls = false;
-                self.leaves_by = self.leaves_by.map(|by| by.min(now + LEAVING));
-            }
+            Input::CallUnsaved(call) => self.world.show(Update::Unsaved(call)),
+            Input::CallsLeft => self.has_calls = false,
             Input::CallApps(apps) => {
                 self.state.call_apps = apps;
                 self.is_changed = true;
@@ -447,7 +449,7 @@ impl<W: World> Engine<W> {
             }
             Input::Tick => self.tell(Event::Tick, now),
             Input::Quit { loses } => {
-                self.leaves_by = Some(now + LEAVING);
+                self.leaves = Some(Leaves { by: now + LEAVING, loses, is_late: false });
                 if self.recording.is_some() {
                     self.world.stop_recording();
                 }
@@ -479,10 +481,12 @@ impl<W: World> Engine<W> {
         }
     }
 
-    /// Whether the last sound has come and the last text is written, or that takes too long.
+    /// Whether the last sound has come and the last text is written, or that takes too long. Calls take as long as they
+    /// need, because only the disk or the owner can say that the end of one may go.
     fn has_left(&self, now: Duration) -> bool {
-        let is_busy = self.recording.is_some() || self.talk.is_finishing() || self.has_calls;
-        self.leaves_by.is_some_and(|by| !is_busy || by <= now)
+        let Some(Leaves { by, loses, .. }) = self.leaves else { return false };
+        let (is_late, is_talking) = (by <= now, self.recording.is_some() || self.talk.is_finishing());
+        (is_late || !is_talking) && (is_late && loses || !self.has_calls)
     }
 
     /// Finishes what may not wait until the next start.
@@ -503,6 +507,7 @@ impl<W: World> Engine<W> {
 
     /// Does what became possible, and shows what changed.
     fn settle(&mut self, now: Duration) {
+        self.leaves.iter_mut().for_each(|leaves| leaves.is_late = leaves.by <= now);
         if let Some((_, noticing)) = &mut self.noticing {
             let (found, is_over) = (noticing.look(now), noticing.is_over(now));
             if is_over {
