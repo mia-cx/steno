@@ -51,18 +51,26 @@ impl Drawing {
             "dotted" => _ = write!(look, " stroke-dasharray=\"1.5 {}\"", 6. + weight),
             _ => {}
         }
-        if thing.get("opacity").is_some() && thing.number_of("opacity") < 100. {
-            _ = write!(look, " opacity=\"{}\"", thing.number_of("opacity") / 100.);
+        if clear(thing) < 1. {
+            _ = write!(look, " opacity=\"{}\"", clear(thing));
         }
         if thing.angle() != 0. {
             _ = write!(look, " transform=\"rotate({} {} {})\"", thing.angle().to_degrees(), middle[0], middle[1]);
         }
+        if let Some(lines) = thing.hatching() {
+            let lines: String = lines.iter().map(|line| path(line)).collect();
+            let color = escape(thing.text_of("backgroundColor"));
+            let clear = clear(thing);
+            _ = writeln!(
+                svg,
+                "<path d=\"{lines}\" stroke=\"{color}\" stroke-width=\"{}\" opacity=\"{clear}\"/>",
+                weight / 2.
+            );
+        }
         let place = format!("x=\"{}\" y=\"{}\" width=\"{width}\" height=\"{height}\"", rect.x, rect.y);
         _ = match kind {
             Kind::Box => {
-                let side = width.min(height);
-                let radius = if !thing.is_round() { 0. } else { (side / 4.).min(32.) };
-                writeln!(svg, "<rect {place} rx=\"{radius}\" {look}/>")
+                writeln!(svg, "<rect {place} rx=\"{}\" {look}/>", thing.corner())
             }
             Kind::Ellipse => writeln!(
                 svg,
@@ -74,7 +82,7 @@ impl Drawing {
             ),
             Kind::Diamond => writeln!(svg, "<path d=\"{} Z\" {look}/>", path(&rect.diamond().points)),
             Kind::Stroke => {
-                let clear = thing.number_of("opacity") / 100.;
+                let clear = clear(thing);
                 if inside(thing) != "none" {
                     _ = writeln!(
                         svg,
@@ -140,7 +148,7 @@ impl Drawing {
              preserveAspectRatio=\"none\" href=\"{href}\"/></svg></g>",
             flips[0],
             flips[1],
-            thing.number_of("opacity") / 100.,
+            clear(thing),
             -width / 2.,
             -height / 2.,
         )
@@ -211,9 +219,12 @@ fn color<'a>(thing: &'a Thing, field: &str) -> &'a str {
     Some(thing.text_of(field)).filter(|color| !color.is_empty()).unwrap_or("#1e1e1e")
 }
 
+fn clear(thing: &Thing) -> f64 {
+    if thing.get("opacity").is_some() { thing.number_of("opacity") / 100. } else { 1. }
+}
+
 fn inside(thing: &Thing) -> &str {
-    let is_open = thing.kind().has_points() && !thing.outline().is_closed;
-    if thing.is_filled() && !is_open { thing.text_of("backgroundColor") } else { "none" }
+    if thing.is_painted() && thing.hatching().is_none() { thing.text_of("backgroundColor") } else { "none" }
 }
 
 fn path(points: &[Point]) -> String {

@@ -104,6 +104,20 @@ impl Rect {
         Outline::new(points.into(), true)
     }
 
+    /// The same with round corners, as wide as this.
+    pub(crate) fn rounded(self, corner: f64) -> Outline {
+        const PIECES: usize = 8;
+        let [x, y] = [(self.x + corner, self.right - corner), (self.y + corner, self.bottom - corner)];
+        let middles = [[x.1, y.1], [x.0, y.1], [x.0, y.0], [x.1, y.0]];
+        let points = middles.into_iter().enumerate().flat_map(|(quarter, middle)| {
+            (0..=PIECES).map(move |step| {
+                let (down, across) = ((quarter as f64 + step as f64 / PIECES as f64) * TAU / 4.).sin_cos();
+                [middle[0] + across * corner, middle[1] + down * corner]
+            })
+        });
+        Outline::new(points.collect(), true)
+    }
+
     pub fn ellipse(self) -> Outline {
         let point = |step: usize| {
             let (down, across) = (step as f64 / ROUND as f64 * TAU).sin_cos();

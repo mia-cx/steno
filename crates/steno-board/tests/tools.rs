@@ -673,3 +673,123 @@ fn a_transparent_stroke_has_a_transparent_background() {
     assert_eq!(picture.matches("<path").count(), 2);
     assert_eq!(picture.matches("opacity=\"0.4\"").count(), 2, "{picture}");
 }
+
+fn hatched(kind: Kind, style: &str, change: impl FnOnce(&mut Value)) -> Drawing {
+    let mut drawing = Drawing::default();
+    match kind {
+        Kind::Line => {
+            drawing.draw_line("x", kind, [[0., 0.], [200., 0.]]);
+        }
+        _ => drawing.draw("x", kind, Rect::new([0., 0.], [200., 120.])),
+    }
+    drawing.look(&ids(["x"]), Look { fill: Some(Fill::Lines), color: Some(Color::Blue), ..Look::default() });
+    let mut file: Value = serde_json::from_str(&drawing.file()).unwrap();
+    file["elements"][0]["fillStyle"] = style.into();
+    file["elements"][0]["roundness"] = Value::Null;
+    change(&mut file["elements"][0]);
+    Drawing::open(&file.to_string()).unwrap()
+}
+
+/// How many lines, and how long they are together.
+fn count(drawing: &Drawing) -> (usize, f64) {
+    let lengths = drawing.thing("x").unwrap().hatching().unwrap().iter().map(|[a, b]| (a[0] - b[0]).hypot(a[1] - b[1]));
+    (lengths.clone().filter(|length| *length > 2.).count(), lengths.sum())
+}
+
+/// How many lines there are and how long they are together, for one direction and for the other one. This comes from
+/// hachure-fill 0.5.2, which Excalidraw uses, for the same shapes with the same angle and distance.
+const WANTED: [(Kind, [(usize, f64); 2]); 4] = [
+    (Kind::Box, [(28, 3_003.), (27, 3_013.)]),
+    (Kind::Ellipse, [(21, 2_345.), (19, 2_335.)]),
+    (Kind::Diamond, [(18, 1_495.), (16, 1_496.)]),
+    (Kind::Line, [(39, 1_119.), (39, 1_130.)]),
+];
+
+#[test]
+fn a_hatched_fill_has_the_lines_of_excalidraw() {
+    for (kind, wanted) in WANTED {
+        let star = |thing: &mut Value| {
+            if kind == Kind::Line {
+                thing["points"] = serde_json::json!([[0, 0], [200, 0], [20, 120], [100, -60], [180, 120], [0, 0]]);
+            }
+        };
+        let [one, both] = ["hachure", "cross-hatch"].map(|style| count(&hatched(kind, style, star)));
+        for (is, wanted) in [one, (both.0 - one.0, both.1 - one.1)].into_iter().zip(wanted) {
+            assert!(is.0.abs_diff(wanted.0) <= 1, "{kind:?}: {is:?} is not {wanted:?}");
+            assert!((is.1 - wanted.1).abs() < wanted.1 * 0.02, "{kind:?}: {is:?} is not {wanted:?}");
+        }
+    }
+}
+
+#[test]
+fn a_hatched_fill_stays_inside_and_turns_with_its_shape() {
+    for kind in [Kind::Box, Kind::Ellipse, Kind::Diamond] {
+        for (angle, is_round) in [(0., false), (0.6, false), (0., true), (2.2, true)] {
+            let drawing = hatched(kind, "hachure", |thing| {
+                thing["angle"] = angle.into();
+                if is_round && kind == Kind::Box {
+                    thing["roundness"] = serde_json::json!({ "type": 3 });
+                }
+            });
+            let thing = drawing.thing("x").unwrap();
+            let lines = thing.hatching().unwrap();
+            let steep = [(angle - 49_f64.to_radians()).cos(), (angle - 49_f64.to_radians()).sin()];
+            let across = |[x, y]: Point| y * steep[0] - x * steep[1];
+            for [a, b] in lines {
+                assert!((across(*a) - across(*b)).abs() < 1e-6, "{kind:?}, {angle}");
+                let middle = [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.];
+                assert!(thing.outline().holds(middle) && thing.outline().distance_to(*a) < 10., "{kind:?}, {angle}");
+            }
+            let rows: Vec<_> = lines.iter().map(|[a, _]| across(*a)).collect();
+            assert!(rows.windows(2).all(|pair| (pair[1] - pair[0] - 8.).abs() < 1e-6), "{kind:?}, {angle}: {rows:?}");
+            // Round corners have nothing in them.
+            let far = |corner: &Point| {
+                let ends = lines.iter().flatten().map(|end| (end[0] - corner[0]).hypot(end[1] - corner[1]));
+                ends.fold(f64::INFINITY, f64::min)
+            };
+            let nearest = thing.outline().points.iter().map(far).fold(f64::INFINITY, f64::min);
+            assert!(kind != Kind::Box || (nearest > 12.) == is_round, "{angle}: {nearest}");
+        }
+    }
+}
+
+#[test]
+fn only_what_is_hatched_has_lines_and_a_picture_shows_them() {
+    let open = |thing: &mut Value| thing["points"] = serde_json::json!([[0, 0], [100, 0], [100, 100]]);
+    assert!(hatched(Kind::Box, "solid", |_| {}).thing("x").unwrap().hatching().is_none());
+    assert!(hatched(Kind::Line, "hachure", open).thing("x").unwrap().hatching().is_none());
+    assert!(
+        hatched(Kind::Box, "hachure", |thing| thing["backgroundColor"] = "transparent".into())
+            .thing("x")
+            .unwrap()
+            .hatching()
+            .is_none()
+    );
+
+    let mut drawing = hatched(Kind::Box, "hachure", |thing| thing["opacity"] = 50.into());
+    let color = drawing.thing("x").unwrap().get("backgroundColor").unwrap().as_str().unwrap().to_owned();
+    let picture = drawing.picture(&[]);
+    assert!(picture.contains(&format!("stroke=\"{color}\" stroke-width=\"1\"")), "{picture}");
+    assert!(!picture.contains(&format!("fill=\"{color}\"")), "{picture}");
+    // It moves along, and a new size gets new lines.
+    let first = drawing.thing("x").unwrap().hatching().unwrap()[0];
+    drawing.shift(&ids(["x"]), [30., 40.]);
+    let moved = drawing.thing("x").unwrap().hatching().unwrap()[0];
+    assert!((0..2).all(|end| (0..2).all(|axis| (moved[end][axis] - first[end][axis] - [30., 40.][axis]).abs() < 1e-6)));
+    let before = count(&drawing).0;
+    drawing.pull(&ids(["x"]), steno_board::Grip::Size([1, 1]), [[0., 0.], [200., 120.]], Default::default());
+    assert!(count(&drawing).0 > before * 3 / 2);
+
+    // A stroke that comes back to its start.
+    let mut pen = Pen::new(Weight::Thin, [0., 0.], None);
+    [[100., 0.], [100., 100.], [0., 100.], [0., 3.]].into_iter().for_each(|to| pen.pull(to, None));
+    pen.lift(&mut drawing, "s");
+    drawing.look(&ids(["s"]), Look { fill: Some(Fill::Lines), ..Look::default() });
+    assert!(drawing.thing("s").unwrap().hatching().unwrap().len() > 25);
+
+    // A file can have any size, and that never takes for ever.
+    let huge = hatched(Kind::Box, "cross-hatch", |thing| {
+        (thing["width"], thing["height"], thing["strokeWidth"]) = (1e12.into(), 1e12.into(), 0.into());
+    });
+    assert!(huge.thing("x").unwrap().hatching().unwrap().len() < 10_000);
+}

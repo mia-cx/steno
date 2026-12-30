@@ -29,6 +29,7 @@ mod canvas;
 mod corners;
 mod drawing;
 mod hand;
+mod hatch;
 mod image;
 mod ink;
 mod place;
