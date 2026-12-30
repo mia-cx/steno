@@ -9,7 +9,7 @@ use crate::{
     Call, Error, Notes, Request, Result,
     artifact::{self, SHARE},
     call::Reader,
-    canvas::{Canvas, Edge, Node},
+    canvas::{Canvas, Edge, Node, WIDTH, height},
     notes::{array, object},
     words::{one_line, words},
 };
@@ -73,6 +73,14 @@ impl Whiteboard {
         Self { asked: asked.into(), ..Self::default() }
     }
 
+    /// How high a box has to be for this text, at the width of a new one.
+    pub fn height(text: &str) -> i64 {
+        height(text)
+    }
+
+    /// How wide a new box is.
+    pub const WIDTH: i64 = WIDTH;
+
     /// The `.canvas` file. `shown` gives what the owner sees of a text, when private details are hidden from the model.
     pub fn canvas(&self, shown: impl Fn(&str) -> String) -> String {
         serde_json::to_string_pretty(&self.canvas.shown(shown)).expect("a canvas is always JSON")
@@ -87,6 +95,10 @@ impl Whiteboard {
         let ids: HashSet<_> = new.nodes.iter().map(|node| node.id.clone()).collect();
         new.edges.retain(|edge| ids.contains(&edge.from_node) && ids.contains(&edge.to_node));
         let old = self.canvas.shown(shown);
+        // What they write again, they want again. So taking back a change leaves nothing behind.
+        let was = |node: &Node| old.nodes.iter().any(|old| old.id == node.id && old.words() == node.words());
+        let written: Vec<_> = new.nodes.iter().filter(|node| !was(node)).map(Node::words).collect();
+        self.removed.retain(|removed| !removed.iter().any(|text| written.contains(&text.as_str())));
         let raw = std::mem::take(&mut self.canvas);
         self.is_emptied = new.nodes.is_empty() && (self.is_emptied || !old.nodes.is_empty());
 
@@ -129,6 +141,7 @@ impl Whiteboard {
                 self.cut.push(ends);
             }
         }
+        self.cut.retain(|ends| new.arrow(ends).is_none());
         self.canvas = new;
         // Its numbers would be wrong now.
         self.reader.ask_again();

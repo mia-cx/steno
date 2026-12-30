@@ -8383,6 +8383,7 @@ dependencies = [
  "hkdf",
  "jiff 0.2.46",
  "keyring",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

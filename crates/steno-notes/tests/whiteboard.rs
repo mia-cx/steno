@@ -290,6 +290,24 @@ fn an_arrow_that_the_owner_deleted_stays_away() {
     assert_eq!(arrows(&canvas(&board)), ["Shop > Stock list", "Mail server > Shop: receipt"]);
 }
 
+/// The owner deletes something and takes that back.
+#[test]
+fn what_the_owner_brought_back_is_not_forbidden() {
+    let (turns, notes) = (turns(&TALK), Notes::default());
+    let mut board = shop(&turns);
+    let before = canvas(&board);
+    let mut file = before.clone();
+    file["nodes"].as_array_mut().unwrap().pop();
+    file["edges"].as_array_mut().unwrap().clear();
+    board.edit(&file.to_string(), str::to_owned).unwrap();
+    assert!(board.next(&call(&turns), &notes).unwrap().text.contains("Never bring them back:\n- Stock list"));
+    board.edit(&before.to_string(), str::to_owned).unwrap();
+    let request = board.next(&call(&turns), &notes).unwrap();
+    assert!(!request.text.contains("Never bring them back"), "{}", request.text);
+    board.take(&request, &answer(&["x: Office"], &["1>2: order", "x>3: list"], &["1>2"])).unwrap();
+    assert_eq!(canvas(&board)["edges"].as_array().unwrap().len(), 3);
+}
+
 /// Each of two offices has a printer. One that is there already is only named again.
 #[test]
 fn two_new_boxes_with_one_text_in_two_groups_are_two_boxes() {

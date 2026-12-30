@@ -17,6 +17,7 @@ mod parts;
 #[cfg(test)]
 mod real;
 mod sound;
+pub mod step;
 #[cfg(test)]
 mod tests;
 

@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::words::words;
 
-const WIDTH: i64 = 260;
+pub(crate) const WIDTH: i64 = 260;
 /// What fits on one line of a box, in letters. Chinese and Japanese ones take two.
 const LETTERS: usize = 24;
 const LINE: i64 = 24;
@@ -354,7 +354,7 @@ impl Rect {
 }
 
 /// How high a box has to be for its text.
-fn height(text: &str) -> i64 {
+pub(crate) fn height(text: &str) -> i64 {
     let width = |word: &str| word.chars().map(|char| if char >= '\u{2e80}' { 2 } else { 1 }).sum::<usize>();
     let (mut lines, mut used) = (1, 0);
     for word in text.split_whitespace().map(width) {

@@ -59,6 +59,11 @@ impl Store {
         unreachable!("there is always a next number")
     }
 
+    /// A name for the file of a Call without ".md". It begins with the day and the time.
+    pub(crate) fn file_name(&self, call: CallId) -> Result<String> {
+        Ok(self.markdown(call)?.1)
+    }
+
     /// The content of the file without its first two lines, and a name for it without ".md".
     fn markdown(&self, id: CallId) -> Result<(String, String)> {
         let call = self.call(id)?;
