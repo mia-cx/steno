@@ -101,7 +101,8 @@ def main():
     mx.random.seed(0)
     model, tokenizer = load(path, base)
     # Enough to use a step's memory again in the next one. With less, a step takes a quarter longer.
-    mx.set_cache_limit(int(settings["cache"] * 1e9))
+    keep = int(settings["cache"] * 1e9)
+    mx.set_cache_limit(keep)
     model.freeze()
     linear_to_lora_layers(model, settings["layers"], {"rank": settings["rank"], "scale": settings["scale"], "dropout": 0.0})
     if settings["checkpoint"]:
@@ -117,11 +118,11 @@ def main():
         passes.append(Packed(learn, tokenizer, header, settings["length"]))
     order = [item for one in passes for item in one.items]
     stop = Packed(texts["stop"], tokenizer, header, settings["length"])
-    warm = max(1, min(20, len(order) // 5))
-    rate = optim.join_schedules(
-        [optim.linear_schedule(1e-6, settings["rate"], warm), optim.cosine_decay(settings["rate"], len(order) - warm, settings["rate"] / 10)],
-        [warm],
-    )
+    warm = min(20, len(order) // 5)
+    rate = optim.cosine_decay(settings["rate"], len(order) - warm, settings["rate"] / 10)
+    # With only a few steps there is nothing to warm up.
+    if warm:
+        rate = optim.join_schedules([optim.linear_schedule(1e-6, settings["rate"], warm), rate], [warm])
     optimizer = optim.AdamW(learning_rate=rate)
 
     # What an earlier round got to.
@@ -136,10 +137,10 @@ def main():
 
     def look():
         """The loss on the texts that are kept apart. The best one so far is what comes out."""
-        loss = evaluate(model, stop, 1, -1, settings["length"])
+        loss = evaluate(model, stop, 1, -1, settings["length"], clear_cache_threshold=keep)
         if loss < min((loss for _, loss in state["losses"]), default=float("inf")):
             write(dict(tree_flatten(model.trainable_parameters())), settings["rank"], settings["scale"], out)
-        state["losses"].append((state["step"], round(loss, 4)))
+        state["losses"].append((state["step"], loss))
         print("after", state["step"], "of", len(order), "steps:", round(loss, 4), f"{time.time() - started:.0f} s", flush=True)
 
     if state["step"] == 0:
@@ -151,6 +152,8 @@ def main():
         arguments = TrainingArgs(
             batch_size=1, iters=len(steps), steps_per_report=min(10, len(steps)), steps_per_save=10**9,
             max_seq_length=settings["length"], adapter_file=f"{tempfile.gettempdir()}/unused.safetensors",
+            # Otherwise mlx-lm empties the cache after every step.
+            clear_cache_threshold=keep,
         )
         watch = Watch()
         train(model, optimizer, order, args=arguments, training_callback=watch, iterate_batches=batches)
@@ -174,7 +177,7 @@ def main():
     saved.unlink(missing_ok=True)
     few = lambda values: values[:: max(1, len(values) // 10)]
     print(json.dumps(state | {
-        "texts": sys.argv[3], "count": int(count), "settings": settings, "sequences": len(passes[0]),
+        "losses": [(step, round(loss, 4)) for step, loss in state["losses"]], "texts": sys.argv[3], "count": int(count), "settings": settings, "sequences": len(passes[0]),
         "tokens": sum(len(item) - start for item, start in passes[0].items), "load_s": round(ready - started, 1),
         "speeds": few(state["speeds"]), "heat": few(state["heat"]), "adapter_mb": Path(out).stat().st_size / 1e6,
     }))

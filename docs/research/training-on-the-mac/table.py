@@ -29,9 +29,12 @@ dice = random.Random(0)
 for writer in dict.fromkeys(key[0] for key in found):
     print(f"\n{writer}\n{'Adapter':>8} {'uses':>5} {'knows':>6} | next word right | keys saved | beside the best without an Adapter")
     cases = {key[1:]: [row for part in sorted(parts) for row in parts[part]["each"]] for key, parts in found.items()
-             if key[0] == writer and len(parts) == 2}
+             if key[0] == writer and len(parts) == max(len(parts) for parts in found.values())}
     if not cases:
         continue
+    # Rows are compared one by one, so they have to be about the same texts. Their lengths tell.
+    lengths = {tuple(row[3] for row in rows) for rows in cases.values()}
+    assert len(lengths) == 1, f"the runs of {writer} are about different texts"
     plain = max((key for key in cases if not key[0]), key=lambda key: score(cases[key])[1])
     for (adapter, count, uses), rows in sorted(cases.items(), key=lambda case: (case[0][0] != "", int(case[0][0] or 0), case[0][2], case[0][1])):
         word, keys = score(rows)

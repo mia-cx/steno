@@ -1,4 +1,4 @@
-"""What a training step costs in time and memory: `python3 cost.py <gguf> <base> <texts.json> [length,layers,checkpoint ...]`.
+"""What a training step costs in time and memory: `python3 cost.py <gguf> <base> <texts.json> [length,layers,checkpoint,cache in GB ...]`.
 
 Each case takes a few steps with mlx-lm's own trainer, in a process of its own.
 """
@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 
-CASES = ["512,16,1", "512,16,0", "512,28,1", "256,16,1", "256,16,0", "256,28,0"]
+CASES = ["512,28,1,0.1", "512,28,1,0.6", "256,28,1,0.6"]
 
 
 def one(path, base, texts, case):
@@ -22,8 +22,9 @@ def one(path, base, texts, case):
     from model import load
     from train import Packed, power
 
-    length, layers, checkpoint = map(int, case.split(","))
+    length, layers, checkpoint, keep = [int(part) for part in case.split(",")[:3]] + [int(float(case.split(",")[3]) * 1e9)]
     model, tokenizer = load(path, base)
+    mx.set_cache_limit(keep)
     model.freeze()
     linear_to_lora_layers(model, layers, {"rank": 8, "scale": 2.0, "dropout": 0.0})
     learn = Packed(json.loads(Path(texts).read_text())["learn"][-200:], tokenizer, (Path(base) / "header.txt").read_text(), length)
@@ -39,9 +40,9 @@ def one(path, base, texts, case):
 
     steps = 4 * 512 // length
     arguments = TrainingArgs(batch_size=1, iters=3 * steps, steps_per_report=steps, steps_per_save=10**9, max_seq_length=length,
-                             grad_checkpoint=bool(checkpoint), adapter_file=f"{tempfile.gettempdir()}/unused.safetensors", clear_cache_threshold=100_000_000)
+                             grad_checkpoint=bool(checkpoint), adapter_file=f"{tempfile.gettempdir()}/unused.safetensors", clear_cache_threshold=keep)
     train(model, optim.AdamW(learning_rate=1e-4), learn, args=arguments, training_callback=Watch())
-    print(json.dumps({"length": length, "layers": layers, "checkpoint": checkpoint, "tokens_per_s": round(max(seen)),
+    print(json.dumps({"length": length, "layers": layers, "checkpoint": checkpoint, "cache_gb": keep / 1e9, "tokens_per_s": round(max(seen)),
                       "peak_gb": round(mx.get_peak_memory() / 1e9, 2), "watts_and_heat": power()}))
 
 
