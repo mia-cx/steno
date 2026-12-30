@@ -76,10 +76,21 @@ impl Store {
         Ok(query.query_row([id.0], dictation)?)
     }
 
-    /// Keeps something that Tab learned from. What that looks like is up to `steno-tab`.
-    pub fn add_learned(&self, learned: &impl Serialize) -> Result<LearnedId> {
-        self.db.execute("INSERT INTO learned (value) VALUES (?1)", [serde_json::to_string(learned)?])?;
+    /// Keeps something that Tab learned from, and when that was written. What it looks like is up to `steno-tab`.
+    pub fn add_learned(&self, at: SystemTime, learned: &impl Serialize) -> Result<LearnedId> {
+        let sql = "INSERT INTO learned (at, value) VALUES (?1, ?2)";
+        self.db.execute(sql, params![to_millis(at), serde_json::to_string(learned)?])?;
         Ok(LearnedId(self.db.last_insert_rowid()))
+    }
+
+    /// Keeps many of them, all or none.
+    pub fn add_all_learned<T: Serialize>(&mut self, all: impl IntoIterator<Item = (SystemTime, T)>) -> Result<()> {
+        let step = self.db.transaction()?;
+        for (at, learned) in all {
+            step.prepare_cached("INSERT INTO learned (at, value) VALUES (?1, ?2)")?
+                .execute(params![to_millis(at), serde_json::to_string(&learned)?])?;
+        }
+        Ok(step.commit()?)
     }
 
     /// Everything Tab learned from, the oldest first.
@@ -95,6 +106,11 @@ impl Store {
 
     pub fn delete_learned(&self, id: LearnedId) -> Result<()> {
         found(self.db.execute("DELETE FROM learned WHERE id = ?1", [id.0])?)?;
+        self.empty_log()
+    }
+
+    pub fn delete_all_learned(&self) -> Result<()> {
+        self.db.execute("DELETE FROM learned", [])?;
         self.empty_log()
     }
 }

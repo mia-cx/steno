@@ -24,11 +24,13 @@ pub struct Keep {
     /// A Call as a whole, with its transcripts, Notes and Artifacts.
     pub calls: Option<u32>,
     pub call_audio: Option<u32>,
+    /// What Tab learned from.
+    pub learned: Option<u32>,
 }
 
 impl Default for Keep {
     fn default() -> Self {
-        Self { dictations: Some(90), dictation_audio: Some(7), calls: None, call_audio: Some(30) }
+        Self { dictations: Some(90), dictation_audio: Some(7), calls: None, call_audio: Some(30), learned: Some(90) }
     }
 }
 
@@ -59,6 +61,7 @@ impl Store {
         self.remove_recordings("calls.is_complete AND calls.stopped_at < ?1", calls.max(before(keep.call_audio)))?;
         self.db.execute("DELETE FROM dictations WHERE at < ?1", [dictations])?;
         self.db.execute("DELETE FROM calls WHERE is_complete AND stopped_at < ?1", [calls])?;
+        self.db.execute("DELETE FROM learned WHERE at < ?1", [before(keep.learned)])?;
         self.empty_log()
     }
 

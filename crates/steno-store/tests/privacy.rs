@@ -2,7 +2,12 @@
 
 mod common;
 
-use std::{fs, path::Path, thread, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    thread,
+    time::{Duration, SystemTime},
+};
 
 use common::{Keys, SECOND, copy, day, files, names, recordings, tone, turn};
 use steno_core::{
@@ -32,7 +37,7 @@ fn fill(store: &mut Store) {
     store.record(Audio::Dictation(memo)).unwrap().append(&sound()).unwrap();
     store.set_delivery(&secret("memo"), Delivery::Sent).unwrap();
     store.finish_memo(&secret("memo")).unwrap();
-    store.add_learned(&secret("writing")).unwrap();
+    store.add_learned(SystemTime::now(), &secret("writing")).unwrap();
     let pairs = || vec![Pair { from: secret("from"), to: secret("to") }];
     let lists = WordLists { dictionary: vec![secret("term")], corrections: pairs(), replacements: pairs() };
     store.set_word_lists(&lists).unwrap();

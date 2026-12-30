@@ -1,6 +1,9 @@
 mod common;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, SystemTime},
+};
 
 use common::{Keys, SECOND, day, tone, turn};
 use steno_core::{
@@ -471,7 +474,8 @@ fn what_does_not_exist_is_not_found() {
 fn the_owner_can_delete_something_tab_learned() {
     let folder = tempfile::tempdir().unwrap();
     let store = open(&folder);
-    let [first, second] = [("typed", 1), ("taken", 2)].map(|learned| store.add_learned(&learned).unwrap());
+    let [first, second] =
+        [("typed", 1), ("taken", 2)].map(|learned| store.add_learned(SystemTime::now(), &learned).unwrap());
     store.delete_learned(first).unwrap();
     assert_eq!(store.learned::<(String, u32)>().unwrap(), [(second, ("taken".into(), 2))]);
 }
