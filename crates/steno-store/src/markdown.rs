@@ -93,10 +93,7 @@ impl Store {
         let mut lines: Vec<_> = turns
             .iter()
             .map(|turn| {
-                let name = speakers.name(turn.speaker).map(str::to_owned).unwrap_or_else(|| {
-                    let person = speakers.person(turn.speaker);
-                    format!("Speaker {} ({})", person.number + 1, source_name(person.source))
-                });
+                let name = speakers.shown(turn.speaker, &call.sources);
                 let words = cleaned.get(&turn.id).unwrap_or(&turn.text);
                 (turn.start, format!("**{}** ({}): {}", one_line(&name), clock(turn.start), one_line(words)))
             })

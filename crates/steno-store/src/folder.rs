@@ -6,12 +6,13 @@
 //! | `store/recordings/` | one file for each recording |
 //! | `steno.lock` | held while a store is made, imported or exported, and while things are deleted |
 //! | `recording.lock` | held by the one process that records and continues Calls |
+//! | `recording.sure` | the number of the Call whose state in the database is what the owner wants, see [`Sure`] |
 //! | `steno-temporary/` | stores and copies that aren't finished yet, and a mark that says that Steno made this folder |
 
 use std::{
     collections::HashSet,
     fs::{self, File, TryLockError},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -19,11 +20,12 @@ use std::{
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-use crate::{Error, Result, Store, key::Id};
+use crate::{CallId, Error, Result, Store, key::Id};
 
 const STORE: &str = "store";
 pub(crate) const DATABASE: &str = "steno.db";
 pub(crate) const RECORDINGS: &str = "recordings";
+const SURE: &str = "recording.sure";
 /// Everything that isn't finished is in a folder with this name, or has a name that starts with it.
 const TEMPORARY: &str = "steno-temporary";
 /// A file in the folder above. Without it, that folder is somebody else's.
@@ -125,6 +127,30 @@ pub(crate) fn sync_folder(folder: &Path) -> io::Result<()> {
     if cfg!(unix) { File::open(folder)?.sync_all() } else { Ok(()) }
 }
 
+/// The mark that says that the database knows what the owner wants of a Call now: whether it goes on, and whose mute is
+/// on. It goes before any of that changes, and comes back once the change is stored. After a crash in between, or when the
+/// disk was too full for the change, it isn't there, and then the microphone may not open again.
+#[derive(Clone)]
+pub struct Sure(PathBuf);
+
+impl Sure {
+    pub fn vouch(&self, call: CallId) -> Result<()> {
+        let mut file = File::create(&self.0)?;
+        file.write_all(call.0.to_string().as_bytes())?;
+        Ok(file.sync_all()?)
+    }
+
+    /// This is quick, and also works on a full disk.
+    pub fn doubt(&self) -> Result<()> {
+        // Some file systems need room even to remove a file, but none to write over it.
+        Ok(crate::remove_if_there(&self.0).or_else(|_| File::options().write(true).open(&self.0)?.write_all(b"-"))?)
+    }
+
+    pub fn is_sure(&self, call: CallId) -> bool {
+        fs::read_to_string(&self.0).is_ok_and(|sure| sure == call.0.to_string())
+    }
+}
+
 impl Store {
     /// Makes this the one process that records and continues Calls, until the store and its recorders are gone.
     pub(crate) fn lock_recording(&self) -> Result<Arc<RecordingLock>> {
@@ -136,6 +162,11 @@ impl Store {
             return Err(Error::InUse);
         }
         Ok(self.recording_lock.get_or_init(|| Arc::new(RecordingLock { _file: file, taken: Mutex::default() })).clone())
+    }
+
+    /// See [`Sure`].
+    pub fn sure(&self) -> Sure {
+        Sure(self.folder.join(SURE))
     }
 
     /// Writes a file somewhere else than in the folder of the store. It only gets its name once it is complete. Gives

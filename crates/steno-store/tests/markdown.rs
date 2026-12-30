@@ -44,7 +44,7 @@ fn a_call_becomes_a_readable_file() {
     let body = "\n\nThey need more.\n\n## To-dos\n\n- Find out how much (Anna) (1:05)\n- Bring cake\n\n\
         ## Open questions\n\n- Who pays? (1:01:40)\n\n## Transcript\n\n\
         **Anna** (0:00): We need more.\n\n*Nothing was recorded between 0:10 and 1:01.*\n\n\
-        **Speaker 1 (Teams)** (1:05): How much?\n\n*No sound from Teams between 1:10 and 1:20.*\n";
+        **Speaker 1** (1:05): How much?\n\n*No sound from Teams between 1:10 and 1:20.*\n";
     assert!(text.ends_with(body), "{text}");
 }
 

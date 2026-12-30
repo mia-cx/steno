@@ -49,6 +49,7 @@ use steno_core::word_lists::WordLists;
 pub use calls::{Call, CallId, CallState, Gap, NewSource, Source, Speakers};
 pub use dictations::{Dictation, DictationId, LearnedId};
 use folder::RecordingLock;
+pub use folder::Sure;
 pub use keep::Keep;
 pub use key::KeyStore;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -60,7 +61,7 @@ pub use recording::{Audio, Listener, Piece, Recorder};
 pub use search::Hit;
 
 /// Each one runs once, in order. Never change one that has shipped: add the next.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     include_str!("schema_1.sql"),
     include_str!("schema_2.sql"),
     include_str!("schema_3.sql"),
@@ -69,6 +70,7 @@ const MIGRATIONS: [&str; 8] = [
     include_str!("schema_6.sql"),
     include_str!("schema_7.sql"),
     include_str!("schema_8.sql"),
+    include_str!("schema_9.sql"),
 ];
 
 /// No message holds what somebody typed or said.
@@ -309,6 +311,7 @@ mod tests {
         let store = Store { folder: folder.path().to_owned(), key: Key::new(), db, recording_lock: OnceCell::new() };
         let call = store.calls().unwrap().remove(0);
         assert_eq!((call.title.as_str(), store.notes::<()>(call.id).unwrap()), ("Plan", None));
+        assert!(!call.misses_words);
         assert_eq!(store.artifacts(call.id).unwrap().len(), 1);
         let sources: Vec<_> = call.sources.iter().map(|source| (source.is_owner, source.is_steady)).collect();
         assert_eq!(sources, [(true, true), (false, true)]);

@@ -23,6 +23,8 @@ pub struct Call {
     pub state: CallState,
     /// Whose mute was on last.
     pub muted_by: Option<MutedBy>,
+    /// Some of its sound couldn't become text. The next start tries that again.
+    pub misses_words: bool,
     pub sources: Vec<Source>,
 }
 
@@ -101,9 +103,11 @@ impl Store {
 
     /// Keeps whose mute is on, so that a crash doesn't end it.
     pub fn set_muted_by(&self, call: CallId, muted_by: Option<MutedBy>) -> Result<()> {
-        let number = muted_by.map(|by| match by {
-            MutedBy::App => 1,
-            MutedBy::Steno => 2,
+        let number = muted_by.and_then(|by| match by {
+            MutedBy::App => Some(1),
+            MutedBy::Steno => Some(2),
+            // A crash ends that as well.
+            MutedBy::Dictation => None,
         });
         found(self.db.execute("UPDATE calls SET muted_by = ?2 WHERE id = ?1", params![call.0, number])?)
     }
@@ -167,8 +171,14 @@ impl Store {
     /// [`Turns::finish`](steno_core::turns::Turns::finish) was saved.
     pub fn complete_call(&self, call: CallId) -> Result<()> {
         self.lock_recording()?;
-        let sql = "UPDATE calls SET is_complete = 1 WHERE id = ?1 AND stopped_at IS NOT NULL";
+        let sql = "UPDATE calls SET is_complete = 1, misses_words = 0 WHERE id = ?1 AND stopped_at IS NOT NULL";
         found(self.db.execute(sql, [call.0])?)
+    }
+
+    /// Keeps that some of its sound couldn't become text. It isn't complete then, and
+    /// [`resume_calls`](Self::resume_calls) gives it again.
+    pub fn set_misses_words(&self, call: CallId) -> Result<()> {
+        found(self.db.execute("UPDATE calls SET misses_words = 1 WHERE id = ?1", [call.0])?)
     }
 
     pub fn rename_call(&self, call: CallId, title: &str) -> Result<()> {
@@ -186,7 +196,7 @@ impl Store {
 
     fn calls_where(&self, condition: &str) -> Result<Vec<Call>> {
         let mut calls = self.db.prepare(&format!(
-            "SELECT id, title, started_at, stopped_at, is_complete, muted_by FROM calls
+            "SELECT id, title, started_at, stopped_at, is_complete, muted_by, misses_words FROM calls
                 WHERE {condition} ORDER BY started_at DESC, id DESC"
         ))?;
         let mut sources = self.db.prepare("SELECT * FROM sources WHERE call = ?1 ORDER BY number")?;
@@ -217,6 +227,7 @@ impl Store {
                     // When in doubt, it is the mute that only the owner ends.
                     Some::<i64>(_) => Some(MutedBy::Steno),
                 },
+                misses_words: row.get(6)?,
                 sources: sources.collect::<rusqlite::Result<_>>()?,
             })
         })?;
@@ -328,7 +339,35 @@ impl Store {
     }
 }
 
+impl Source {
+    /// Whether everything in it is one person: the owner beside an app, or somebody with sound of their own.
+    pub fn is_alone(&self, sources: &[Source]) -> bool {
+        !self.is_steady || self.is_owner && sources.len() > 1
+    }
+}
+
 impl Speakers {
+    /// What somebody is called, in the window, the Notes and the files: the name that the owner gave, or else "You" or
+    /// something like "Speaker 2". A number belongs to one person for ever, also when others turn out to be the same one.
+    pub fn shown(&self, speaker: SpeakerId, sources: &[Source]) -> String {
+        if speaker.is_open() {
+            return "Someone".into();
+        }
+        if let Some(name) = self.name(speaker) {
+            return name.into();
+        }
+        let person = self.person(speaker);
+        let source = sources.iter().find(|source| source.id == person.source);
+        match source.filter(|source| source.is_alone(sources)) {
+            Some(source) if source.is_owner => return "You".into(),
+            Some(source) => return source.name.clone(),
+            None => {}
+        }
+        let is_only = sources.iter().filter(|source| !source.is_alone(sources)).count() < 2;
+        let place = source.filter(|_| !is_only).map_or(String::new(), |source| format!(" ({})", source.name));
+        format!("Speaker {}{place}", person.number + 1)
+    }
+
     /// These with another name for somebody, without a store. An empty one takes the name away.
     pub fn with_name(mut self, speaker: SpeakerId, name: &str) -> Self {
         let person = self.person(speaker);
@@ -357,7 +396,7 @@ impl Speakers {
     pub fn name(&self, speaker: SpeakerId) -> Option<&str> {
         let person = self.person(speaker);
         let of_another = || self.names.iter().find(|(named, _)| self.person(**named) == person).map(|(_, name)| name);
-        self.names.get(&person).or_else(of_another).map(String::as_str)
+        self.names.get(&person).or_else(of_another).map(String::as_str).filter(|name| !name.is_empty())
     }
 }
 
