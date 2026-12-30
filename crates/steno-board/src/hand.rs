@@ -55,6 +55,29 @@ pub enum Weight {
     Bold,
 }
 
+impl Thing {
+    /// From now on, this arrow keeps to where somebody put it.
+    fn stop_aiming(&mut self) {
+        if Drawing::aims(self) {
+            self.fields_mut()["customData"]["steno"]["aims"] = false.into();
+        }
+    }
+
+    /// Says in Excalidraw's way where the pieces are that somebody moved.
+    pub(crate) fn keep_pieces(&mut self, points: &[Point]) {
+        let Some(Value::Array(pieces)) = self.fields_mut().get_mut("fixedSegments") else { return };
+        let start = points.first().copied().unwrap_or_default();
+        let own =
+            |at: usize| points.get(at).map(|point| json!([number(point[0] - start[0]), number(point[1] - start[1])]));
+        for piece in pieces {
+            let at = piece["index"].as_u64().unwrap_or_default() as usize;
+            if let (Some(from), Some(to)) = (at.checked_sub(1).and_then(own), own(at)) {
+                (piece["start"], piece["end"]) = (from, to);
+            }
+        }
+    }
+}
+
 impl Weight {
     pub fn width(self) -> f64 {
         [1., 2., 4.][self as usize]
@@ -115,6 +138,8 @@ pub enum Grip {
     Turn,
     /// A point of a line or an arrow.
     Point(usize),
+    /// The middle of the piece after this point. Pulling it bends the line there, and an arrow with corners gets that piece moved.
+    Between(usize),
 }
 
 /// A stroke that somebody draws by hand right now. It keeps every point of the hand, as Excalidraw does, and what makes it smooth
@@ -307,7 +332,7 @@ impl Drawing {
     }
 
     /// The smallest group that something lies in takes it, and one that it left lets it go.
-    fn join(&mut self, id: &str) {
+    pub(crate) fn join(&mut self, id: &str) {
         let Some(thing) = self.thing(id).filter(|thing| thing.kind() != Kind::Group && thing.needs().next().is_none())
         else {
             return;
@@ -344,7 +369,8 @@ impl Drawing {
                 self.turn(ids, if keys.keeps_shape { (by / FRAC_PI_4).round() * FRAC_PI_4 } else { by });
             }
             (Grip::Point(at), [id]) => self.pull_end(id, at, to),
-            (Grip::Point(_), _) => {}
+            (Grip::Between(at), [id]) => self.bend(id, at, to),
+            (Grip::Point(_) | Grip::Between(_), _) => {}
             (Grip::Size(sides), [id]) if self.thing(id).is_some_and(|thing| thing.kind() != Kind::Group) => {
                 self.resize_one(id, sides, [from, to], keys);
             }
@@ -456,6 +482,10 @@ impl Drawing {
         if at > last {
             return;
         }
+        // Of an arrow with corners, only the ends can go anywhere.
+        if at != 0 && at != last && thing.has_corners() {
+            return;
+        }
         points.iter_mut().for_each(|point| *point = turn(*point, angle, middle));
         points[at] = to;
         let field = [(0, "startBinding"), (last, "endBinding")].into_iter().find(|(end, _)| *end == at && is_arrow);
@@ -476,16 +506,70 @@ impl Drawing {
             if let Some((_, field)) = field {
                 thing.set(field, binding.unwrap_or_default());
                 // From now on it is where they put it.
-                if let Some(aims) =
-                    thing.fields_mut().get_mut("customData").and_then(|data| data["steno"].as_object_mut())
-                {
-                    aims.insert("aims".into(), false.into());
-                }
+                thing.stop_aiming();
             }
         });
         self.let_go(id);
         self.bind(id);
         self.lead(id);
+    }
+
+    /// Gives a line another point after this one, or moves that piece of an arrow with corners.
+    fn bend(&mut self, id: &str, at: usize, to: Point) {
+        let Some(thing) = self.thing(id).filter(|thing| matches!(thing.kind(), Kind::Arrow | Kind::Line)) else {
+            return;
+        };
+        let (has_corners, middle, angle) = (thing.has_corners(), thing.rect().middle(), thing.angle());
+        let mut points: Vec<_> = thing.points().iter().map(|point| turn(*point, angle, middle)).collect();
+        if at + 1 >= points.len() || has_corners && (at == 0 || at + 2 >= points.len()) {
+            return;
+        }
+        if has_corners {
+            // Along the way that it goes, it doesn't matter.
+            let axis =
+                usize::from((points[at][1] - points[at + 1][1]).abs() < (points[at][0] - points[at + 1][0]).abs());
+            (points[at][axis], points[at + 1][axis]) = (to[axis], to[axis]);
+        } else {
+            points.insert(at + 1, to);
+        }
+        self.change(id, |thing| {
+            thing.set_angle(0.);
+            thing.set_points(&points);
+            thing.stop_aiming();
+            if has_corners {
+                thing.set("fixedSegments", json!([{ "index": at + 1 }]));
+                thing.keep_pieces(&points);
+            }
+        });
+        self.lead(id);
+    }
+
+    /// Lets arrows go only straight across and down, or straight to where they point again.
+    pub fn corner(&mut self, ids: &[String], has_corners: bool) {
+        for id in ids {
+            let Some(arrow) =
+                self.thing(id).filter(|thing| thing.kind() == Kind::Arrow && thing.has_corners() != has_corners)
+            else {
+                continue;
+            };
+            let ends = [arrow.points().first().copied(), arrow.points().last().copied()].map(Option::unwrap_or_default);
+            self.change(id, |arrow| {
+                arrow.set("elbowed", has_corners);
+                arrow.set_points(&ends);
+                if has_corners {
+                    arrow.set("roundness", Value::Null);
+                    arrow.set("fixedSegments", Value::Null);
+                    arrow.set("startIsSpecial", false);
+                    arrow.set("endIsSpecial", false);
+                } else {
+                    arrow.set("roundness", json!({ "type": 2 }));
+                    for field in ["fixedSegments", "startIsSpecial", "endIsSpecial"] {
+                        arrow.fields_mut().shift_remove(field);
+                    }
+                }
+            });
+            self.lead(id);
+        }
     }
 
     /// The topmost thing that an arrow can attach to.

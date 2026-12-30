@@ -3,7 +3,10 @@
 //! The owner and an agent change the same board, and neither waits for the other. So a change never comes as a whole board,
 //! which would take back what the other did. It only says what is different.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
 use serde_json::Value;
 
@@ -25,6 +28,8 @@ pub struct Step {
     /// What those belong to, and the texts of these. A new arrow needs both of its boxes, also when somebody took one away
     /// meanwhile.
     around: Vec<Arc<Thing>>,
+    /// What lies over or under other things than before: where each one was, and where it is. Each list is in its own order.
+    moved: [Vec<Layered>; 2],
     /// It takes something back, so it gives way to whatever is newer.
     gives_way: bool,
     /// What the owner is still typing in, and its text from before.
@@ -37,6 +42,58 @@ struct Piece {
     after: Option<Arc<Thing>>,
     /// What it lies right above, before and after.
     above: [Option<String>; 2],
+}
+
+/// A thing with those that it lies right above, the nearest first. The bottom of the board has no name.
+#[derive(Clone, Debug)]
+struct Layered {
+    id: String,
+    below: Vec<String>,
+}
+
+/// So many of the things below one are enough to find its place again when some of those are gone.
+const BELOW: usize = 8;
+
+/// What has to move to get from one order to the other. As few as possible, because the others were in nobody's hand.
+fn moved<'a>(before: &'a Drawing, after: &'a Drawing) -> [Vec<Layered>; 2] {
+    let both = |of: &'a Drawing, other: &Drawing| -> Vec<&'a str> {
+        of.things().map(Thing::id).filter(|id| other.thing(id).is_some()).collect()
+    };
+    let (old, new) = (both(before, after), both(after, before));
+    if old == new {
+        return Default::default();
+    }
+    let places: HashMap<_, _> = old.iter().enumerate().map(|(at, id)| (*id, at)).collect();
+    // The longest part that is still in the same order.
+    let mut ends: Vec<usize> = Vec::new();
+    let place = |at: usize| places[new[at]];
+    let mut before_it = Vec::new();
+    for at in 0..new.len() {
+        let length = ends.partition_point(|end| place(*end) < place(at));
+        before_it.push(length.checked_sub(1).map(|last| ends[last]));
+        if length == ends.len() { ends.push(at) } else { ends[length] = at }
+    }
+    let mut stays = HashSet::new();
+    let mut next = ends.last().copied();
+    while let Some(at) = next {
+        stays.insert(new[at]);
+        next = before_it[at];
+    }
+    // With what is only in one of them, because that has to find its place among those that move.
+    let layered = |drawing: &Drawing| -> Vec<Layered> {
+        let moves = drawing.things().map(Thing::id).filter(|id| !stays.contains(id));
+        let next = |id: &str| drawing.below(id).map(str::to_owned);
+        let below = |id: &str| std::iter::successors(next(id), |id| if id.is_empty() { None } else { next(id) });
+        moves.map(|id| Layered { id: id.to_owned(), below: below(id).take(BELOW).collect() }).collect()
+    };
+    [layered(before), layered(after)]
+}
+
+impl Layered {
+    /// What it would lie on now.
+    fn nearest(&self, drawing: &Drawing) -> Option<&str> {
+        self.below.iter().map(String::as_str).find(|id| id.is_empty() || drawing.has_id(id))
+    }
 }
 
 impl Piece {
@@ -63,12 +120,12 @@ pub(crate) fn same_but(a: &Thing, b: &Thing, fields: &[&str]) -> bool {
     has_all(a, b) && has_all(b, a)
 }
 
-/// Whether nobody decided anything else about it.
+/// Whether nobody decided anything else about it. Losing its group is nothing that somebody decided about it.
 fn means_the_same(a: &Thing, b: &Thing) -> bool {
     if is_led(a) && is_led(b) {
-        same_but(a, b, &[&PLACE[..], &["startBinding", "endBinding"]].concat()) && a.ends() == b.ends()
+        same_but(a, b, &[&PLACE[..], &["startBinding", "endBinding", "frameId"]].concat()) && a.ends() == b.ends()
     } else {
-        same_but(a, b, &[])
+        same_but(a, b, &["frameId"])
     }
 }
 
@@ -106,11 +163,11 @@ impl Step {
                 next.extend(more.filter(|id| seen.insert(id.clone())));
             }
         }
-        Self { pieces, around, ..Self::default() }
+        Self { pieces, around, moved: moved(before, after), ..Self::default() }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pieces.is_empty()
+        self.pieces.is_empty() && self.moved[1].is_empty()
     }
 
     /// Takes this back, or does it again after that. What changed since stays.
@@ -118,7 +175,8 @@ impl Step {
         let turn =
             |Piece { before, after, above: [old, new] }| Piece { before: after, after: before, above: [new, old] };
         let pieces: Vec<_> = self.pieces.into_iter().map(turn).collect();
-        Self { pieces, around: self.around, gives_way: true, typing: None }
+        let [old, new] = self.moved;
+        Self { pieces, around: self.around, moved: [new, old], gives_way: true, typing: None }
     }
 
     /// Does the same on a board that may look different by now.
@@ -183,7 +241,22 @@ impl Step {
             }
             drawing.delete(&lost);
         }
+        self.lay_over(drawing, &start);
         self.tidy(drawing, &start, &touched);
+    }
+
+    /// Puts things over or under others, unless somebody did that since.
+    fn lay_over(&self, drawing: &mut Drawing, start: &Drawing) {
+        let [was, is] = &self.moved;
+        let is_newer =
+            |layered: &&Layered| start.has_id(&layered.id) && layered.nearest(start) != start.below(&layered.id);
+        let newer: HashSet<_> =
+            was.iter().filter(|_| self.gives_way).filter(is_newer).map(|layered| &layered.id).collect();
+        for layered in is.iter().filter(|layered| !newer.contains(&layered.id)) {
+            if let Some(below) = layered.nearest(drawing).map(str::to_owned) {
+                drawing.put_above(&layered.id, &below);
+            }
+        }
     }
 
     /// The fields that are different, unless somebody changed them since.

@@ -4,6 +4,8 @@
 //!   changed in every way that a hand can: [`Drawing::press`] and [`Drawing::select`] say what gets selected,
 //!   [`Drawing::shift`], [`Drawing::pull`], [`Drawing::write`] and so on change it. A copy costs next to nothing, so the window
 //!   tries every move of the mouse on one.
+//!   [`Pen`] and [`Eraser`] follow the hand from the press until it lets go. [`Drawing::duplicate`], [`Drawing::layer`],
+//!   [`Drawing::bundle`] and [`Drawing::corner`] are for what is selected.
 //! - [`Step`] is what is different between two drawings. The owner's window sends steps and never a whole board, because an agent
 //!   can have changed that meanwhile. A step can be taken back, and then it gives way to whatever is newer.
 //! - [`Board`] is a drawing with what the owner decided about it. [`Board::edit`] takes a step of theirs. [`Board::change`] does
@@ -20,8 +22,10 @@
 //! How things are pressed, selected, resized and turned comes from Markup in Wadjet. Sizes and gaps, and how an arrow stops
 //! before a box, are those of Excalidraw (MIT, Copyright (c) 2020 Excalidraw), so that files look the same there.
 
+mod arrange;
 mod board;
 mod canvas;
+mod corners;
 mod drawing;
 mod hand;
 mod ink;
@@ -33,7 +37,9 @@ mod svg;
 mod thing;
 mod words;
 
+pub use arrange::Layer;
 pub use board::{Agent, ArrowChange, Board, BoxChange, Change, Outcome};
+pub use corners::corners;
 pub use drawing::{Drawing, FONT_SIZE, HEIGHT, PAD, WIDTH};
 pub use hand::{Color, Fill, Grip, Keys, Line, Look, Pen, Weight};
 pub use press::{Drag, Eraser, Press};

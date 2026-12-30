@@ -57,6 +57,16 @@ fn a_board_with_2000_things_answers_in_time() {
     let mut moved = drawing.clone();
     moved.shift(&one, [10., 10.]);
     slowest("the step of a move", 2., || assert!(!Step::between(&drawing, &moved).is_empty()));
+    let lines: Vec<_> = (0..400).map(|at| format!("arrow-{at}")).collect();
+    let mut corners = drawing.clone();
+    let count = |at: &i32| drawing.arrows(&format!("box-{at}")).count();
+    let busiest = (0..800).max_by_key(count).map(|at| format!("box-{at}")).unwrap();
+    assert!(drawing.arrows(&busiest).count() >= 3);
+    corners.corner(&lines, true);
+    slowest("a move with corners on the screen", 2., || {
+        let mut new = corners.clone();
+        new.shift(std::slice::from_ref(&busiest), [10., 10.]);
+    });
     let board = Board::new(drawing.clone());
     let step = Step::between(&drawing, &moved);
     let mut boards: Vec<_> = (0..200).map(|_| board.clone()).collect();

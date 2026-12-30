@@ -76,15 +76,20 @@ impl Drawing {
         let Some(hit) = top else {
             return Press { selected: if shift { selected.to_vec() } else { Vec::new() }, drag: Drag::Select };
         };
-        let id = hit.id().to_owned();
+        // What goes together is selected together.
+        let mates = self.mates(&[hit.id().to_owned()]);
+        let is_mate = |id: &String| mates.contains(id);
         match (is_selected(hit), shift) {
             (true, false) => Press { selected: selected.to_vec(), drag: Drag::Move },
             (true, true) => Press {
-                selected: selected.iter().filter(|other| **other != id).cloned().collect(),
+                selected: selected.iter().filter(|other| !is_mate(other)).cloned().collect(),
                 drag: Drag::Nothing,
             },
-            (false, true) => Press { selected: selected.iter().cloned().chain([id]).collect(), drag: Drag::Move },
-            (false, false) => Press { selected: vec![id], drag: Drag::Move },
+            (false, true) => {
+                let others = selected.iter().filter(|other| !is_mate(other)).cloned();
+                Press { selected: others.chain(mates.iter().cloned()).collect(), drag: Drag::Move }
+            }
+            (false, false) => Press { selected: mates, drag: Drag::Move },
         }
     }
 
@@ -103,7 +108,7 @@ impl Drawing {
                 all.push(id);
             }
         }
-        all
+        self.mates(&all)
     }
 
     /// The grips of what is selected, with where they are. The one to turn it is this far above.
@@ -111,13 +116,14 @@ impl Drawing {
         let one = if let [id] = selected { self.thing(id) } else { None };
         if let Some(line) = one.filter(|thing| matches!(thing.kind(), Kind::Arrow | Kind::Line)) {
             let turned = |point| crate::shape::turn(point, line.angle(), line.rect().middle());
-            return line
-                .points()
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(at, point)| (Grip::Point(at), turned(point)))
-                .collect();
+            let points: Vec<_> = line.points().iter().copied().map(turned).collect();
+            let last = points.len().saturating_sub(1);
+            let has_corners = line.has_corners();
+            let is_free = |at: usize| !has_corners || at == 0 || at == last;
+            let ends = points.iter().copied().enumerate().filter(|(at, _)| is_free(*at));
+            let between = points.windows(2).enumerate().filter(|(at, _)| !has_corners || *at > 0 && at + 1 < last);
+            let between = between.map(|(at, pair)| (Grip::Between(at), crate::shape::along([pair[0], pair[1]], 0.5)));
+            return ends.map(|(at, point)| (Grip::Point(at), point)).chain(between).collect();
         }
         let angle = one.map_or(0., Thing::angle);
         let Some(rect) = one.map(Thing::rect).or_else(|| self.bounds(selected)) else { return Vec::new() };

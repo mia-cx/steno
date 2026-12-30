@@ -76,6 +76,14 @@ impl Rect {
         self.x < other.right && other.x < self.right && self.y < other.bottom && other.y < self.bottom
     }
 
+    /// The same for a line, which has no width or no height.
+    pub(crate) fn overlaps_strictly(self, other: Self) -> bool {
+        self.x < other.right
+            && other.x < self.right.max(self.x + 1e-9)
+            && self.y < other.bottom
+            && other.y < self.bottom.max(self.y + 1e-9)
+    }
+
     /// The point at these parts of its width and height.
     pub fn at(self, [across, down]: Point) -> Point {
         let [width, height] = self.size();

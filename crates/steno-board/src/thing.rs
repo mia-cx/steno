@@ -239,6 +239,20 @@ impl Thing {
         ["startBinding", "endBinding"].map(|end| self.get(end)?.get("elementId")?.as_str())
     }
 
+    pub(crate) fn text_field(&self, field: &str) -> Option<&str> {
+        self.get(field).and_then(Value::as_str)
+    }
+
+    /// What it goes together with, from the smallest to the biggest.
+    pub(crate) fn bundles(&self) -> impl Iterator<Item = &str> {
+        self.get("groupIds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)
+    }
+
+    /// Whether it is an arrow that only goes straight across and down.
+    pub fn has_corners(&self) -> bool {
+        self.is("elbowed")
+    }
+
     /// Everything that it can't be without.
     pub(crate) fn needs(&self) -> impl Iterator<Item = &str> {
         self.holder().into_iter().chain(self.ends().into_iter().flatten())
@@ -340,7 +354,7 @@ impl Thing {
                 let points = self.points();
                 let ends = points.first().zip(points.last()).filter(|_| kind != Kind::Arrow && points.len() > 2);
                 let is_closed = ends.is_some_and(|(first, last)| distance(*first, *last) <= CLOSES);
-                let is_curved = self.is_round() && !self.is("elbowed");
+                let is_curved = self.is_round() && !self.has_corners();
                 Outline::new(if is_curved { curved(points) } else { points.to_vec() }, is_closed)
             }
             _ => rect.wider(room).box_outline(),
