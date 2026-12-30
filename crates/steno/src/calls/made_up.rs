@@ -450,6 +450,11 @@ impl Room {
         }
     }
 
+    /// Files are written beside the Calls, so a test waits until they are there.
+    pub fn write_files(&self) {
+        self.calls.as_ref().expect("the app runs").desk.copies.finish(Duration::from_secs(5));
+    }
+
     /// The text model answers everything that waits.
     pub fn think(&mut self) {
         self.fake().thinks = true;

@@ -8,6 +8,7 @@ use std::{
 /// It starts over at this size, and keeps one older file.
 const LARGEST: u64 = 1 << 20;
 
+#[derive(Clone)]
 pub struct Log(Option<PathBuf>);
 
 impl Log {

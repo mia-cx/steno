@@ -50,6 +50,7 @@ fn a_call_goes_from_the_first_word_to_its_file() {
     let notes: Vec<_> = seen.notes.lines().iter().map(|line| line.to_string()).collect();
     assert_eq!(notes, ["Meet on friday", "Who has lunch?"]);
     assert_eq!(seen.notes.summary, "They meet on friday.");
+    room.write_files();
     // The same from the store.
     let stored = room.page(call);
     assert_eq!((stored.notes, stored.title, stored.cleaned), (seen.notes, seen.title, seen.cleaned));
@@ -403,6 +404,29 @@ fn a_call_from_yesterday_is_over() {
     assert_eq!(room.page(call).gaps, [] as [Gap; 0]);
 }
 
+/// The age of a Call is that of its last sound, also when all of its sound is text already.
+#[test]
+fn a_long_call_goes_on_after_a_crash() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("we meet ... ... ... ...", "", "");
+    room.wait(seconds(20 * 60));
+    room.talk("on friday ... ... ... ...", "", "");
+    // The speech model starts afresh after a mute.
+    room.wish(Wish::Mute(true));
+    room.talk("... ... ...", "", "");
+    room.wish(Wish::Mute(false));
+    room.talk("... ... ... ...", "", "");
+    let store = Store::open(&room.store, &*room.keys).unwrap();
+    let left = store.recorded(call).unwrap().0.into_iter().find(|source| source.is_owner).unwrap().sound;
+    assert!(left.iter().map(|sound| sound.end - sound.start).sum::<u64>() < 4 * 16_000, "the rest is text: {left:?}");
+    room.calls = None;
+    room.now += seconds(5);
+    room.start();
+    assert!(room.fake().is_recording);
+}
+
 #[test]
 fn quitting_ends_the_call_and_the_next_start_does_the_rest() {
     let mut room = Room::new();
@@ -453,6 +477,96 @@ fn quitting_waits_for_the_last_sound_or_asks_whether_it_may_go() {
         let words: Vec<_> = room.kept(call, 0).into_iter().map(|(word, _)| word).collect();
         assert_eq!(words, ["we", "meet", "on", "friday", "at", "ten"]);
     }
+}
+
+/// The text of every file in this folder.
+fn files(folder: &std::path::Path) -> Vec<String> {
+    let files = fs::read_dir(folder).unwrap().map(|file| file.unwrap().path());
+    files
+        .filter(|path| path.extension().is_some_and(|kind| kind == "md"))
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect()
+}
+
+/// Files are written beside the Calls, so this can take a moment.
+fn soon(is_so: impl Fn() -> bool) -> bool {
+    (0..200).any(|_| {
+        is_so() || {
+            std::thread::sleep(Duration::from_millis(10));
+            false
+        }
+    })
+}
+
+/// A Call that has ended, with its file on a disk of its own.
+fn with_a_file() -> (Disk, Room, CallId) {
+    let (disk, mut room) = (Disk::new(), Room::new());
+    room.settings.folder = Some(disk.path());
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("we meet on friday ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    room.wish(Wish::Open(call));
+    assert!(soon(|| files(&disk.path()).len() == 1));
+    (disk, room, call)
+}
+
+#[test]
+fn a_copy_that_waits_goes_away_with_its_folder() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    for folder in [None, Some(elsewhere.path().to_owned())] {
+        let (disk, mut room, call) = with_a_file();
+        let before = files(&disk.path());
+        disk.fill();
+        room.wish(Wish::AddNote(call, steno_notes::Kind::ToDo, "Call Sam".into()));
+        room.wait(seconds(1));
+        let log = room.folder.path().join("steno.log");
+        assert!(soon(|| fs::read_to_string(&log).is_ok_and(|log| log.contains("the file of a Call isn't written"))));
+        room.settings.folder = folder;
+        let settings = room.settings.clone();
+        room.send(Input::Settings(Box::new(settings)));
+        // One that was being written just then has failed by now.
+        std::thread::sleep(Duration::from_millis(100));
+        disk.make_room();
+        room.wait(seconds(5));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(files(&disk.path()), before, "it is written after the owner turned it off");
+        assert!(files(elsewhere.path()).is_empty());
+        // What changes from now on goes to the new folder.
+        room.wish(Wish::Title(call, "Plans".into()));
+        room.wait(seconds(5));
+        let is_there = || files(elsewhere.path()).iter().any(|text| text.contains("# Plans"));
+        assert_eq!(soon(is_there), room.settings.folder.is_some());
+    }
+}
+
+/// A folder on a server that doesn't answer. Here, the file is a pipe that nobody writes to.
+#[test]
+fn a_folder_that_hangs_holds_up_nothing() {
+    let (tell, told) = std::sync::mpsc::channel();
+    let (tell_path, path) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (disk, mut room, call) = with_a_file();
+        let file = fs::read_dir(disk.path()).unwrap().map(|file| file.unwrap().path());
+        let file = file.into_iter().find(|path| path.extension().is_some_and(|kind| kind == "md")).unwrap();
+        fs::remove_file(&file).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&file).status().unwrap().success());
+        tell_path.send(file).unwrap();
+        room.wish(Wish::Title(call, "Plans".into()));
+        room.wait(seconds(2));
+        assert_eq!(room.page(call).title, "Plans");
+        room.send(Input::Quit { loses: false });
+        assert!(room.has_left);
+        room.calls.take().unwrap().quit();
+        tell.send(()).unwrap();
+    });
+    let has_quit = told.recv_timeout(seconds(30)).is_ok();
+    // Lets go of whoever waits for it.
+    let pipe = path.recv().unwrap();
+    std::thread::spawn(move || fs::write(pipe, "nothing of Steno's"));
+    assert!(has_quit, "it waits for the folder");
 }
 
 /// The Markdown files can be on another disk. A Call is whole without them.
@@ -697,6 +811,7 @@ fn people_keep_their_number_whatever_the_owner_says_about_the_others() {
     assert!(room.fake().asked.last().is_none_or(|asked| !asked.contains("Speaker 1")));
     room.wish(Wish::Stop);
     room.wait(seconds(10));
+    room.write_files();
     let file = fs::read_dir(folder.path()).unwrap().next().expect("a file").unwrap();
     let text = fs::read_to_string(file.path()).unwrap();
     assert!(text.contains("**Speaker 2**") && text.contains("**You**") && !text.contains("Speaker 1"), "{text}");
@@ -710,10 +825,7 @@ fn what_the_owner_writes_on_a_full_disk_is_kept_later() {
     let mut room = Room::new();
     room.store = disk.path().join("store");
     let folder = tempfile::tempdir().unwrap();
-    let files = |folder: &tempfile::TempDir| -> String {
-        let all = fs::read_dir(folder.path()).unwrap().map(|file| fs::read_to_string(file.unwrap().path()).unwrap());
-        all.collect()
-    };
+    let files = |folder: &tempfile::TempDir| files(folder.path()).concat();
     room.settings.folder = Some(folder.path().into());
     room.settings.drafts = Some(TextModel::Codex);
     room.restart();
@@ -724,6 +836,7 @@ fn what_the_owner_writes_on_a_full_disk_is_kept_later() {
     room.wish(Wish::Stop);
     room.wait(seconds(10));
     room.wish(Wish::Open(call));
+    room.write_files();
     let before = files(&folder);
     disk.fill();
     room.wish(Wish::AddNote(call, steno_notes::Kind::ToDo, "Call Sam".into()));
@@ -740,6 +853,7 @@ fn what_the_owner_writes_on_a_full_disk_is_kept_later() {
     assert!(page.notes.lines().iter().any(|line| line.text == "Call Sam"));
     assert_eq!(said(&page)[0].0, "Noor");
     // The file has the last of it too.
+    room.write_files();
     let file = files(&folder);
     assert!(["# Plans", "Call Sam", "**Noor**"].iter().all(|part| file.contains(part)), "{file}");
 }

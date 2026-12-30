@@ -116,7 +116,7 @@ impl Main {
     }
 
     /// What it is made of is private, so the window only says how much there is.
-    fn learned(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn learned(&self, count: usize, cx: &Context<Self>) -> AnyElement {
         let detail = match count {
             0 => "Nothing yet".into(),
             1 => "1 text".into(),
@@ -129,7 +129,7 @@ impl Main {
                 let what = "Tab starts again without your words and your way of writing.";
                 this.confirm_deleting("Delete what Tab learned?", what, "Delete", || Action::ForgetWriting, window, cx)
             }));
-        self.look.row("What Tab learned", detail, [delete]).into_any_element()
+        self.look.row("What Tab learned", detail, [delete.into_any_element()]).into_any_element()
     }
 
     fn about_me(&self) -> AnyElement {

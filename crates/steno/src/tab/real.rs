@@ -85,7 +85,12 @@ fn say(name: &str, mut times: Vec<Option<f64>>) {
     let mut times: Vec<f64> = times.into_iter().flatten().collect();
     times.sort_by(f64::total_cmp);
     let at = |part: f64| times.get((times.len() as f64 * part) as usize).copied().unwrap_or(f64::NAN);
-    println!("{name}: half within {:.0} ms, 9 of 10 within {:.0} ms, {} of {count} shown", at(0.5), at(0.9), times.len());
+    println!(
+        "{name}: half within {:.0} ms, 9 of 10 within {:.0} ms, {} of {count} shown",
+        at(0.5),
+        at(0.9),
+        times.len()
+    );
 }
 
 #[test]
@@ -121,7 +126,8 @@ fn suggestions_come_quickly() {
         say("the next ones", next);
     }
 
-    let paragraph = |(n, (_, text)): (usize, &(&str, &str))| format!("{text} again. That was number {n}, and we go on.\n");
+    let paragraph =
+        |(n, (_, text)): (usize, &(&str, &str))| format!("{text} again. That was number {n}, and we go on.\n");
     let long: String = TEXTS.iter().cycle().take(40).enumerate().map(paragraph).collect();
     real.opens("Long", &long);
     real.wait(Duration::from_secs(2), false);

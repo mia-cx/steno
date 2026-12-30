@@ -1544,7 +1544,7 @@ fn what_tab_learned_goes_after_its_days_or_at_once() {
     let kept = || store.learned::<u64>().unwrap().into_iter().map(|(_, days)| days).collect::<Vec<_>>();
     for (days, left) in [(0, vec![100, 40, 1]), (90, vec![40, 1]), (30, vec![1])] {
         desk.play().tabs.clear();
-        desk.act(Action::Keep(Kept::Writing, days));
+        desk.act(Action::Keep(crate::state::Kept::Writing, days));
         desk.wait(1_000);
         assert_eq!(kept(), left, "after {days} days");
         // Tab has them in memory too.
