@@ -25,6 +25,8 @@ pub struct Call {
     pub muted_by: Option<MutedBy>,
     /// Some of its sound couldn't become text. The next start tries that again.
     pub misses_words: bool,
+    /// Its Notes aren't done, also when everything else is.
+    pub wants_notes: bool,
     pub sources: Vec<Source>,
 }
 
@@ -185,6 +187,16 @@ impl Store {
         found(self.db.execute("UPDATE calls SET title = ?2 WHERE id = ?1", params![call.0, title])?)
     }
 
+    /// Keeps that the Notes are done.
+    pub fn set_has_notes(&self, call: CallId) -> Result<()> {
+        found(self.db.execute("UPDATE calls SET wants_notes = 0 WHERE id = ?1", [call.0])?)
+    }
+
+    /// The complete Calls whose Notes still have to be made, the newest first.
+    pub fn calls_without_notes(&self) -> Result<Vec<CallId>> {
+        Ok(self.calls_where("is_complete AND wants_notes")?.into_iter().map(|call| call.id).collect())
+    }
+
     /// The newest ones first.
     pub fn calls(&self) -> Result<Vec<Call>> {
         self.calls_where("true")
@@ -196,7 +208,8 @@ impl Store {
 
     fn calls_where(&self, condition: &str) -> Result<Vec<Call>> {
         let mut calls = self.db.prepare(&format!(
-            "SELECT id, title, started_at, stopped_at, is_complete, muted_by, misses_words FROM calls
+            "SELECT id, title, started_at, stopped_at, is_complete, muted_by, misses_words, wants_notes
+                FROM calls
                 WHERE {condition} ORDER BY started_at DESC, id DESC"
         ))?;
         let mut sources = self.db.prepare("SELECT * FROM sources WHERE call = ?1 ORDER BY number")?;
@@ -228,6 +241,7 @@ impl Store {
                     Some::<i64>(_) => Some(MutedBy::Steno),
                 },
                 misses_words: row.get(6)?,
+                wants_notes: row.get(7)?,
                 sources: sources.collect::<rusqlite::Result<_>>()?,
             })
         })?;
