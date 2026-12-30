@@ -10,7 +10,7 @@ use super::{
 use crate::{
     calls::{
         Change, Page, Paper, Wish, Work,
-        step::{self, Step, owner},
+        step::{self, Step, Typing, owner},
     },
     look::{BODY, push},
     state::{Action, Steno},
@@ -47,7 +47,8 @@ pub struct BoardPane {
     steno: Steno,
     page: Entity<Page>,
     name: String,
-    /// The board as it shows, and where everything on it is.
+    /// The board as it shows, as a file, and where everything on it is.
+    board: Whiteboard,
     file: Value,
     drawing: Drawing,
     /// What the Engine doesn't have yet, and how many steps it got in all.
@@ -61,9 +62,10 @@ pub struct BoardPane {
     pull: Option<Pull>,
     editor: Option<Editor>,
     handles: HashMap<String, FocusHandle>,
-    last_focused: Option<String>,
+    /// The thing with the keyboard, and where it was.
+    last_focused: Option<(String, FocusHandle, Spot)>,
     focus: FocusHandle,
-    _changes: Subscription,
+    _changes: [Subscription; 2],
 }
 
 /// What the owner looks at.
@@ -85,8 +87,7 @@ enum Pull {
 
 /// The text of one thing, while the owner changes it.
 struct Editor {
-    id: String,
-    before: Value,
+    typing: Typing,
     /// It was added for this, so without a text it goes again.
     is_new: bool,
     field: Entity<TextareaState>,
@@ -101,10 +102,18 @@ impl BoardPane {
                 this.take_in(cx);
             }
         });
+        // Its Engine would wait for the end of a text for ever.
+        let gone = cx.on_release(|this, cx| {
+            if this.editor.take().is_some_and(|editor| editor.typing.done().is_some()) {
+                let wish = Wish::EditBoard(this.page.read(cx).id, this.name.clone(), Box::default());
+                this.steno.send(Action::Call(wish), cx);
+            }
+        });
         let mut this = Self {
             steno,
             page,
             name,
+            board: Whiteboard::default(),
             file: Value::Null,
             drawing: Drawing::default(),
             on_the_way: VecDeque::new(),
@@ -119,7 +128,7 @@ impl BoardPane {
             last_focused: None,
             // The dock has the same one around the title, so as a stop it would skip what is beside that.
             focus: cx.focus_handle(),
-            _changes: changes,
+            _changes: [changes, gone],
         };
         this.sent = this.paper(cx).map_or(0, |paper| paper.steps);
         this.take_in(cx);
@@ -136,19 +145,28 @@ impl BoardPane {
 
     /// Takes the board as the Engine has it now.
     fn take_in(&mut self, cx: &mut Context<Self>) {
-        let Some((steps, board)) = self.paper(cx).and_then(|paper| Some((paper.steps, paper.sheet.board()?))) else {
+        let now = self.paper(cx).and_then(|paper| Some((paper.steps, paper.sheet.board()?.clone())));
+        let Some((steps, board)) = now else {
             return;
         };
         let missing = self.sent.saturating_sub(steps) as usize;
         self.on_the_way.drain(..self.on_the_way.len().saturating_sub(missing));
-        self.file = step::file(board);
-        self.on_the_way.iter().for_each(|step| step.apply(&mut self.file));
+        self.board = board;
+        for step in &self.on_the_way {
+            let _ = step.apply_to(&mut self.board);
+        }
+        self.file = step::file(&self.board);
         self.redraw(cx);
     }
 
     fn redraw(&mut self, cx: &mut Context<Self>) {
         self.drawing = match &self.pull {
-            Some(Pull::Move { ids, by, .. }) => Drawing::of(&owner::moves(&self.file, ids, *by)),
+            // By the same rules as when it is let go, so the arrows already turn on the way.
+            Some(Pull::Move { ids, by, .. }) => {
+                let mut board = self.board.clone();
+                let _ = Step::between(&self.file, &owner::moves(&self.file, ids, *by)).apply_to(&mut board);
+                Drawing::of(&step::file(&board))
+            }
             _ => Drawing::of(&self.file),
         };
         let all =
@@ -158,11 +176,12 @@ impl BoardPane {
     }
 
     fn send(&mut self, step: Step, cx: &mut Context<Self>) {
-        step.apply(&mut self.file);
+        let _ = step.apply_to(&mut self.board);
+        self.file = step::file(&self.board);
         self.sent += 1;
         self.on_the_way.push_back(step.clone());
         self.redraw(cx);
-        let wish = Wish::EditBoard(self.page.read(cx).id, self.name.clone(), step);
+        let wish = Wish::EditBoard(self.page.read(cx).id, self.name.clone(), step.into());
         self.steno.clone().send(Action::Call(wish), cx);
     }
 
@@ -177,14 +196,14 @@ impl BoardPane {
     }
 
     fn undo(&mut self, cx: &mut Context<Self>) {
-        if let Some(step) = self.done.pop() {
+        if let Some(step) = self.done.pop().map(Step::undone) {
             self.undone.push(step.clone());
-            self.send(step.undone(), cx);
+            self.send(step, cx);
         }
     }
 
     fn redo(&mut self, cx: &mut Context<Self>) {
-        if let Some(step) = self.undone.pop() {
+        if let Some(step) = self.undone.pop().map(Step::undone) {
             self.done.push(step.clone());
             self.send(step, cx);
         }
@@ -206,14 +225,39 @@ impl BoardPane {
         self.change(&owner::connects(&self.file, &new_id(), [from, to], sides), cx);
     }
 
-    fn remove(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
         self.change(&owner::deletes(&self.file, id), cx);
-        window.focus(&self.focus, cx);
+    }
+
+    /// Follows the keyboard. When what it was on is gone, it goes to the nearest box.
+    fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.focused(window) {
+            if self.last_focused.as_ref().is_none_or(|(last, ..)| *last != id) {
+                self.look_at(&id);
+            }
+            let place = self.rect_of(&id).map(|rect| rect.middle()).unwrap_or_default();
+            self.last_focused = Some((id.clone(), self.handles[&id].clone(), place));
+        } else if let Some((_, _, place)) = self.last_focused.take().filter(|(_, handle, _)| handle.is_focused(window))
+        {
+            let far = |thing: &&Thing| {
+                let [x, y] = thing.rect.middle();
+                (x - place[0]).hypot(y - place[1])
+            };
+            let nearest = self.drawing.boxes.iter().min_by(|one, other| far(one).total_cmp(&far(other)));
+            let next = nearest.map(|thing| thing.id.clone()).map(|id| self.handle(&id, cx));
+            let next = next.unwrap_or_else(|| self.focus.clone());
+            window.defer(cx, move |window, cx| window.focus(&next, cx));
+        }
+    }
+
+    fn rect_of(&self, id: &str) -> Option<Rect> {
+        let arrow = self.drawing.arrows.iter().find(|arrow| arrow.id == id).map(|arrow| arrow.label);
+        arrow.or_else(|| self.drawing.find(id).map(|thing| thing.rect))
     }
 
     fn text_of(&self, id: &str) -> Option<String> {
         let arrow = self.drawing.arrows.iter().find(|arrow| arrow.id == id).map(|arrow| arrow.text.clone());
-        arrow.or_else(|| self.drawing.find(id).filter(|thing| !thing.is_foreign).map(|thing| thing.text.clone()))
+        arrow.or_else(|| self.drawing.find(id).map(|thing| thing.text.clone()))
     }
 
     fn edit(&mut self, id: &str, is_new: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -221,39 +265,37 @@ impl BoardPane {
         let Some(text) = self.text_of(id) else { return };
         let last = text.lines().last().unwrap_or_default().encode_utf16().count();
         let end = Position::new(text.lines().count().saturating_sub(1) as u32, last as u32);
-        let field = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
+        let field = cx.new(|cx| TextareaState::new(window, cx).default_value(text.clone()));
         field.update(cx, |field, cx| {
             field.focus(window, cx);
             field.set_cursor_position(end, window, cx);
         });
         let typed = cx.subscribe(&field, |this, field, event, cx| match event {
             InputEvent::Change => {
-                let Some(id) = this.editor.as_ref().map(|editor| editor.id.clone()) else { return };
+                let Some(editor) = &mut this.editor else { return };
                 // Every letter is kept at once, so closing the window loses nothing.
-                let after = owner::writes(&this.file, &id, &field.read(cx).value());
-                let step = Step::between(&this.file, &after);
-                if !step.is_empty() {
-                    this.send(step, cx);
-                }
+                let step = editor.typing.types(&this.file, &field.read(cx).value());
+                this.send(step, cx);
             }
             InputEvent::Blur => this.finish(cx),
             _ => {}
         });
         self.stay();
-        let before = self.file.clone();
-        self.editor = Some(Editor { id: id.into(), before, is_new, field, _typed: typed });
+        self.editor = Some(Editor { typing: Typing::new(id, &text), is_new, field, _typed: typed });
         cx.notify();
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {
-        let Some(Editor { id, before, is_new, field, .. }) = self.editor.take() else { return };
-        let text = field.read(cx).value();
-        let step = Step::between(&before, &owner::writes(&before, &id, &text));
+        let Some(Editor { typing, is_new, field, .. }) = self.editor.take() else { return };
         // All letters together are one thing to undo.
-        if !step.is_empty() {
-            self.done.push(step);
-            self.undone.clear();
-        } else if is_new && text.trim().is_empty() {
+        if let Some(all) = typing.done() {
+            self.send(Step::default(), cx);
+            if !all.is_empty() {
+                self.done.push(all);
+                self.undone.clear();
+            }
+        }
+        if is_new && field.read(cx).value().trim().is_empty() {
             self.undo(cx);
             self.undone.pop();
         }
@@ -290,8 +332,7 @@ impl BoardPane {
     }
 
     fn look_at(&mut self, id: &str) {
-        let arrow = self.drawing.arrows.iter().find(|arrow| arrow.id == id).map(|arrow| arrow.label);
-        let rect = arrow.or_else(|| self.drawing.find(id).map(|thing| thing.rect));
+        let rect = self.rect_of(id);
         if let Some(rect) = rect.filter(|_| !matches!(self.looks, Looks::All)) {
             let now = self.now();
             let view = now.showing(rect, self.room());
@@ -375,7 +416,7 @@ impl BoardPane {
     fn field(&self, id: &str, name: &'static str, size: f32, line: f32) -> Option<AnyElement> {
         /// The kit keeps this free on both sides, and then the text would jump.
         const KIT: f32 = 4.;
-        let editor = self.editor.as_ref().filter(|editor| editor.id == id)?;
+        let editor = self.editor.as_ref().filter(|editor| editor.typing.id == id)?;
         let field = Textarea::new(&editor.field).xsmall().appearance(false).size_full().p_0();
         let field = field.text_size(px(size)).line_height(px(line)).aria_label(name);
         Some(div().flex_1().h_full().mx(px(-KIT)).child(field).into_any_element())
@@ -399,7 +440,7 @@ impl BoardPane {
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                if this.editor.as_ref().is_some_and(|editor| editor.id == id) {
+                if this.editor.as_ref().is_some_and(|editor| editor.typing.id == id) {
                     return;
                 }
                 window.focus(&handle, cx);
@@ -438,7 +479,6 @@ impl BoardPane {
             .bg(look.window)
             .text_size(px(TEXT * scale))
             .line_height(px(LINE * scale))
-            .when(thing.is_foreign, |all| all.text_color(look.secondary))
             .child(text);
         let has_focus = self.handles.get(&id).is_some_and(|handle| handle.is_focused(window)) || is_field;
         let inside = self.live(inside, &id, true, cx).when(has_focus, |all| all.border_color(look.accent));
@@ -569,13 +609,10 @@ impl BoardPane {
                 }
             };
             let board = this.read(cx);
-            let can_edit = board.text_of(&id).is_some();
             let others: Vec<_> = board.drawing.boxes.iter().filter(|thing| is_box && thing.id != id).cloned().collect();
-            let menu = menu.when(can_edit, |menu| {
-                menu.item(
-                    PopupMenuItem::new("Edit").on_click(act(|this, id, window, cx| this.edit(id, false, window, cx))),
-                )
-            });
+            let menu = menu.item(
+                PopupMenuItem::new("Edit").on_click(act(|this, id, window, cx| this.edit(id, false, window, cx))),
+            );
             let menu = if others.is_empty() {
                 menu
             } else {
@@ -590,7 +627,7 @@ impl BoardPane {
                     })
                 })
             };
-            menu.item(PopupMenuItem::new("Delete").on_click(act(Self::remove)))
+            menu.item(PopupMenuItem::new("Delete").on_click(act(|this, id, _, cx| this.remove(id, cx))))
         }
     }
 
@@ -683,11 +720,7 @@ pane!(BoardPane, "Whiteboard", |this| this.heading(), |this, cx| this.controls(c
 impl Render for BoardPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
-        let focused = self.focused(window);
-        if focused != self.last_focused {
-            focused.iter().for_each(|id| self.look_at(id));
-            self.last_focused = focused;
-        }
+        self.follow_focus(window, cx);
         let nudge =
             |by: [i64; 2]| move |this: &mut Self, window: &Window, cx: &mut Context<Self>| this.nudge(by, window, cx);
         macro_rules! moves {
@@ -714,11 +747,11 @@ impl Render for BoardPane {
             }))
             .on_action(cx.listener(|this, _: &Remove, window, cx| {
                 if let Some(id) = this.focused(window) {
-                    this.remove(&id, window, cx);
+                    this.remove(&id, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Finish, window, cx| {
-                if let Some(id) = this.editor.as_ref().map(|editor| editor.id.clone()) {
+                if let Some(id) = this.editor.as_ref().map(|editor| editor.typing.id.clone()) {
                     this.finish(cx);
                     window.focus(this.handles.get(&id).unwrap_or(&this.focus), cx);
                 }

@@ -106,8 +106,6 @@ pub struct Thing {
     pub id: String,
     pub text: String,
     pub rect: Rect,
-    /// Something from another program, such as a picture. Its text is only the name of a file.
-    pub is_foreign: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,20 +170,14 @@ impl Drawing {
     pub fn of(file: &Value) -> Self {
         let mut this = Self::default();
         for node in things(file, "nodes") {
-            let kind = text(node, "type");
-            let field = match kind {
-                "group" => "label",
-                "file" => "file",
-                "link" => "url",
-                _ => "text",
-            };
+            let is_group = text(node, "type") == "group";
+            let words = text(node, if is_group { "label" } else { "text" });
             let rect = Rect {
                 at: ["x", "y"].map(|field| number(node, field)),
                 size: ["width", "height"].map(|field| number(node, field)),
             };
-            let is_foreign = !matches!(kind, "group" | "text");
-            let thing = Thing { id: text(node, "id").into(), text: text(node, field).into(), rect, is_foreign };
-            if kind == "group" { this.groups.push(thing) } else { this.boxes.push(thing) }
+            let thing = Thing { id: text(node, "id").into(), text: words.into(), rect };
+            if is_group { this.groups.push(thing) } else { this.boxes.push(thing) }
         }
         for edge in things(file, "edges") {
             let ends = ["fromNode", "toNode"].map(|end| text(edge, end).to_owned());
@@ -261,7 +253,7 @@ impl View {
     pub fn all(whole: Option<Rect>, room: Spot) -> Self {
         let whole = whole.unwrap_or_default();
         let fits = |way: usize| (room[way] - 2. * MARGIN).max(1.) / whole.size[way].max(1.);
-        let scale = fits(0).min(fits(1)).clamp(SCALES[0], 1.);
+        let scale = fits(0).min(fits(1)).min(1.);
         Self { corner: [0, 1].map(|way| whole.middle()[way] - room[way] / 2. / scale), scale }
     }
 
@@ -292,7 +284,9 @@ impl View {
 
     /// Zooms this many times, and what is at `spot` on the screen stays there.
     pub fn zoomed(self, times: f32, spot: Spot) -> Self {
-        let (there, scale) = (self.to_board(spot), (self.scale * times).clamp(SCALES[0], SCALES[1]));
+        // All of a huge board can be smaller than that already.
+        let least = self.scale.min(SCALES[0]);
+        let (there, scale) = (self.to_board(spot), (self.scale * times).clamp(least, SCALES[1]));
         Self { corner: [0, 1].map(|way| there[way] - spot[way] / scale), scale }
     }
 
@@ -358,9 +352,14 @@ mod tests {
     #[test]
     fn all_of_the_board_shows_at_once_and_zooming_keeps_the_place() {
         let whole = Rect { at: [-500., 100.], size: [3_000., 900.] };
-        for room in [[640., 300.], [300., 900.], [4_000., 4_000.]] {
+        let huge = Rect { at: [-9_000., 0.], size: [60_000., 90_000.] };
+        for (room, whole) in
+            [([640., 300.], whole), ([300., 900.], whole), ([4_000., 4_000.], whole), ([300., 900.], huge)]
+        {
             let view = View::all(Some(whole), room);
-            let (start, end) = (view.to_screen(whole.at), view.to_screen([2_500., 1_000.]));
+            assert!(view.zoomed(1.1, [0., 0.]).scale > view.scale, "it can go on from there");
+            let end = [0, 1].map(|way| whole.at[way] + whole.size[way]);
+            let (start, end) = (view.to_screen(whole.at), view.to_screen(end));
             assert!([0, 1].iter().all(|way| start[*way] >= 0. && end[*way] <= room[*way]), "{start:?} {end:?}");
             assert!(view.scale <= 1.);
             // At first it can be read, from the beginning.

@@ -49,7 +49,6 @@ use steno_core::{
 use steno_notes::Notes;
 use steno_redact::{Country, Kind as Detail, Redactor, Session};
 use steno_store::{Call, CallId, CallState, Error, Gap, NoteLine, NotesText, Speakers, Store, Sure};
-use step::Step;
 
 /// When Steno was gone for longer than this, the Call that a crash cut off is over.
 const OVER: Duration = Duration::from_secs(15 * 60);
@@ -92,13 +91,6 @@ pub enum Input {
     },
     /// This sound can't be read any more.
     Damaged(CallId, Gap),
-    /// Somebody changed the file of a whiteboard, from `before` to `now`.
-    BoardFile {
-        call: CallId,
-        name: String,
-        before: String,
-        now: String,
-    },
     /// These Calls were deleted.
     Deleted(Vec<CallId>),
     Tick,
@@ -171,7 +163,7 @@ impl<P: Parts> Calls<P> {
     pub fn new(parts: P, store: Store, settings: Settings, log: Log, gate: Arc<Gate>) -> Self {
         let (redactor, sure) = (settings.redactor(), store.sure());
         gate.doubts(sure.clone());
-        let copies = Arc::new(Copies::new(log.clone(), parts.inbox()));
+        let copies = Arc::new(Copies::new(log.clone()));
         copies.use_folder(&store, settings.folder.clone());
         let desk = Desk {
             parts,
@@ -298,15 +290,12 @@ impl<P: Parts> Calls<P> {
                     self.desk.redactor = new.redactor();
                     self.desk.sessions.clear();
                 }
+                if old.folder != new.folder {
+                    self.desk.copies.use_folder(&self.desk.store, new.folder.clone());
+                    self.desk.late.retain(|late| late.what != FILE);
+                }
                 if old.notes != new.notes {
                     self.find_calls_without_notes();
-                }
-                let folder = self.desk.settings.folder.clone();
-                if old.folder != folder {
-                    self.desk.copies.use_folder(&self.desk.store, folder);
-                    self.desk.late.retain(|late| late.what != FILE);
-                    let calls: Vec<_> = self.desk.pages.keys().copied().collect();
-                    calls.into_iter().for_each(|call| self.desk.follow_boards(call));
                 }
             }
             Input::Speech(event) => {
@@ -318,10 +307,6 @@ impl<P: Parts> Calls<P> {
                 if self.desk.open(call) {
                     self.desk.miss(call, gap);
                 }
-            }
-            Input::BoardFile { call, name, before, now } => {
-                let [old, new] = [&before, &now].map(|file| serde_json::from_str(file).unwrap_or_default());
-                self.papers.change(call, &name, &Step::between(&old, &new), Some(now), &mut self.desk);
             }
             Input::Deleted(calls) => calls.into_iter().for_each(|call| self.deleted(call)),
             Input::Quit { loses } => {
@@ -398,7 +383,6 @@ impl<P: Parts> Calls<P> {
         for call in gone {
             desk.pages.remove(&call);
             desk.sessions.remove(&call);
-            desk.copies.close(call);
         }
     }
 
@@ -422,7 +406,7 @@ impl<P: Parts> Calls<P> {
             Wish::Close(call) => drop(self.desk.shown.remove(&call)),
             Wish::Draft(call, asked) => self.papers.write(call, &asked, &mut self.desk),
             Wish::Board(call, asked) => self.papers.draw(call, &asked, &mut self.desk),
-            Wish::EditBoard(call, name, step) => self.papers.change(call, &name, &step, None, &mut self.desk),
+            Wish::EditBoard(call, name, step) => self.papers.change(call, &name, &step, &mut self.desk),
             Wish::EditDraft(call, name, text) => self.papers.edit(call, &name, &text, &mut self.desk),
             Wish::DraftAgain(call, name) => self.papers.again(call, &name, &mut self.desk),
             wish => {
@@ -562,7 +546,6 @@ impl<P: Parts> Desk<P> {
         if !self.pages.contains_key(&call) {
             let page = self.write("a Call can't be opened", |store| load(store, call));
             self.pages.extend(page.map(|page| (call, page)));
-            self.follow_boards(call);
         }
         self.pages.contains_key(&call)
     }
@@ -667,11 +650,22 @@ impl<P: Parts> Desk<P> {
         self.parts.show(Update::Saved(call));
     }
 
-    /// The file comes after everything that is in it, so it waits in the same queue for its turn.
+    /// The files come after everything that is in them, so they wait in the same queue for their turn.
     fn write_file(&mut self, call: CallId) {
         let copies = self.copies.clone();
         self.keep(call, FILE.into(), move |_| {
             copies.add(call);
+            Ok(())
+        });
+    }
+
+    /// The same for a change that can come while the Call still runs. Its files come once it is over.
+    fn write_file_after(&mut self, call: CallId) {
+        let copies = self.copies.clone();
+        self.keep(call, FILE.into(), move |store| {
+            if matches!(store.call(call)?.state, CallState::Complete(_)) {
+                copies.add(call);
+            }
             Ok(())
         });
     }

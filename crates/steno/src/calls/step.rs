@@ -1,7 +1,7 @@
 //! What somebody changes on a whiteboard, one small step at a time.
 //!
-//! The owner in the window, Obsidian in the file and a model all change the same board, and nobody waits for the others. So
-//! a change never comes as a whole board, which would take back what the others did. It only says what is different.
+//! The owner and a model change the same board, and neither waits for the other. So a change never comes as a whole board,
+//! which would take back what the other did. It only says what is different.
 use serde_json::{Map, Value, json};
 use steno_notes::Whiteboard;
 
@@ -12,6 +12,10 @@ pub struct Step {
     edges: Vec<Piece>,
     /// The boxes at the ends of those arrows. A new arrow needs both, also when a model took one away meanwhile.
     ends: Vec<Thing>,
+    /// It takes something back, so it gives way to whatever is newer.
+    gives_way: bool,
+    /// What the owner is still typing in, and its text from before.
+    typing: Option<[String; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,7 +28,7 @@ type Thing = Map<String, Value>;
 
 /// The canvas file of a board.
 pub fn file(board: &Whiteboard) -> Value {
-    serde_json::from_str(&board.canvas(str::to_owned)).expect("a canvas is always JSON")
+    serde_json::from_str(&board.canvas()).expect("a canvas is always JSON")
 }
 
 /// The boxes and groups, or the arrows.
@@ -37,21 +41,7 @@ pub fn text<'a>(thing: &'a Thing, field: &str) -> &'a str {
 }
 
 fn list<'a>(file: &'a mut Value, what: &str) -> &'a mut Vec<Value> {
-    let list = &mut file[what];
-    if !list.is_array() {
-        *list = json!([]);
-    }
-    list.as_array_mut().expect("it is one now")
-}
-
-/// Programs write a whole number in more than one way.
-fn is_same(one: Option<&Value>, other: Option<&Value>) -> bool {
-    one == other
-        || matches!((one, other), (Some(one), Some(other)) if one.is_number() && one.as_f64() == other.as_f64())
-}
-
-fn is_alike(one: &Thing, other: &Thing) -> bool {
-    one.keys().chain(other.keys()).all(|field| is_same(one.get(field), other.get(field)))
+    file[what].as_array_mut().expect("a board has both")
 }
 
 impl Piece {
@@ -67,11 +57,7 @@ impl Step {
             let gone = things(before, what).map(|thing| (Some(thing.clone()), find(after, text(thing, "id"))));
             let new = things(after, what).filter(|thing| find(before, text(thing, "id")).is_none());
             let all = gone.chain(new.map(|thing| (None, Some(thing.clone()))));
-            let is_other = |(before, after): &(Option<Thing>, Option<Thing>)| match (before, after) {
-                (Some(before), Some(after)) => !is_alike(before, after),
-                _ => true,
-            };
-            all.filter(is_other).map(|(before, after)| Piece { before, after }).collect()
+            all.filter(|(before, after)| before != after).map(|(before, after)| Piece { before, after }).collect()
         };
         let (nodes, edges) = (pieces("nodes"), pieces("edges"));
         let is_end = |node: &&Thing| {
@@ -82,19 +68,19 @@ impl Step {
         let more = things(before, "nodes").filter(is_end);
         let more: Vec<_> = more.filter(|node| ends.iter().all(|end| text(end, "id") != text(node, "id"))).collect();
         ends.extend(more.into_iter().cloned());
-        Self { nodes, edges, ends }
+        Self { nodes, edges, ends, ..Self::default() }
     }
 
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty() && self.edges.is_empty()
     }
 
-    /// Takes this back. What others changed since stays.
+    /// Takes this back, or does it again after that. What changed since stays.
     pub fn undone(self) -> Self {
         let turn = |pieces: Vec<Piece>| {
             pieces.into_iter().map(|Piece { before, after }| Piece { before: after, after: before }).collect()
         };
-        Self { nodes: turn(self.nodes), edges: turn(self.edges), ends: self.ends }
+        Self { nodes: turn(self.nodes), edges: turn(self.edges), ends: self.ends, gives_way: true, typing: None }
     }
 
     /// Does the same on a board that may look different by now.
@@ -111,22 +97,28 @@ impl Step {
                 let id = piece.id();
                 let there = list(file, what).iter_mut().filter_map(Value::as_object_mut);
                 match (there.into_iter().find(|thing| text(thing, "id") == id), &piece.before, &piece.after) {
-                    (_, _, None) => list(file, what).retain(|thing| thing["id"] != id),
+                    (None, _, None) => {}
+                    (Some(there), before, None) => {
+                        if !self.gives_way || before.as_ref() == Some(there) {
+                            list(file, what).retain(|thing| thing["id"] != id);
+                        }
+                    }
                     (None, before, Some(after)) => {
                         // Somebody took a box away that was only moved here. That has nothing of the owner in it.
                         let only_moved = before.as_ref().is_some_and(|before| {
-                            let rest =
-                                after.keys().chain(before.keys()).filter(|field| !["x", "y"].contains(&&***field));
-                            rest.into_iter().all(|field| is_same(before.get(field), after.get(field)))
+                            let mut rest = after.keys().filter(|field| !["x", "y"].contains(&&***field));
+                            rest.all(|field| before.get(field) == after.get(field))
                         });
-                        add(file, what, (!only_moved).then_some(after));
+                        let is_newer = self.gives_way && before.is_some();
+                        add(file, what, (!only_moved && !is_newer).then_some(after));
                     }
                     (Some(there), before, Some(after)) => {
                         let nothing = Thing::new();
                         let before = before.as_ref().unwrap_or(&nothing);
                         for field in before.keys().chain(after.keys()) {
+                            let is_newer = self.gives_way && there.get(field) != before.get(field);
                             match after.get(field) {
-                                now if is_same(before.get(field), now) => {}
+                                now if is_newer || before.get(field) == now => {}
                                 Some(now) => drop(there.insert(field.clone(), now.clone())),
                                 None => drop(there.remove(field)),
                             }
@@ -144,7 +136,37 @@ impl Step {
     pub fn apply_to(&self, board: &mut Whiteboard) -> steno_notes::Result<()> {
         let mut file = file(board);
         self.apply(&mut file);
-        board.edit(&file.to_string(), str::to_owned)
+        board.edit(&file.to_string(), self.typing.clone())
+    }
+}
+
+/// One edit of a text, from its first letter to its last. Every letter goes to the Engine at once, and all of them together
+/// are one thing to undo.
+pub struct Typing {
+    pub id: String,
+    before: String,
+    /// All of it so far.
+    all: Option<Step>,
+}
+
+impl Typing {
+    pub fn new(id: &str, before: &str) -> Self {
+        Self { id: id.into(), before: before.into(), all: None }
+    }
+
+    /// What the text in the field changes on the board as it is now.
+    pub fn types(&mut self, file: &Value, words: &str) -> Step {
+        let mut before = file.clone();
+        // From the beginning, so a box that needs less room again gets its old size.
+        self.all.take().into_iter().for_each(|all| all.undone().apply(&mut before));
+        let after = owner::writes(&before, &self.id, words);
+        self.all = Some(Step::between(&before, &after));
+        Step { typing: Some([self.id.clone(), self.before.clone()]), ..Step::between(file, &after) }
+    }
+
+    /// All of it as one step, when they typed at all. The Engine still has to hear that they are done, with an empty step.
+    pub fn done(self) -> Option<Step> {
+        self.all
     }
 }
 
@@ -172,26 +194,53 @@ pub mod owner {
         ids.iter().fold(file.clone(), |file, id| {
             changed(&file, "nodes", id, |node| {
                 for (field, by) in ["x", "y"].into_iter().zip(by) {
-                    let now = node.get(field).and_then(Value::as_f64).unwrap_or(0.) as i64;
-                    node.insert(field.into(), (now + by).into());
+                    node.insert(field.into(), (number(node, field) + by).into());
                 }
             })
         })
     }
 
-    /// Writes in a box or on an arrow, or gives a group another name. A box grows with its text.
+    fn number(thing: &Thing, field: &str) -> i64 {
+        thing.get(field).and_then(Value::as_i64).unwrap_or_default()
+    }
+
+    /// Left, top, right and bottom.
+    fn sides(thing: &Thing) -> [i64; 4] {
+        let [x, y, width, height] = ["x", "y", "width", "height"].map(|field| number(thing, field));
+        [x, y, x + width, y + height]
+    }
+
+    /// Writes in a box or on an arrow, or gives a group another name. A box grows with its text, and the groups around it
+    /// grow with the box.
     pub fn writes(file: &Value, id: &str, words: &str) -> Value {
-        let file = changed(file, "nodes", id, |node| {
-            let is_group = text(node, "type") == "group";
-            node.insert(if is_group { "label" } else { "text" }.into(), words.into());
-            let height = node.get("height").and_then(Value::as_f64).unwrap_or(0.) as i64;
-            if !is_group && Whiteboard::height(words) > height {
-                node.insert("height".into(), Whiteboard::height(words).into());
-            }
+        let Some(node) = things(file, "nodes").find(|node| text(node, "id") == id) else {
+            return changed(file, "edges", id, |edge| match words {
+                "" => drop(edge.remove("label")),
+                words => drop(edge.insert("label".into(), words.into())),
+            });
+        };
+        if text(node, "type") == "group" {
+            return changed(file, "nodes", id, |group| drop(group.insert("label".into(), words.into())));
+        }
+        let [left, top, right, bottom] = sides(node);
+        let height = Whiteboard::height(words).max(bottom - top);
+        let after = changed(file, "nodes", id, |node| {
+            node.extend([("text".into(), words.into()), ("height".into(), height.into())]);
         });
-        changed(&file, "edges", id, |edge| match words {
-            "" => drop(edge.remove("label")),
-            words => drop(edge.insert("label".into(), words.into())),
+        let holds = |group: &&Thing| {
+            let [x, y, end, low] = sides(group);
+            text(group, "type") == "group" && x <= left && y <= top && right <= end && bottom <= low
+        };
+        let mut around: Vec<_> = things(file, "nodes").filter(holds).collect();
+        around.sort_by_key(|group| number(group, "height"));
+        let mut low = top + height;
+        around.into_iter().fold(after, |file, group| {
+            // One that was too tight already only has to hold the box.
+            let room = Whiteboard::PAD.min(sides(group)[3] - bottom);
+            low = sides(group)[3].max(low + room);
+            changed(&file, "nodes", text(group, "id"), |group| {
+                group.insert("height".into(), (low - number(group, "y")).into());
+            })
         })
     }
 
@@ -295,25 +344,110 @@ mod tests {
         ["x", "y"].map(|field| thing[field].as_f64().unwrap() as i64)
     }
 
-    /// The owner works in the window and in Obsidian, with what they saw last, while a model answers and nothing arrives at
-    /// once. All that they did stays, all that they took back is gone, and nobody loses what a model did meanwhile.
+    fn board(nodes: Value, edges: Value) -> Value {
+        json!({ "nodes": nodes, "edges": edges })
+    }
+
+    fn a_box(id: &str, words: &str, [x, y, width, height]: [i64; 4]) -> Value {
+        json!({ "id": id, "type": "text", "text": words, "x": x, "y": y, "width": width, "height": height })
+    }
+
+    fn group(id: &str, [x, y, width, height]: [i64; 4]) -> Value {
+        json!({ "id": id, "type": "group", "label": id, "x": x, "y": y, "width": width, "height": height })
+    }
+
+    fn heights(file: &Value) -> Vec<i64> {
+        things(file, "nodes").map(|node| node["height"].as_i64().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_group_grows_with_the_text_in_it_and_both_get_their_old_size_back() {
+        let nodes = json!([
+            group("outer", [-30, -30, 380, 500]),
+            group("inner", [0, 0, 320, 120]),
+            group("other", [900, 0, 320, 120]),
+            a_box("a", "Shop", [30, 30, 260, 60]),
+        ]);
+        let mut file = board(nodes, json!([]));
+        let before = file.clone();
+        let long = "A long text that needs more than one line in its box, and then some more lines after that one";
+        let height = Whiteboard::height(long);
+        let mut typing = Typing::new("a", "Shop");
+        for words in ["A", long, "A long text that needs more than one line", long] {
+            typing.types(&file, words).apply(&mut file);
+            let height = Whiteboard::height(words);
+            assert_eq!(heights(&file), [500, height + 60, 120, height], "{words}");
+        }
+        assert!(height > 100);
+        let all = typing.done().unwrap();
+        let undone = all.undone();
+        undone.apply(&mut file);
+        assert_eq!(file, before);
+        undone.undone().apply(&mut file);
+        assert_eq!(heights(&file), [500, height + 60, 120, height]);
+    }
+
+    /// The model goes on while the owner thinks about it.
+    #[test]
+    fn undo_leaves_what_is_newer() {
+        let nodes = json!([group("g", [0, 0, 320, 120]), a_box("a", "Shop", [30, 30, 260, 60])]);
+        let before = board(nodes, json!([{ "id": "e", "fromNode": "a", "toNode": "b", "label": "order" }]));
+        let mut before = before;
+        before["nodes"].as_array_mut().unwrap().push(a_box("b", "Mail", [900, 0, 260, 60]));
+        let long = "A long text that needs more than one line in its box";
+        let wrote = owner::writes(&before, "a", long);
+        let undone = |after: &Value| Step::between(&before, after).undone();
+
+        // Another box came into the group, so that is higher than the owner's text made it.
+        let mut now = wrote.clone();
+        now["nodes"][0]["height"] = 400.into();
+        undone(&wrote).apply(&mut now);
+        assert_eq!((heights(&now), &now["nodes"][1]["text"]), (vec![400, 60, 60], &json!("Shop")));
+        // A text that somebody changed after the owner did.
+        let mut now = wrote.clone();
+        now["nodes"][1]["text"] = "Till".into();
+        undone(&wrote).apply(&mut now);
+        assert_eq!(now["nodes"][1]["text"], "Till");
+        // A box that they moved and that has a new place since, or is gone.
+        let moved = owner::moves(&before, &["b".into()], [10, 10]);
+        let mut now = moved.clone();
+        now["nodes"][2]["x"] = 5.into();
+        undone(&moved).apply(&mut now);
+        assert_eq!((&now["nodes"][2]["x"], &now["nodes"][2]["y"]), (&json!(5), &json!(0)));
+        let mut now = owner::deletes(&wrote, "a");
+        undone(&wrote).apply(&mut now);
+        assert!(find(&now, "a").is_none());
+        // A box that they added, with a text since.
+        let added = owner::adds_box(&before, "c", [0, 700]);
+        let mut now = owner::writes(&added, "c", "Bank");
+        undone(&added).apply(&mut now);
+        assert!(find(&now, "c").is_some());
+        // One that they deleted, and that is there again.
+        let deleted = owner::deletes(&before, "e");
+        let mut now = before.clone();
+        now["edges"][0]["label"] = "bill".into();
+        let again = now.clone();
+        undone(&deleted).apply(&mut now);
+        assert_eq!(now, again);
+    }
+
+    /// The owner works in the window with what they saw last, while a model answers and nothing arrives at once. All that they
+    /// did stays, all that they took back is gone, and nobody loses what a model did meanwhile.
     #[test]
     fn whatever_comes_in_between_what_the_owner_did_stays() {
         let (mut answers, mut undone, mut late) = (0, 0, 0);
         for seed in 0..400 {
             let mut random = Random(seed);
             let mut board = Whiteboard::new("a plan");
-            // Two places where the owner works, each with what it shows. The second is a file.
-            let mut shown = [file(&board), file(&board)];
-            let mut base = file(&board);
+            let mut shown = file(&board);
             let mut on_the_way: VecDeque<Step> = VecDeque::new();
-            let mut done: Vec<(Step, BTreeMap<String, Wanted>)> = Vec::new();
+            // With what they wanted before that.
+            let mut done: Vec<(Step, BTreeMap<String, Option<Wanted>>)> = Vec::new();
             let mut wanted: BTreeMap<String, Wanted> = BTreeMap::new();
             // What the model made, until somebody takes it away.
             let mut made: Vec<String> = Vec::new();
-            let mut is_window = true;
             for round in 1..60 {
-                let view = shown[usize::from(!is_window)].clone();
+                let view = shown.clone();
                 let (boxes, edges) = (ids(&view, "nodes", "text"), ids(&view, "edges", ""));
                 let new = format!("mine-{round}");
                 let mut wants = BTreeMap::new();
@@ -365,21 +499,18 @@ mod tests {
                         }
                         after
                     }),
-                    // They take back the last thing that they did in the window.
-                    7 if is_window => done.pop().map(|(step, before)| {
+                    // They take back the last thing that they did.
+                    7 => done.pop().map(|(step, before)| {
                         let step = step.undone();
-                        let mut after = shown[0].clone();
-                        step.apply(&mut after);
+                        step.apply(&mut shown);
                         for (id, before) in before {
-                            wanted.entry(id).or_default().then(before);
-                        }
-                        // An arrow that comes back brings a box along that they deleted in the other place.
-                        for edge in things(&after, "edges") {
-                            for end in ["fromNode", "toNode"] {
-                                wanted.entry(text(edge, end).into()).or_default().is_there = None;
+                            let is_mine = id.starts_with("mine");
+                            assert!(!is_mine || before.is_some() || find(&shown, &id).is_none(), "{id}: {shown:#}");
+                            match before {
+                                Some(before) => drop(wanted.insert(id, before)),
+                                None => drop(wanted.remove(&id)),
                             }
                         }
-                        shown[0] = after;
                         on_the_way.push_back(step);
                         undone += 1;
                         view.clone()
@@ -411,21 +542,11 @@ mod tests {
                 };
                 if let Some(after) = after.filter(|after| *after != view) {
                     let step = Step::between(&view, &after);
-                    // Only what this changed comes back, and all of what it took away.
-                    let before = wants.iter().map(|(id, wants)| {
-                        let (now, is_gone) = (find(&view, id), wants.is_there == Some(false));
-                        let words = now.filter(|_| is_gone || wants.words.is_some()).map(words);
-                        let place = now.filter(|now| is_gone || wants.place.is_some() && now.contains_key("x"));
-                        let place = place.filter(|now| now.contains_key("x")).map(place_of);
-                        (id.clone(), Wanted { is_there: Some(now.is_some()), words, place })
-                    });
-                    let before = before.collect();
+                    let before = wants.keys().map(|id| (id.clone(), wanted.get(id).cloned())).collect();
                     wants.into_iter().for_each(|(id, new)| wanted.entry(id).or_default().then(new));
-                    shown[usize::from(!is_window)] = after;
-                    if is_window {
-                        done.push((step.clone(), before));
-                        on_the_way.push_back(step);
-                    }
+                    shown = after;
+                    done.push((step.clone(), before));
+                    on_the_way.push_back(step);
                 }
 
                 // Some of it arrives.
@@ -436,14 +557,8 @@ mod tests {
                 }
                 late += on_the_way.len();
                 if random.below(3) == 0 && on_the_way.is_empty() {
-                    // The file is read before it is written again.
-                    let step = Step::between(&base, &shown[1]);
-                    step.apply_to(&mut board).unwrap();
-                    base = file(&board);
-                    shown = [base.clone(), base.clone()];
-                    // Nobody works in both at the same moment.
-                    is_window = random.below(4) > 0;
-                    let now = &shown[0];
+                    shown = file(&board);
+                    let now = &shown;
                     let told = format!("seed {seed}, round {round}: {now:#}");
                     for (id, Wanted { words: text, place: at, is_there }) in &wanted {
                         let there = find(now, id);

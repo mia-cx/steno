@@ -39,10 +39,6 @@ struct Real {
 }
 
 impl Parts for Real {
-    fn inbox(&self) -> std::sync::mpsc::Sender<Input> {
-        std::sync::mpsc::channel().0
-    }
-
     fn time(&self) -> SystemTime {
         self.mac.time()
     }

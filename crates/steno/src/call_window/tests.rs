@@ -12,6 +12,7 @@ use crate::{
 };
 use core::prelude::v1::test;
 use gpui_kit::test::{TestEventExt, TestWindowExt};
+use serde_json::json;
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
@@ -20,11 +21,11 @@ use steno_core::transcript::{SourceId, Turn, TurnChange, Update};
 use steno_notes::Kind;
 use steno_store::CallId;
 
-struct Screen {
+pub struct Screen {
     hands: Hands,
     call: CallId,
     view: Entity<CallWindow>,
-    page: Entity<Page>,
+    pub page: Entity<Page>,
 }
 
 impl std::ops::Deref for Screen {
@@ -50,7 +51,7 @@ fn hold(action: Action) -> Option<Action> {
     })
 }
 
-fn screen(scene: &str, cx: &mut TestAppContext) -> Screen {
+pub fn screen(scene: &str, cx: &mut TestAppContext) -> Screen {
     cx.update(|cx| {
         gpui_kit::init(cx);
         look::apply(cx);
@@ -430,6 +431,41 @@ fn the_keyboard_changes_a_whiteboard_and_takes_it_back(cx: &mut TestAppContext) 
     assert_eq!(on_board(&shown, cx).len(), count + 1);
 }
 
+/// Every letter is saved at once, and a model only ever hears of the text from before and the one from after.
+#[gpui_kit::test]
+fn letters_on_the_way_are_no_changes_of_a_whiteboard(cx: &mut TestAppContext) {
+    let shown = board(cx);
+    let kept = |cx: &TestAppContext| serde_json::to_value(shown.page(cx).papers[0].sheet.board().unwrap()).unwrap();
+    let write = |cx: &mut TestAppContext| {
+        shown.tab_to(RAIN, cx);
+        shown.press("enter", cx);
+        shown.press("cmd-a", cx);
+        for letter in ["S", "n", "o", "w"] {
+            shown.step(cx, |window, cx| window.input(letter, cx));
+        }
+    };
+    let before = on_board(&shown, cx);
+    write(cx);
+    assert!(place(&shown, "Snow", cx).is_some());
+    assert_eq!((&kept(cx)["removed"], &kept(cx)["typing"][1]), (&json!([]), &json!(RAIN)));
+    shown.press("escape", cx);
+    assert_eq!((&kept(cx)["removed"], &kept(cx)["typing"]), (&json!([RAIN]), &json!(null)));
+    shown.press("cmd-z", cx);
+    assert_eq!(on_board(&shown, cx), before);
+
+    // Whoever closes the window is done too.
+    write(cx);
+    HELD.set(Some(Vec::new()));
+    let Screen { hands, view, .. } = shown;
+    drop(view);
+    cx.update(|cx| cx.global_mut::<Running>().calls.clear());
+    cx.update_window(hands.0, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    let held = HELD.take().unwrap();
+    let is_end = |action: &Action| matches!(action, Action::Call(Wish::EditBoard(_, _, step)) if **step == step::Step::default());
+    assert!(held.iter().any(is_end));
+}
+
 #[gpui_kit::test]
 fn the_mouse_moves_boxes_and_draws_arrows(cx: &mut TestAppContext) {
     let shown = board(cx);
@@ -522,6 +558,32 @@ fn an_older_board_from_the_engine_takes_nothing_back(cx: &mut TestAppContext) {
         assert_eq!(bounds(&shown, TAP, cx), moved);
     }
     assert_eq!(place(&shown, TAP, cx), Some([start[0] + 200, start[1]]));
+}
+
+/// Whoever works with the keyboard goes on beside a box that a model or they themselves took away.
+#[gpui_kit::test]
+fn the_keyboard_goes_to_the_nearest_box_when_its_own_is_gone(cx: &mut TestAppContext) {
+    let shown = board(cx);
+    let focused = |cx: &mut TestAppContext| {
+        let all = shown.elements(cx);
+        all.iter()
+            .filter(|it| has_focus(it) && is_control(it))
+            .filter_map(|it| it.label().map(str::to_owned))
+            .next_back()
+    };
+    shown.tab_to(RAIN, cx);
+    let mut paper = shown.page(cx).papers[0].clone();
+    let Sheet::Board(whiteboard) = &mut paper.sheet else { panic!("a whiteboard") };
+    let file = step::file(whiteboard);
+    let rain = step::things(&file, "nodes").find(|node| step::text(node, "text") == RAIN).unwrap();
+    let gone = step::owner::deletes(&file, step::text(rain, "id"));
+    step::Step::between(&file, &gone).apply_to(whiteboard).unwrap();
+    shown.change(Change::Paper(paper), cx);
+    shown.step(cx, |_, _| {});
+    assert_eq!(focused(cx).as_deref(), Some("Two barrels, 200 litres each"));
+    shown.press("backspace", cx);
+    shown.step(cx, |_, _| {});
+    assert_eq!(focused(cx).as_deref(), Some("Pump on a timer"));
 }
 
 #[gpui_kit::test]

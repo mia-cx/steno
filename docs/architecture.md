@@ -61,9 +61,9 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 
 ## Whiteboards
 
-- The owner in the window, Obsidian in the file and a model change the same board, and nobody waits for the others. So a change never travels as a whole board. It only says which boxes, groups and arrows are different, with how they were.
-- The file of a whiteboard is read before it is written. What somebody changed there goes to the board first. A file that is empty or half written is no change, and stays as it is until it is whole.
-- To write it, the new file changes places with the old one in one step, and the old one is read once more. When somebody was faster, the two change back.
+- The owner and a model change the same board, and neither waits for the other. So a change never travels as a whole board. It only says which boxes, groups and arrows are different, with how they were. Undo gives way to whatever is newer.
+- Every letter is saved at once, but a text only counts as changed when the owner is done with it. Until then a model sees the text from before.
+- The `.canvas` file is a copy, as the Markdown file of a Call is. Steno never reads the board from it, and leaves a file alone for good once somebody changed it.
 
 ## Private text
 

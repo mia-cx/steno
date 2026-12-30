@@ -55,7 +55,7 @@ impl Sheet {
     pub fn text(&self) -> String {
         match self {
             Self::Document(draft) => draft.text(),
-            Self::Board(board) => board.canvas(str::to_owned),
+            Self::Board(board) => board.canvas(),
         }
     }
 

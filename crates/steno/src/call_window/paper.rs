@@ -47,12 +47,25 @@ impl PaperPane {
         self.page.read(cx).papers.iter().find(|paper| paper.name == self.name)
     }
 
+    /// What the owner sees of it. The Engine gets the last letters a moment later.
+    fn text(&self, cx: &App) -> String {
+        match &self.editor {
+            Some((editor, _)) => editor.read(cx).value().to_string(),
+            None => self.paper(cx).map(|paper| paper.sheet.text()).unwrap_or_default(),
+        }
+    }
+
+    /// The same as macOS lays it out for paper.
+    fn for_paper(&self, cx: &App) -> String {
+        html(&self.text(cx))
+    }
+
     fn heading(&self) -> SharedString {
         self.name.trim_end_matches(".md").to_owned().into()
     }
 
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.paper(cx).map(|paper| paper.sheet.text()).unwrap_or_default();
+        let text = self.text(cx);
         let editor = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         // Every change is kept at once, so closing the window loses nothing.
@@ -67,7 +80,7 @@ impl PaperPane {
     }
 
     fn save_pdf(&mut self, cx: &mut Context<Self>) {
-        let Some(html) = self.paper(cx).map(|paper| html(&paper.sheet.text())) else { return };
+        let html = self.for_paper(cx);
         let home = std::env::home_dir().unwrap_or_default();
         let path = cx.prompt_for_new_path(&home, Some(&format!("{}.pdf", self.heading())));
         cx.spawn(async move |this, cx| {
@@ -84,7 +97,7 @@ impl PaperPane {
 
     fn controls(&self, cx: &mut Context<Self>) -> Option<Div> {
         let paper = self.paper(cx)?;
-        let (look, text) = (Look::of(cx), paper.sheet.text());
+        let (look, text) = (Look::of(cx), self.text(cx));
         let is_writing = matches!(paper.work, Work::Waits | Work::Runs);
         let button = |id: &'static str, label| Button::new(id).xsmall().text_size(px(BODY)).label(label);
         let edit = match self.editor {
@@ -115,17 +128,14 @@ impl PaperPane {
     }
 }
 
-/// The document as macOS lays it out for paper. Pictures stay out, because loading one would tell its server something.
+/// Pictures stay out, because loading one would tell its server something.
 fn html(text: &str) -> String {
     let constructs = markdown::Constructs { label_start_image: false, ..markdown::Constructs::gfm() };
     let options = markdown::Options {
         parse: markdown::ParseOptions { constructs, ..markdown::ParseOptions::gfm() },
         ..markdown::Options::gfm()
     };
-    let body = markdown::to_html_with_options(text, &options).expect("only MDX can be wrong");
-    let style = "body { font: 12px -apple-system } h1 { font-size: 20px } h2 { font-size: 16px } h3 { font-size: 13px }
-        code, pre { font: 11px Menlo } td, th { border: 1px solid #999; padding: 4px }";
-    format!("<meta charset='utf-8'><style>{style}</style>{body}")
+    markdown::to_html_with_options(text, &options).expect("only MDX can be wrong")
 }
 
 impl EventEmitter<PanelEvent> for PaperPane {}
@@ -170,7 +180,24 @@ impl Render for PaperPane {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Running, call_window::tests::screen};
     use core::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn a_pdf_has_the_letters_that_the_engine_does_not_have_yet(cx: &mut TestAppContext) {
+        let shown = screen("call-draft", cx);
+        shown.step(cx, |window, cx| {
+            let (steno, page) = (cx.global::<Running>().steno.clone(), shown.page.clone());
+            let name = page.read(cx).papers[0].name.clone();
+            let pane = cx.new(|cx| PaperPane::new(steno, page, name, cx));
+            pane.update(cx, |pane, cx| {
+                pane.edit(window, cx);
+                let (editor, _) = pane.editor.as_ref().unwrap();
+                editor.update(cx, |editor, cx| editor.set_value("Bring *gloves*", window, cx));
+                assert!(pane.for_paper(cx).contains("Bring <em>gloves</em>"), "{}", pane.for_paper(cx));
+            });
+        });
+    }
 
     /// macOS loads whatever this names, so it may name nothing.
     #[test]

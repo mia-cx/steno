@@ -393,7 +393,7 @@ fn a_whiteboard_grows_during_the_call_and_hides_names_from_a_service() {
     let before = step::file(&board);
     let id = step::text(step::things(&before, "nodes").next().unwrap(), "id").to_owned();
     let after = step::owner::writes(&before, &id, "Friday at ten");
-    room.wish(Wish::EditBoard(call, "who does what.canvas".into(), step::Step::between(&before, &after)));
+    room.wish(Wish::EditBoard(call, "who does what.canvas".into(), step::Step::between(&before, &after).into()));
     room.talk("", "and then lunch on friday with the team ... ... ...", "");
     room.wait(seconds(60));
     room.talk("at ten on friday ... ... ...", "", "");
@@ -409,8 +409,48 @@ fn a_whiteboard_grows_during_the_call_and_hides_names_from_a_service() {
     assert_eq!(on_board(&room.page(call)), ["Friday at ten", "Pieter Jansen", "Lunch"]);
 }
 
+/// Nobody can tell that the first 15 digits are private, so a service may not get those either.
 #[test]
-fn a_whiteboard_and_its_file_follow_each_other() {
+fn a_card_number_that_the_owner_types_on_a_whiteboard_goes_to_no_service() {
+    const CARD: &str = "4111 1111 1111 1111";
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.settings.hides = vec![steno_redact::Kind::Card];
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Board(call, "who does what".into()));
+    let shown = |room: &Room| step::file(room.seen.as_ref().unwrap().papers[0].sheet.board().unwrap());
+    let id = step::text(step::things(&shown(&room), "nodes").next().unwrap(), "id").to_owned();
+    let asked = |room: &mut Room| -> Vec<String> {
+        room.fake().asked.iter().filter(|text| text.contains("who does what")).cloned().collect()
+    };
+    let before = asked(&mut room).len();
+    let mut typing = step::Typing::new(&id, "Friday");
+    for end in 1..=CARD.len() {
+        let step = typing.types(&shown(&room), &CARD[..end]);
+        room.wish(Wish::EditBoard(call, "who does what.canvas".into(), step.into()));
+        // The model goes on during that.
+        if end % 5 == 0 {
+            room.talk("", "and then lunch on friday with the team ... ... ...", "");
+            room.wait(seconds(60));
+        }
+    }
+    assert!(asked(&mut room).len() > before);
+    room.wish(Wish::EditBoard(call, "who does what.canvas".into(), Box::default()));
+    room.talk("at ten on friday ... ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert_eq!(on_board(&room.page(call))[0], CARD);
+    let asked = asked(&mut room);
+    assert!(asked.last().unwrap().contains("[payment card 1]"), "{asked:#?}");
+    assert!(asked.iter().all(|text| !text.contains("41")), "{asked:#?}");
+}
+
+#[test]
+fn a_whiteboard_gets_a_file_once_its_call_is_over() {
     let mut room = Room::new();
     let folder = tempfile::tempdir().unwrap();
     room.settings.folder = Some(folder.path().into());
@@ -422,44 +462,23 @@ fn a_whiteboard_and_its_file_follow_each_other() {
     room.talk("", "we meet on friday ... ... ...", "");
     room.wish(Wish::Board(call, "the plan".into()));
     room.write_files();
-    let file = || {
-        let all = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().path());
-        all.into_iter().find(|path| path.extension().is_some_and(|end| end == "canvas")).expect("a canvas")
-    };
-    let path = file();
-    let seen = |room: &Room| on_board(room.seen.as_ref().unwrap());
-    let text = fs::read_to_string(&path).unwrap();
-    assert!(text.contains("Friday"), "{text}");
-
-    // A half-written file is no change, and nothing is written over it.
-    let changed = text.replace("Friday", "Friday in Obsidian");
-    for half in ["", &changed[..changed.len() / 2]] {
-        fs::write(&path, half).unwrap();
-        room.talk("", "and then lunch on friday with the team ... ... ...", "");
-        room.wait(seconds(60));
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(fs::read_to_string(&path).unwrap(), half);
-        assert_eq!(seen(&room)[0], "Friday");
-    }
-    // The model added something meanwhile. Now the file is whole, so both get what they miss.
-    fs::write(&path, &changed).unwrap();
-    room.read_files();
-    assert_eq!(seen(&room), ["Friday in Obsidian", "Lunch"]);
-    room.write_files();
-    let text = fs::read_to_string(&path).unwrap();
-    assert!(text.contains("Friday in Obsidian") && text.contains("Lunch"), "{text}");
-
-    // Somebody changed it while Steno was gone.
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0, "as with its Markdown file");
     room.wish(Wish::Stop);
     room.wait(seconds(10));
     room.write_files();
-    room.calls = None;
-    fs::write(&path, fs::read_to_string(&path).unwrap().replace("Lunch", "Late lunch")).unwrap();
-    room.start();
-    room.wish(Wish::Open(call));
-    room.read_files();
-    assert_eq!(on_board(&room.page(call)), ["Friday in Obsidian", "Late lunch"]);
-    assert_eq!(file(), path);
+    let canvas = || {
+        let all = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().path());
+        let path = all.into_iter().find(|path| path.extension().is_some_and(|end| end == "canvas"));
+        fs::read_to_string(path.expect("a canvas")).unwrap()
+    };
+    assert!(canvas().contains("Friday"));
+    // The owner goes on with it afterwards.
+    let board = step::file(room.page(call).papers[0].sheet.board().unwrap());
+    let id = step::text(step::things(&board, "nodes").next().unwrap(), "id").to_owned();
+    let after = step::owner::writes(&board, &id, "Saturday");
+    room.wish(Wish::EditBoard(call, "the plan.canvas".into(), step::Step::between(&board, &after).into()));
+    room.write_files();
+    assert!(canvas().contains("Saturday"));
 }
 
 #[test]

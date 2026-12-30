@@ -8,7 +8,6 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
-        mpsc::{Receiver, Sender, channel},
     },
     time::UNIX_EPOCH,
 };
@@ -25,8 +24,6 @@ pub type Once<T> = Box<dyn FnOnce(&T)>;
 
 pub struct Fake {
     pub answers: VecDeque<Input>,
-    /// What comes from the thread that writes files.
-    beside: (Sender<Input>, Receiver<Input>),
     pub time: SystemTime,
     /// The clock of the recording, in nanoseconds.
     clock: Arc<AtomicU64>,
@@ -127,10 +124,6 @@ impl Fake {
 }
 
 impl Parts for Fake {
-    fn inbox(&self) -> Sender<Input> {
-        self.beside.0.clone()
-    }
-
     fn time(&self) -> SystemTime {
         let happens = self.happens.take().and_then(|(left, act)| match left {
             0 => Some(act),
@@ -362,7 +355,6 @@ impl Room {
             happens: RefCell::default(),
             gate: gate.clone(),
             answers: VecDeque::new(),
-            beside: channel(),
             time: self.time(),
             clock: self.clock.clone(),
             knows_people: true,
@@ -459,12 +451,6 @@ impl Room {
     /// Files are written beside the Calls, so a test waits until they are there.
     pub fn write_files(&self) {
         self.calls.as_ref().expect("the app runs").desk.copies.finish(Duration::from_secs(5));
-    }
-
-    /// Somebody changed a file, and the thread that looks at them says so.
-    pub fn read_files(&mut self) {
-        let news = self.fake().beside.1.recv_timeout(Duration::from_secs(5)).expect("a change");
-        self.send(news);
     }
 
     /// The text model answers everything that waits.
