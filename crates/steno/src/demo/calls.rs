@@ -215,7 +215,7 @@ fn board(work: Work) -> Paper {
     let request = board.next(&call, &Notes::default()).expect("something was said");
     board.take(&request, &answer).expect("a good answer");
     let name = "how the water gets to the beds.canvas".into();
-    Paper { name, sheet: Sheet::Board(board), hidden: Vec::new(), work, steps: 0 }
+    Paper { name, sheet: Sheet::Board(Box::new(board)), hidden: Vec::new(), work, steps: 0 }
 }
 
 const MAIL: &str = "# The garden\n\nHi Sam,\n\nThis is what we decided:\n\n- The beds go **along the wall**, so the path stays free.\n- I order larch for three beds before Friday.\n- The pond waits until next year.\n\nCould you keep track of the sun in that corner every weekend?\n";
@@ -283,7 +283,7 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
         }
         "board" | "drawing" => {
             page = garden(CallId(1), "Garden plans");
-            let empty = Sheet::Board(Whiteboard::new(""));
+            let empty = Sheet::Board(Box::default());
             page.papers = vec![match moment {
                 "-board" => board(Work::Done),
                 _ => Paper { sheet: empty, ..board(Work::Runs) },

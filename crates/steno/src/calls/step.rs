@@ -119,7 +119,7 @@ impl Step {
                                 after.keys().chain(before.keys()).filter(|field| !["x", "y"].contains(&&***field));
                             rest.into_iter().all(|field| is_same(before.get(field), after.get(field)))
                         });
-                        add(file, what, Some(after).filter(|_| !only_moved));
+                        add(file, what, (!only_moved).then_some(after));
                     }
                     (Some(there), before, Some(after)) => {
                         let nothing = Thing::new();
@@ -321,7 +321,7 @@ mod tests {
                     0 => random.one_of(&boxes).map(|id| {
                         let by = [random.below(400) as i64 - 200, random.below(400) as i64 - 200];
                         let after = owner::moves(&view, std::slice::from_ref(&id), by);
-                        let place = Some(place_of(find(&after, &id).unwrap())).filter(|_| by != [0, 0]);
+                        let place = (by != [0, 0]).then(|| place_of(find(&after, &id).unwrap()));
                         wants.insert(id, Wanted { place, ..Wanted::default() });
                         after
                     }),

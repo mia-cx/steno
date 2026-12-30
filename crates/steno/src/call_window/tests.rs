@@ -446,6 +446,14 @@ fn the_mouse_moves_boxes_and_draws_arrows(cx: &mut TestAppContext) {
     shown.step(cx, |window, cx| window.drag(seen.center(), seen.center() + point(px(1.), px(1.)), cx));
     assert_eq!(place(&shown, TAP, cx), Some(now));
 
+    // A group takes along what was in it, and nothing that it comes across.
+    let (shed, rain) = (bounds(&shown, "Shed", cx).center(), place(&shown, RAIN, cx).unwrap());
+    shown.step(cx, |window, cx| window.drag(shed, seen.center() - point(px(20.), px(20.)), cx));
+    assert_ne!(place(&shown, RAIN, cx), Some(rain));
+    assert_eq!(place(&shown, TAP, cx), Some(now));
+    shown.press("cmd-z", cx);
+    assert_eq!(place(&shown, RAIN, cx), Some(rain));
+
     let count = on_board(&shown, cx).len();
     let pond = bounds(&shown, "Pond waits until next year", cx);
     let handle = point(seen.center().x, seen.bottom() + px(4.));

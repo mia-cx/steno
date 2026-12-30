@@ -43,13 +43,13 @@ impl Kept {
     fn new(paper: &Paper) -> Self {
         let (draft, board) = match paper.sheet.clone() {
             Sheet::Document(draft) => (Some(draft), None),
-            Sheet::Board(board) => (None, Some(board)),
+            Sheet::Board(board) => (None, Some(*board)),
         };
         Self { draft, board, hidden: paper.hidden.clone() }
     }
 
     pub fn paper(self, name: String) -> Option<Paper> {
-        let sheet = self.draft.map(Sheet::Document).or(self.board.map(Sheet::Board))?;
+        let sheet = self.draft.map(Sheet::Document).or(self.board.map(|board| Sheet::Board(Box::new(board))))?;
         Some(Paper { name, sheet, hidden: self.hidden, work: Work::Done, steps: 0 })
     }
 }
@@ -62,7 +62,7 @@ impl Papers {
 
     /// Starts a whiteboard, such as "how the servers are connected".
     pub fn draw<P: Parts>(&mut self, call: CallId, asked: &str, desk: &mut Desk<P>) {
-        self.add(call, asked, Sheet::Board(Whiteboard::new(asked.trim())), ".canvas", desk);
+        self.add(call, asked, Sheet::Board(Box::new(Whiteboard::new(asked.trim()))), ".canvas", desk);
     }
 
     fn add<P: Parts>(&mut self, call: CallId, asked: &str, sheet: Sheet, end: &str, desk: &mut Desk<P>) {

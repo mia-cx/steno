@@ -47,7 +47,7 @@ pub struct Paper {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sheet {
     Document(Draft),
-    Board(Whiteboard),
+    Board(Box<Whiteboard>),
 }
 
 impl Sheet {

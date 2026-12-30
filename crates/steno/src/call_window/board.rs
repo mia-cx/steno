@@ -77,17 +77,10 @@ enum Looks {
 
 /// Something that the owner holds with the mouse.
 enum Pull {
-    Move {
-        id: String,
-        from: Spot,
-        by: [i64; 2],
-    },
+    /// A box, or a group with what was in it when they took it.
+    Move { ids: Vec<String>, from: Spot, by: [i64; 2] },
     /// A new arrow, from this side of a box to the pointer.
-    Arrow {
-        from: String,
-        side: Side,
-        to: Spot,
-    },
+    Arrow { from: String, side: Side, to: Spot },
 }
 
 /// The text of one thing, while the owner changes it.
@@ -155,9 +148,7 @@ impl BoardPane {
 
     fn redraw(&mut self, cx: &mut Context<Self>) {
         self.drawing = match &self.pull {
-            Some(Pull::Move { id, by, .. }) => {
-                Drawing::of(&owner::moves(&self.file, &self.drawing.with_inside(id), *by))
-            }
+            Some(Pull::Move { ids, by, .. }) => Drawing::of(&owner::moves(&self.file, ids, *by)),
             _ => Drawing::of(&self.file),
         };
         let all =
@@ -347,9 +338,9 @@ impl BoardPane {
 
     fn drop_it(&mut self, cx: &mut Context<Self>) {
         match self.pull.take() {
-            Some(Pull::Move { id, by, .. }) => {
+            Some(Pull::Move { ids, by, .. }) => {
                 self.redraw(cx);
-                self.change(&owner::moves(&self.file, &self.drawing.with_inside(&id), by), cx);
+                self.change(&owner::moves(&self.file, &ids, by), cx);
             }
             Some(Pull::Arrow { from, side, to }) => {
                 let spot = self.now().to_board(to);
@@ -416,7 +407,8 @@ impl BoardPane {
                     this.pull = None;
                     this.edit(&id, false, window, cx);
                 } else if moves {
-                    this.pull = Some(Pull::Move { id: id.clone(), from: this.spot(event.position), by: [0, 0] });
+                    let (ids, from) = (this.drawing.with_inside(&id), this.spot(event.position));
+                    this.pull = Some(Pull::Move { ids, from, by: [0, 0] });
                 }
             }),
         )
