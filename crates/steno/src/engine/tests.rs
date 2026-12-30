@@ -1406,26 +1406,32 @@ fn a_call_that_goes_on_after_a_start_has_its_models() {
     assert!(settings.notes.is_some());
 }
 
-/// A store of version `4166440`, which the owner has: it only kept the numbers, under another name.
+/// `version_7` is a store that `4166440` made, the version that the owner has. Of its three dictations, the second misses a
+/// part of its text and the third died before it had any.
 #[test]
-fn a_text_that_missed_a_part_in_an_earlier_version_is_made_again() {
-    let mut desk = Desk::new();
-    desk.press();
-    desk.talk("we meet on friday");
-    desk.release();
-    desk.wait(5_000);
-    let entry = desk.world().state.history[0].clone();
-    desk.engine = None;
-    let store = Store::open(&desk.store, &*desk.keys).unwrap();
-    store.save_dictation(DictationId(entry.id as i64), "we meet", "we meet").unwrap();
-    store.set_setting(INCOMPLETE_ONCE, &BTreeSet::from([entry.id as i64])).unwrap();
-    drop(store);
+fn the_store_of_an_earlier_version_goes_on_without_a_loss() {
+    let mut desk = Desk::empty();
+    desk.get_models();
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine/tests/version_7");
+    let recordings = desk.store.join("store/recordings");
+    fs::create_dir_all(&recordings).unwrap();
+    fs::create_dir_all(desk.folder.path().join("keys")).unwrap();
+    fs::copy(old.join("key"), desk.folder.path().join("keys/2e7f16c898ea7db68ad4ee800c50eefd")).unwrap();
+    fs::copy(old.join("steno.db"), desk.store.join("store/steno.db")).unwrap();
+    for sound in fs::read_dir(old.join("recordings")).unwrap() {
+        let sound = sound.unwrap();
+        fs::copy(sound.path(), recordings.join(sound.file_name())).unwrap();
+    }
     desk.start();
     desk.wait(5_000);
-    assert_eq!(desk.world().state.history[0].raw, "we meet on friday");
+    let texts = |desk: &Desk| desk.world().state.history.iter().map(|entry| entry.raw.clone()).collect::<BTreeSet<_>>();
+    let expected = BTreeSet::from(["we meet on friday".to_owned(), "at ten".to_owned()]);
+    assert_eq!((texts(&desk), desk.world().state.history.len()), (expected.clone(), 3));
     let store = Store::open(&desk.store, &*desk.keys).unwrap();
     assert_eq!(store.setting::<BTreeMap<i64, usize>>(INCOMPLETE).unwrap(), Some(BTreeMap::new()));
     assert_eq!(store.setting::<BTreeSet<i64>>(INCOMPLETE_ONCE).unwrap(), Some(BTreeSet::new()));
+    desk.restart();
+    assert_eq!(texts(&desk), expected);
 }
 
 #[test]
