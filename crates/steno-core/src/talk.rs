@@ -75,6 +75,14 @@ pub enum Event<'a> {
         id: Id,
         place: Result<Around, Why>,
     },
+    /// The text goes out now, so Escape can't stop it any more.
+    Writing {
+        id: Id,
+    },
+    /// Escape came in time, so nothing was written and nothing will be.
+    NotWritten {
+        id: Id,
+    },
     /// How writing ended.
     Written {
         id: Id,
@@ -109,6 +117,8 @@ pub struct Press {
 /// The text right beside the cursor, as far as the app tells.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Around {
+    /// Tells this field from every other one. Empty when nobody can tell, and then it is never the same as another.
+    pub field: String,
     pub before: String,
     pub after: String,
 }
@@ -210,16 +220,30 @@ pub enum Action {
     FindPlace {
         id: Id,
     },
-    /// Keep the text. Do this before anything that follows.
+    /// An earlier text went into the same field, so its cursor is somewhere else now. Give the place again with
+    /// [`Event::Place`], if it is that field still.
+    FindPlaceAgain {
+        id: Id,
+    },
+    /// Keep the text. Do this before anything that follows. Without `is_whole`, some of the sound isn't in it.
     Save {
         id: Id,
         raw: String,
         cleaned: String,
+        is_whole: bool,
+    },
+    /// The sound became no text. Keep it for another try.
+    Keep {
+        id: Id,
     },
     /// Write the text at the place of this dictation, once.
     Write {
         id: Id,
         text: String,
+    },
+    /// Don't write the text of this dictation, if that is still possible. [`Event::NotWritten`] says that it was.
+    StopWriting {
+        id: Id,
     },
     /// The text is in the field.
     Landed {
@@ -242,11 +266,26 @@ pub struct Talk {
     recordings: u32,
     asks: u64,
     current: Option<Dictation>,
-    /// The dictation that is being written now.
-    writing: Option<(Vec<Id>, String)>,
+    /// The text that is being written now.
+    writing: Option<Writing>,
+    /// An earlier text that couldn't be written because the key of this dictation was down. It waits until this one's
+    /// place is known.
+    held: Option<Writing>,
+    /// An earlier text that couldn't be written, for the bar once this dictation is done.
+    left: Option<(Why, String)>,
+    is_escape_on: bool,
     bar: Option<Bar>,
     /// When the bar goes away by itself.
     bar_until: Option<Duration>,
+}
+
+struct Writing {
+    /// The dictations in it. The last one gave the place.
+    ids: Vec<Id>,
+    text: String,
+    field: String,
+    /// It has gone out, or may have.
+    is_out: bool,
 }
 
 /// From the press until its text is on its way.
@@ -272,8 +311,10 @@ struct Dictation {
     /// What the model has now.
     ask: Option<u64>,
     clean_until: Option<Duration>,
-    /// Earlier text that couldn't be written because this one had begun, so it goes in front.
+    /// Earlier text for the same field that couldn't be written because this one had begun, so it goes in front.
     carried: Option<(Vec<Id>, String)>,
+    /// An earlier text went into this field after the press.
+    landed_in: Option<String>,
     trouble: Option<Notice>,
 }
 
@@ -311,8 +352,6 @@ enum Text {
 }
 
 enum Place {
-    /// An earlier text is still being written there.
-    NotAsked,
     Asked,
     Known(Result<Around, Why>),
 }
@@ -349,6 +388,11 @@ impl Talk {
         self.current.is_some() || self.writing.is_some()
     }
 
+    /// The dictation that is going on, until its text is on its way.
+    pub fn current(&self) -> Option<Id> {
+        self.current.as_ref().map(|dictation| dictation.id)
+    }
+
     /// The text of the dictation that is going on, for the prompt to its model.
     pub fn draft(&self) -> Option<&Draft> {
         self.current.as_ref().map(|dictation| &dictation.draft)
@@ -376,7 +420,20 @@ impl Talk {
         match event {
             Event::Pressed(press) => self.pressed(press, now, &mut todo),
             Event::Released => self.released(now, &mut todo),
-            Event::Escaped => self.throw_away(now, &mut todo),
+            Event::Escaped => match self.writing.as_ref().filter(|_| self.current.is_none()) {
+                Some(Writing { ids, .. }) => todo.extend(ids.last().map(|id| Action::StopWriting { id: *id })),
+                None => self.throw_away(now, &mut todo),
+            },
+            Event::Writing { id } => {
+                self.writing.iter_mut().filter(|writing| writing.is_of(id)).for_each(|writing| writing.is_out = true);
+            }
+            Event::NotWritten { id } => {
+                if let Some(Writing { ids, .. }) = self.writing.take_if(|writing| writing.is_of(id)) {
+                    self.last_used = now;
+                    todo.extend(ids.into_iter().map(|id| Action::Delete { id }));
+                    self.hide(&mut todo);
+                }
+            }
             Event::NoSound(notice) => {
                 self.throw_away(now, &mut todo);
                 self.notice(notice, now, &mut todo);
@@ -408,8 +465,29 @@ impl Talk {
                 }
             }
         }
+        self.place_earlier();
         self.advance(now, &mut todo);
+        let can_escape = self.current.is_some() || self.writing.as_ref().is_some_and(|writing| !writing.is_out);
+        if std::mem::replace(&mut self.is_escape_on, can_escape) != can_escape {
+            todo.push(Action::Escape(can_escape));
+        }
         todo
+    }
+
+    /// Decides what happens to an earlier text that the key of this dictation stopped. It may only go along to the very
+    /// same field, because the owner could be in another app by now.
+    fn place_earlier(&mut self) {
+        let field = match &mut self.current {
+            Some(Dictation { place: Place::Asked, .. }) => return,
+            Some(Dictation { place: Place::Known(Ok(around)), .. }) => Some(&around.field),
+            _ => None,
+        };
+        let is_same = |held: &Writing| !held.field.is_empty() && Some(&held.field) == field;
+        let Some((is_same, held)) = self.held.take().map(|held| (is_same(&held), held)) else { return };
+        match self.current.as_mut().filter(|_| is_same) {
+            Some(dictation) => dictation.carried = Some((held.ids, held.text)),
+            None => self.left = Some((Why::KeysHeld, held.text)),
+        }
     }
 
     fn pressed(&mut self, press: Press, now: Duration, todo: &mut Vec<Action>) {
@@ -433,11 +511,8 @@ impl Talk {
         self.recordings += 1;
         // Nothing may come before the recording, because the first word is already on its way.
         todo.push(Action::Record { id: press.id, recording: self.recordings });
-        let place = if self.writing.is_none() { Place::Asked } else { Place::NotAsked };
-        if matches!(place, Place::Asked) {
-            todo.push(Action::FindPlace { id: press.id });
-        }
-        todo.extend([Action::Listen { id: press.id, from: 0 }, Action::Escape(true)]);
+        // The owner can be anywhere a moment later, also while an earlier text is still being written.
+        todo.extend([Action::FindPlace { id: press.id }, Action::Listen { id: press.id, from: 0 }]);
         self.current = Some(Dictation {
             id: press.id,
             began: now,
@@ -454,10 +529,11 @@ impl Talk {
             is_incomplete: false,
             live: Vec::new(),
             live_state: Live::On,
-            place,
+            place: Place::Asked,
             ask: None,
             clean_until: None,
             carried: None,
+            landed_in: None,
             trouble: None,
         });
     }
@@ -485,8 +561,19 @@ impl Talk {
         if let Some(ask) = dictation.ask {
             todo.push(Action::StopCleaning { ask });
         }
-        todo.extend([Action::Escape(false), Action::Delete { id: dictation.id }]);
+        todo.push(Action::Delete { id: dictation.id });
         self.hide(todo);
+        if let Some((_, text)) = dictation.carried {
+            self.left = Some((Why::KeysHeld, text));
+        }
+        self.offer_earlier(now, todo);
+    }
+
+    /// Shows an earlier text that couldn't be written, now that the bar is free.
+    fn offer_earlier(&mut self, now: Duration, todo: &mut Vec<Action>) {
+        if let Some((why, text)) = self.left.take() {
+            self.not_written(why, text, now, todo);
+        }
     }
 
     fn tick(&mut self, now: Duration, todo: &mut Vec<Action>) {
@@ -566,18 +653,22 @@ impl Talk {
             return self.finish_without_text(now, todo);
         }
         let around = match &dictation.place {
-            Place::Known(place) => place.clone(),
-            // It is a matter of tenths of a second.
-            Place::Asked | Place::NotAsked => return,
+            Place::Known(place) if self.writing.is_none() => place.clone(),
+            // It is a matter of tenths of a second, or an earlier text is still on its way.
+            Place::Known(_) | Place::Asked => return,
         };
         let dictation = self.current.take().expect("it was there");
         self.last_used = now;
-        todo.push(Action::Escape(false));
         if is_empty {
             todo.push(Action::Delete { id: dictation.id });
         } else {
             let raw = dictation.draft.raw().to_owned();
-            todo.push(Action::Save { id: dictation.id, raw, cleaned: text.clone() });
+            todo.push(Action::Save {
+                id: dictation.id,
+                raw,
+                cleaned: text.clone(),
+                is_whole: !dictation.is_incomplete,
+            });
         }
         let (mut ids, carried) = dictation.carried.unwrap_or_default();
         ids.push(dictation.id);
@@ -589,7 +680,7 @@ impl Talk {
             Ok(_) if dictation.is_incomplete => self.not_written(Why::Incomplete, text, now, todo),
             Ok(around) => {
                 let fitted = fit(&text, &around.before, &around.after);
-                self.writing = Some((ids, text));
+                self.writing = Some(Writing { ids, text, field: around.field, is_out: false });
                 todo.push(Action::Write { id: dictation.id, text: fitted });
             }
             Err(why) => self.not_written(why, text, now, todo),
@@ -599,42 +690,47 @@ impl Talk {
     fn finish_without_text(&mut self, now: Duration, todo: &mut Vec<Action>) {
         let dictation = self.current.take().expect("somebody dictated");
         self.last_used = now;
-        todo.push(Action::Escape(false));
         self.hide(todo);
         if dictation.is_incomplete {
-            // Without text, the next start finds its sound.
-            return self.notice(Notice::NoText, now, todo);
+            todo.push(Action::Keep { id: dictation.id });
+            self.notice(Notice::NoText, now, todo);
+        } else {
+            todo.push(Action::Delete { id: dictation.id });
+            if let Some(notice) = dictation.trouble {
+                self.notice(notice, now, todo);
+            } else if now.saturating_sub(dictation.began) >= WORTH_TELLING {
+                self.notice(Notice::HeardNothing, now, todo);
+            }
         }
-        todo.push(Action::Delete { id: dictation.id });
-        if let Some(notice) = dictation.trouble {
-            self.notice(notice, now, todo);
-        } else if now.saturating_sub(dictation.began) >= WORTH_TELLING {
-            self.notice(Notice::HeardNothing, now, todo);
-        }
+        self.offer_earlier(now, todo);
     }
 
     fn written(&mut self, id: Id, result: Result<(), Why>, now: Duration, todo: &mut Vec<Action>) {
-        let is_this = |(ids, _): &mut (Vec<Id>, String)| ids.last() == Some(&id);
-        let Some((ids, text)) = self.writing.take_if(is_this) else { return };
+        let Some(writing) = self.writing.take_if(|writing| writing.is_of(id)) else { return };
         self.last_used = now;
+        let Writing { ids, text, field, .. } = &writing;
+        if result.is_ok() {
+            todo.push(Action::Landed { ids: ids.clone(), text: text.clone() });
+        }
+        let Some(dictation) = &mut self.current else {
+            return match result {
+                Err(why) => self.not_written(why, writing.text, now, todo),
+                Ok(()) if self.left.is_some() => self.offer_earlier(now, todo),
+                Ok(()) if matches!(self.bar, Some(Bar::Notice(_))) => {}
+                Ok(()) => self.show(Bar::Done, Some(now + Duration::from_millis(1_200)), todo),
+            };
+        };
         match result {
-            Ok(()) => {
-                todo.push(Action::Landed { ids, text });
-                if self.current.is_none() && !matches!(self.bar, Some(Bar::Notice(_))) {
-                    self.show(Bar::Done, Some(now + Duration::from_millis(1_200)), todo);
+            Ok(()) => dictation.landed_in = Some(field.clone()),
+            Err(Why::KeysHeld) => return self.held = Some(writing),
+            Err(why) => {
+                if why == Why::Unsure {
+                    dictation.landed_in = Some(field.clone());
                 }
+                self.left = Some((why, writing.text));
             }
-            // The key of the next dictation was in the way, and nothing was written. So both go in together.
-            Err(Why::KeysHeld) if self.current.is_some() => {
-                self.current.as_mut().expect("just seen").carried = Some((ids, text));
-            }
-            Err(why) if self.current.is_none() => self.not_written(why, text, now, todo),
-            Err(_) => {}
         }
-        if let Some(dictation) = self.current.as_mut().filter(|dictation| matches!(dictation.place, Place::NotAsked)) {
-            dictation.place = Place::Asked;
-            todo.push(Action::FindPlace { id: dictation.id });
-        }
+        dictation.find_again(todo);
     }
 
     fn not_written(&mut self, why: Why, text: String, now: Duration, todo: &mut Vec<Action>) {
@@ -663,7 +759,25 @@ impl Talk {
     }
 }
 
+impl Writing {
+    fn is_of(&self, id: Id) -> bool {
+        self.ids.last() == Some(&id)
+    }
+}
+
 impl Dictation {
+    /// Asks for the place again when an earlier text moved the cursor in it.
+    fn find_again(&mut self, todo: &mut Vec<Action>) {
+        if let Place::Known(Ok(around)) = &self.place
+            && let Some(field) = self.landed_in.take()
+            && !field.is_empty()
+            && field == around.field
+        {
+            self.place = Place::Asked;
+            todo.push(Action::FindPlaceAgain { id: self.id });
+        }
+    }
+
     /// Everything that only touches this dictation.
     fn hear(&mut self, event: Event, todo: &mut Vec<Action>) {
         match event {
@@ -695,7 +809,10 @@ impl Dictation {
                 self.ask = None;
                 self.draft.answer(answer.as_deref());
             }
-            Event::Place { id, place } if id == self.id => self.place = Place::Known(place),
+            Event::Place { id, place } if id == self.id => {
+                self.place = Place::Known(place);
+                self.find_again(todo);
+            }
             _ => {}
         }
     }

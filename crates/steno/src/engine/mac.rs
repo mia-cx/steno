@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Sender, channel},
     },
     thread,
@@ -32,6 +32,9 @@ use steno_speech::{Helper, ModelFile, download};
 /// Apple's model falls asleep about 5 seconds after it did something.
 const AWAKE: Duration = Duration::from_secs(3);
 
+/// No dictation has this number.
+const OUT: Id = Id::MAX;
+
 pub struct Mac {
     inbox: Sender<Input>,
     window: UnboundedSender<Update>,
@@ -42,8 +45,10 @@ pub struct Mac {
     answering: HashMap<bool, (u64, Answering)>,
     woken: Option<Instant>,
     places: Arc<Mutex<HashMap<Id, Destination>>>,
-    /// The field that was written to last, by the name that `steno-mac` gives it.
-    field: Arc<Mutex<Option<String>>>,
+    /// The dictation whose text waits to go out, or [`OUT`] once it went.
+    writing: Arc<AtomicU64>,
+    /// The field that was written to last.
+    field: String,
     watch: Option<FieldWatch>,
     stops_download: Arc<AtomicBool>,
     chores: Sender<Chore>,
@@ -67,7 +72,8 @@ impl Mac {
             answering: HashMap::new(),
             woken: None,
             places: Arc::default(),
-            field: Arc::default(),
+            writing: Arc::new(AtomicU64::new(OUT)),
+            field: String::new(),
             watch: None,
             stops_download: Arc::default(),
             chores,
@@ -78,6 +84,25 @@ impl Mac {
     fn aside(&self, work: impl FnOnce() -> Input + Send + 'static) {
         let inbox = self.inbox.clone();
         thread::spawn(move || inbox.send(work()));
+    }
+
+    /// Remembers where the cursor is, if that `is_right`.
+    fn fix_place(&self, id: Id, is_right: impl FnOnce(&Destination) -> bool + Send + 'static) {
+        let places = self.places.clone();
+        self.aside(move || {
+            let found = Destination::at_cursor().map_err(why);
+            let found = found.and_then(|place| if is_right(&place) { Ok(place) } else { Err(Why::Moved) });
+            let place = found.map(|destination| {
+                let (field, around) = (destination.field(), destination.around());
+                let mut places = places.lock().expect("no panic inside");
+                // There is one dictation at a time, so an older one was thrown away.
+                places.clear();
+                places.insert(id, destination);
+                let (before, after) = around.map(|around| (around.before, around.after)).unwrap_or_default();
+                Around { field, before, after }
+            });
+            Input::Place { id, place }
+        });
     }
 }
 
@@ -106,7 +131,7 @@ impl World for Mac {
 
     fn record(&mut self, recording: u32) -> Result<(), Error> {
         let ended = Ended(self.inbox.clone(), recording);
-        self.recording = Some(Recording::start(None, move |event| drop(ended.0.send(Input::Sound(event))))?);
+        self.recording = Some(Recording::start(None, move |event| drop(ended.0.send(Input::Sound(ended.1, event))))?);
         Ok(())
     }
 
@@ -179,25 +204,28 @@ impl World for Mac {
     }
 
     fn find_place(&mut self, id: Id) {
-        let (places, field) = (self.places.clone(), self.field.clone());
-        self.aside(move || {
-            let place = Destination::at_cursor().map_err(why).map(|destination| {
-                let around = destination.around();
-                *field.lock().expect("no panic inside") = around.as_ref().map(|around| around.field.clone());
-                let mut places = places.lock().expect("no panic inside");
-                // There is one dictation at a time, so an older one was thrown away.
-                places.clear();
-                places.insert(id, destination);
-                around.map(|around| Around { before: around.before, after: around.after }).unwrap_or_default()
-            });
-            Input::Place { id, place }
-        });
+        self.fix_place(id, |_| true);
+    }
+
+    fn find_place_again(&mut self, id: Id) {
+        let field = self.places.lock().expect("no panic inside").get(&id).map(Destination::field);
+        self.fix_place(id, move |destination| Some(destination.field()) == field);
     }
 
     fn write(&mut self, id: Id, text: String) {
         let destination = self.places.lock().expect("no panic inside").remove(&id);
+        self.field = destination.as_ref().map(Destination::field).unwrap_or_default();
+        self.writing.store(id, Ordering::SeqCst);
+        let (writing, inbox) = (self.writing.clone(), self.inbox.clone());
         self.aside(move || {
-            let result = match destination.map(|destination| destination.insert(&text)) {
+            let may_go = || {
+                let is_wanted = writing.compare_exchange(id, OUT, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+                if is_wanted {
+                    let _ = inbox.send(Input::Writing { id });
+                }
+                is_wanted
+            };
+            let result = match destination.map(|destination| destination.insert_if(&text, may_go)) {
                 Some(Insertion::Confirmed) => Ok(()),
                 Some(Insertion::Uncertain) => Err(Why::Unsure),
                 Some(Insertion::Refused(refusal)) => Err(why(refusal)),
@@ -207,16 +235,18 @@ impl World for Mac {
         });
     }
 
+    fn stop_writing(&mut self, id: Id) -> bool {
+        self.writing.compare_exchange(id, OUT, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+
     fn watch_field(&mut self) {
-        let (inbox, field) = (self.inbox.clone(), self.field.lock().expect("no panic inside").clone());
-        self.watch = field.map(|field| {
-            FieldWatch::new(move || {
-                let around = Destination::at_cursor().ok().and_then(|destination| destination.around());
-                let around = around.filter(|around| around.field == field);
-                let text = around.map(|around| around.before + &around.selected + &around.after);
-                let _ = inbox.send(Input::Field(text));
-            })
-        });
+        let (inbox, field) = (self.inbox.clone(), self.field.clone());
+        self.watch = Some(FieldWatch::new(move || {
+            let around = Destination::at_cursor().ok().and_then(|destination| destination.around());
+            let around = around.filter(|around| around.field == field);
+            let text = around.map(|around| around.before + &around.selected + &around.after);
+            let _ = inbox.send(Input::Field(text));
+        }));
     }
 
     fn stop_watching(&mut self) {
@@ -284,7 +314,8 @@ fn why(refusal: Refusal) -> Why {
         Refusal::Password => Why::Password,
         Refusal::AppChanged | Refusal::FieldChanged | Refusal::SelectionChanged => Why::Moved,
         Refusal::KeysHeld => Why::KeysHeld,
-        Refusal::NoKeys | Refusal::NoClipboard => Why::Refused,
+        // Nobody hears about a text that was stopped.
+        Refusal::NoKeys | Refusal::NoClipboard | Refusal::Stopped => Why::Refused,
     }
 }
 

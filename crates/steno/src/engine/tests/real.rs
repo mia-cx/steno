@@ -104,7 +104,7 @@ impl World for Real {
     }
 
     fn find_place(&mut self, id: Id) {
-        let _ = self.inbox.send(Input::Place { id, place: Ok(Around::default()) });
+        let _ = self.inbox.send(Input::Place { id, place: Ok(field("notes")) });
     }
 
     fn write(&mut self, id: Id, text: String) {
@@ -112,6 +112,14 @@ impl World for Real {
         println!("ms after the release: {}", self.steps.join(", "));
         let _ = self.written.send((Instant::now(), text));
         let _ = self.inbox.send(Input::Written { id, result: Ok(()) });
+    }
+
+    fn find_place_again(&mut self, id: Id) {
+        self.find_place(id);
+    }
+
+    fn stop_writing(&mut self, _: Id) -> bool {
+        false
     }
 
     fn watch_field(&mut self) {}
@@ -142,6 +150,8 @@ struct Studio {
     updates: UnboundedReceiver<Update>,
     written: Receiver<(Instant, String)>,
     engine: Option<thread::JoinHandle<()>>,
+    /// The Engine numbers them from 1.
+    recordings: u32,
     _folder: TempDir,
 }
 
@@ -168,7 +178,7 @@ impl Studio {
             };
             Engine::new(world, folders, keys, 16).run(&input);
         });
-        let mut studio = Self { inbox, updates, written, engine: Some(engine), _folder: folder };
+        let mut studio = Self { inbox, updates, written, engine: Some(engine), recordings: 0, _folder: folder };
         let started = Instant::now();
         while !studio.is_ready() {
             assert!(started.elapsed() < Duration::from_secs(60), "the speech model doesn't load");
@@ -188,6 +198,7 @@ impl Studio {
     fn dictate(&mut self, sound: &[f32], is_live: bool, halfway: impl FnOnce()) -> (String, Duration) {
         const CHUNK: usize = SECOND / 20;
         self.inbox.send(Input::Press).unwrap();
+        self.recordings += 1;
         let (began, mut halfway) = (Instant::now(), Some(halfway));
         for (count, samples) in sound.chunks(CHUNK).enumerate() {
             if is_live {
@@ -198,7 +209,7 @@ impl Studio {
                 act();
             }
             let chunk = Chunk { at: (count * CHUNK) as u64, samples: samples.into() };
-            self.inbox.send(Input::Sound(microphone::Event::Audio(chunk))).unwrap();
+            self.inbox.send(Input::Sound(self.recordings, microphone::Event::Audio(chunk))).unwrap();
         }
         // A press that is over at once would be a tap.
         thread::sleep(Duration::from_millis(350).saturating_sub(began.elapsed()));

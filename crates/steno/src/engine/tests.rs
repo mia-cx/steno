@@ -60,6 +60,11 @@ fn text(words: &[(&'static str, usize, usize)]) -> String {
     words.iter().map(|(word, ..)| *word).collect::<Vec<_>>().join(" ")
 }
 
+/// An empty text field.
+fn field(name: &str) -> Around {
+    Around { field: name.into(), ..Around::default() }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
     Works,
@@ -76,6 +81,10 @@ struct Fake {
     place: Option<Result<Around, Why>>,
     writes: Option<Result<(), Why>>,
     app: &'static str,
+    /// Slow work never comes to its turn.
+    is_slow: bool,
+    /// The end of a recording takes a while to come out.
+    is_late: bool,
 
     recording: Option<u32>,
     /// How much of this recording came out.
@@ -84,8 +93,9 @@ struct Fake {
     live: Option<(Vec<f32>, u64, usize)>,
     terms: Vec<String>,
     is_loaded: bool,
-    /// Every text that went to a field.
+    /// Every text that went to a field, and the one that still waits for that.
     written: Vec<String>,
+    waiting: Option<(Id, String)>,
     prompts: Vec<String>,
     is_watching: bool,
     downloads: usize,
@@ -107,7 +117,8 @@ impl World for Fake {
     }
 
     fn stop_recording(&mut self) {
-        self.answers.extend(self.recording.take().map(Input::Stopped));
+        let stopped = self.recording.take().map(Input::Stopped);
+        self.answers.extend(stopped.filter(|_| !self.is_late));
     }
 
     fn load_speech(&mut self, _: &Path) {
@@ -189,9 +200,23 @@ impl World for Fake {
         self.answers.extend(self.place.clone().map(|place| Input::Place { id, place }));
     }
 
+    fn find_place_again(&mut self, id: Id) {
+        self.find_place(id);
+    }
+
     fn write(&mut self, id: Id, text: String) {
-        self.written.push(text);
-        self.answers.extend(self.writes.map(|result| Input::Written { id, result }));
+        match self.writes {
+            Some(result) => {
+                self.written.push(text);
+                self.answers.push_back(Input::Written { id, result });
+            }
+            // The key of the shortcut is still down.
+            None => self.waiting = Some((id, text)),
+        }
+    }
+
+    fn stop_writing(&mut self, id: Id) -> bool {
+        self.waiting.take_if(|(waiting, _)| *waiting == id).is_some()
     }
 
     fn watch_field(&mut self) {
@@ -218,7 +243,9 @@ impl World for Fake {
     fn launch_at_login(&mut self, _: bool) {}
 
     fn later(&mut self, chore: Chore) {
-        self.answers.extend(chore());
+        if !self.is_slow {
+            self.answers.extend(chore());
+        }
     }
 
     fn show(&mut self, update: Update) {
@@ -287,15 +314,18 @@ impl Desk {
             microphone: None,
             helper: Part::Works,
             cleaner: Part::Works,
-            place: Some(Ok(Around::default())),
+            place: Some(Ok(field("mail"))),
             writes: Some(Ok(())),
             app: "com.apple.Notes",
+            is_slow: false,
+            is_late: false,
             recording: None,
             recorded: 0,
             live: None,
             terms: Vec::new(),
             is_loaded: false,
             written: Vec::new(),
+            waiting: None,
             prompts: Vec::new(),
             is_watching: false,
             downloads: 0,
@@ -382,12 +412,22 @@ impl Desk {
         for samples in say(text).chunks(SECOND / 10) {
             self.wait(100);
             let Some(engine) = &mut self.engine else { return };
-            if engine.world.recording.is_some() {
+            if let Some(recording) = engine.world.recording {
                 let at = engine.world.recorded;
                 engine.world.recorded += samples.len() as u64;
-                self.send(Input::Sound(microphone::Event::Audio(Chunk { at, samples: samples.into() })));
+                self.send(Input::Sound(recording, microphone::Event::Audio(Chunk { at, samples: samples.into() })));
             }
         }
+    }
+
+    /// The key is up, so the text that waited for that is tried now.
+    fn comes_up(&mut self, result: Result<(), Why>) {
+        let Some((id, text)) = self.play().waiting.take() else { return };
+        self.send(Input::Writing { id });
+        if result.is_ok() {
+            self.play().written.push(text);
+        }
+        self.send(Input::Written { id, result });
     }
 
     fn dictate(&mut self, text: &str) {
@@ -500,7 +540,7 @@ fn a_press_while_the_text_is_written_starts_the_next_one() {
     desk.dictate("we meet on friday");
     desk.press();
     desk.talk("at ten");
-    desk.send(Input::Written { id: 1, result: Ok(()) });
+    desk.comes_up(Ok(()));
     desk.play().writes = Some(Ok(()));
     desk.release();
     assert_eq!(desk.world().written, ["we meet on friday", "at ten"]);
@@ -512,9 +552,9 @@ fn a_text_that_cant_land_stays_and_is_never_written_twice() {
     for (place, writes, why) in [
         (Err(Why::NoField), Ok(()), Why::NoField),
         (Err(Why::Password), Ok(()), Why::Password),
-        (Ok(Around::default()), Err(Why::Moved), Why::Moved),
-        (Ok(Around::default()), Err(Why::Refused), Why::Refused),
-        (Ok(Around::default()), Err(Why::Unsure), Why::Unsure),
+        (Ok(field("mail")), Err(Why::Moved), Why::Moved),
+        (Ok(field("mail")), Err(Why::Refused), Why::Refused),
+        (Ok(field("mail")), Err(Why::Unsure), Why::Unsure),
     ] {
         let tries = usize::from(place.is_ok());
         let mut desk = Desk::new();
@@ -815,16 +855,16 @@ fn the_model_leaves_memory_when_nobody_talks() {
 }
 
 #[test]
-fn deleting_waits_for_undo() {
+fn undo_brings_a_deleted_text_back_until_steno_quits() {
     let mut desk = Desk::new();
     desk.dictate("we meet");
     desk.wait(5_000);
     desk.dictate("on friday");
     let first = desk.state().history[1].id;
     desk.act(Action::DeleteEntry(first));
-    assert_eq!((desk.home().len(), desk.stored().len()), (1, 2));
+    assert_eq!((desk.home().len(), desk.stored().len()), (1, 1));
     desk.act(Action::Undo);
-    assert_eq!(desk.home().len(), 2);
+    assert_eq!((desk.home().len(), desk.stored().len()), (2, 2));
     desk.act(Action::DeleteEntry(first));
     desk.engine.take().unwrap().quit();
     desk.start();
@@ -859,4 +899,130 @@ fn the_log_never_holds_what_was_said_or_where() {
     for private in ["textile", "friday", "Notes", "TEXTILE"] {
         assert!(!log.contains(private), "{log}");
     }
+}
+
+#[test]
+fn a_discarded_dictation_never_comes_back() {
+    // The slow part of deleting happens later, and here the app dies before that.
+    let mut desk = Desk::new();
+    desk.play().is_slow = true;
+    desk.press();
+    desk.talk("we meet on friday");
+    desk.send(Input::Escape);
+    assert_eq!(desk.bar(), None);
+    desk.restart();
+    assert_eq!((desk.home().len(), desk.stored().len()), (0, 0));
+
+    // The same for a text on Home.
+    desk.dictate("we meet");
+    desk.play().is_slow = true;
+    let id = desk.state().history[0].id;
+    desk.act(Action::DeleteEntry(id));
+    desk.act(Action::Forget);
+    desk.restart();
+    assert_eq!(desk.home().len(), 0);
+}
+
+#[test]
+fn the_dictation_after_a_failed_one_is_kept() {
+    let mut desk = Desk::new();
+    desk.play().helper = Part::Fails;
+    desk.dictate("at ten");
+    assert_eq!(desk.bar(), Some(&Bar::Notice(Notice::NoText)));
+    desk.play().helper = Part::Works;
+    desk.dictate("we meet");
+    assert_eq!(desk.world().written, ["we meet"]);
+    assert!(desk.stored().iter().any(|dictation| dictation.raw == "we meet"));
+    desk.restart();
+    assert_eq!(desk.home(), [("we meet", true), ("at ten", false)]);
+}
+
+#[test]
+fn delete_all_takes_the_texts_that_found_no_place_too() {
+    let mut desk = Desk::new();
+    desk.play().place = Some(Err(Why::NoField));
+    desk.dictate("we meet");
+    desk.act(Action::DeleteEverything);
+    assert_eq!((desk.home().len(), desk.stored().len()), (0, 0));
+    desk.restart();
+    assert_eq!(desk.home().len(), 0);
+
+    // Only what is being said right now goes on.
+    desk.dictate("we meet");
+    desk.press();
+    desk.talk("on friday");
+    desk.act(Action::DeleteEverything);
+    desk.release();
+    assert_eq!(desk.home(), [("on friday", true)]);
+    assert_eq!(desk.stored().len(), 1);
+}
+
+#[test]
+fn sound_of_a_cancelled_dictation_goes_nowhere() {
+    let mut desk = Desk::new();
+    desk.press();
+    desk.talk("the address");
+    let old = desk.world().recording.expect("it records");
+    // The microphone still has something when Escape comes, and gives it after the next press.
+    let late = |at: u64, text: &str| Input::Sound(old, microphone::Event::Audio(Chunk { at, samples: say(text) }));
+    desk.send(Input::Escape);
+    desk.press();
+    desk.send(late(12_800, "again"));
+    desk.talk("we meet");
+    desk.send(late(19_200, "again"));
+    desk.release();
+    assert_eq!(desk.world().written, ["we meet"]);
+    assert_eq!(desk.stored()[0].raw, "we meet");
+}
+
+#[test]
+fn the_last_words_before_a_second_press_come_before_the_first_after_it() {
+    let mut desk = Desk::new();
+    desk.play().is_late = true;
+    desk.press();
+    desk.talk("we meet");
+    let old = desk.world().recording.expect("it records");
+    desk.release();
+    desk.press();
+    desk.talk("on friday");
+    desk.send(Input::Sound(old, microphone::Event::Audio(Chunk { at: 12_800, samples: say("again") })));
+    desk.send(Input::Stopped(old));
+    desk.play().is_late = false;
+    desk.release();
+    assert_eq!(desk.world().written, ["we meet again on friday"]);
+}
+
+#[test]
+fn a_text_that_the_next_key_stopped_never_goes_to_another_app() {
+    for (place, written) in [("mail", vec!["we meet at ten"]), ("chat", vec!["at ten"])] {
+        let mut desk = Desk::new();
+        desk.play().writes = None;
+        desk.dictate("we meet");
+        desk.play().place = Some(Ok(field(place)));
+        desk.press();
+        desk.talk("at ten");
+        desk.comes_up(Err(Why::KeysHeld));
+        desk.play().writes = Some(Ok(()));
+        desk.release();
+        assert_eq!(desk.world().written, written);
+        let home = [("at ten", true), ("we meet", place == "mail")];
+        assert_eq!(desk.home(), home);
+        if place == "chat" {
+            assert_eq!(desk.bar(), Some(&Bar::NotWritten { why: Why::KeysHeld, text: "we meet".into() }));
+        }
+    }
+}
+
+#[test]
+fn escape_right_before_the_text_goes_out_leaves_nothing() {
+    let mut desk = Desk::new();
+    desk.play().writes = None;
+    desk.dictate("we meet");
+    assert_eq!((desk.home().len(), desk.world().keys), (1, (true, true)));
+    desk.play().is_slow = true;
+    desk.send(Input::Escape);
+    assert_eq!((desk.home().len(), desk.bar(), desk.world().keys), (0, None, (true, false)));
+    assert!(desk.world().waiting.is_none(), "it can still be written");
+    desk.restart();
+    assert_eq!((desk.home().len(), desk.stored().len()), (0, 0));
 }

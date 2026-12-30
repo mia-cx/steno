@@ -13,8 +13,8 @@ pub trait World {
     /// The app in front, unless that is Steno.
     fn front_app(&mut self) -> Option<AppRule>;
 
-    /// Sound comes as [`Input::Sound`] from now on, with the time since this call. [`Input::Stopped`] with this number
-    /// comes after the last of it.
+    /// Sound comes as [`Input::Sound`] with this number from now on, with the time since this call. [`Input::Stopped`]
+    /// with the number comes after the last of it.
     fn record(&mut self, recording: u32) -> Result<(), steno_mac::Error>;
     fn stop_recording(&mut self);
 
@@ -38,10 +38,15 @@ pub trait World {
     /// [`Input::Cleaner`].
     fn wake_cleaner(&mut self);
 
-    /// Gives [`Input::Place`].
+    /// Fixes where the cursor is now, and gives [`Input::Place`].
     fn find_place(&mut self, id: Id);
-    /// Writes at the place of this dictation, and gives [`Input::Written`].
+    /// The same for a dictation that has a place, after an earlier text moved the cursor in that field.
+    fn find_place_again(&mut self, id: Id);
+    /// Writes at the place of this dictation. Gives [`Input::Writing`] right before the text goes out, and
+    /// [`Input::Written`] at the end.
     fn write(&mut self, id: Id, text: String);
+    /// Says whether this came before the text went out. Then it never does.
+    fn stop_writing(&mut self, id: Id) -> bool;
     /// Gives [`Input::Field`] whenever the text changes in the field that was written to last.
     fn watch_field(&mut self);
     fn stop_watching(&mut self);

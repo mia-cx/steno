@@ -73,7 +73,8 @@ pub enum Input {
     /// From the window, the menu or the bar.
     Action(Action),
 
-    Sound(microphone::Event),
+    /// From the recording with this number.
+    Sound(u32, microphone::Event),
     Stopped(u32),
     Speech(steno_speech::Event),
     SpeechReady,
@@ -95,6 +96,9 @@ pub enum Input {
     Place {
         id: Id,
         place: Result<Around, Why>,
+    },
+    Writing {
+        id: Id,
     },
     Written {
         id: Id,
@@ -174,6 +178,12 @@ impl Row {
 /// The sound of the dictation that is recorded now.
 struct Sound {
     id: Id,
+    /// The recording that it hears now. After a second press, the last of the one before comes first.
+    recording: u32,
+    /// What a newer recording gave meanwhile, and its number.
+    waiting: Vec<microphone::Event>,
+    next: Option<u32>,
+    has_stopped: bool,
     recorder: Option<Recorder>,
     /// The recorder can't write now. It keeps the sound, and tries again with the next.
     is_failing: bool,
@@ -268,11 +278,12 @@ impl<W: World> Engine<W> {
                 self.is_changed = true;
             }
             Input::Action(action) => self.act(action, now),
-            Input::Sound(event) => self.hear_sound(event, now),
+            Input::Sound(recording, event) => self.hear_recording(recording, event, now),
             Input::Stopped(recording) => {
                 // The owner waits for the text now, and a busy disk can take half a second.
                 self.tell(Event::Stopped(recording), now);
                 self.flush_sound();
+                self.go_on_after(recording, now);
             }
             Input::SpeechReady => {
                 self.is_speech_loaded = true;
@@ -313,6 +324,7 @@ impl<W: World> Engine<W> {
                 }
             }
             Input::Place { id, place } => self.tell(Event::Place { id, place }, now),
+            Input::Writing { id } => self.tell(Event::Writing { id }, now),
             Input::Written { id, result } => {
                 if let Err(why) = result {
                     self.folders.log.write(&format!("a text wasn't written: {why:?}"));
@@ -378,12 +390,6 @@ impl<W: World> Engine<W> {
     pub fn quit(mut self) {
         self.flush_sound();
         self.save_what_is_late();
-        let deleted = self.take_deleted();
-        if let Some(store) = &mut self.store {
-            for id in deleted {
-                let _ = store.delete_dictation(id);
-            }
-        }
     }
 
     /// Does what became possible, and shows what changed.
@@ -452,8 +458,7 @@ impl<W: World> Engine<W> {
         }
         let id = self.last_id + 1;
         let press = Press { id, lists: saved::word_lists(&self.state), cleans };
-        let was_busy = self.sound.is_some();
-        if !was_busy {
+        if self.talk.current().is_none() {
             self.last_id = id;
             let id_of_app = app.as_ref().map(|app| app.id.clone()).unwrap_or_default();
             self.rows.insert(id, Row { saved: None, app: id_of_app, at: SystemTime::now(), cleans });
@@ -500,13 +505,28 @@ impl<W: World> Engine<W> {
             }
             StopCleaning { ask } => self.world.stop_cleaning(ask),
             FindPlace { id } => self.world.find_place(id),
-            Save { id, raw, cleaned } => return self.keep(id, raw, cleaned, now),
+            FindPlaceAgain { id } => self.world.find_place_again(id),
+            Save { id, raw, cleaned, is_whole: _ } => return self.keep(id, raw, cleaned, now),
+            Keep { id } => {
+                self.flush_sound();
+                self.sound.take_if(|sound| sound.id == id);
+                let saved = self.rows.remove(&id).and_then(|row| row.saved);
+                self.unfinished.extend(saved);
+            }
             Write { id, text } => self.world.write(id, text),
+            StopWriting { id } => return self.world.stop_writing(id).then_some(Event::NotWritten { id }),
             Landed { ids, text } => self.landed(&ids, text, now),
             Delete { id } => {
                 self.sound.take_if(|sound| sound.id == id);
-                if let Some(saved) = self.rows.remove(&id).and_then(|row| row.saved) {
-                    self.delete(vec![saved]);
+                if let Some(row) = self.rows.remove(&id) {
+                    let number = row.number(id);
+                    // It is on Home already when Escape came right before the text went out.
+                    Arc::make_mut(&mut self.state.history).retain(|entry| entry.id != number);
+                    self.unsaved.remove(&number);
+                    self.is_changed = true;
+                    let saved = row.saved.into_iter().collect::<Vec<_>>();
+                    self.discard(&saved, true);
+                    self.delete(saved);
                 }
             }
             Escape(is_on) => {
@@ -534,9 +554,11 @@ impl<W: World> Engine<W> {
             return Some(Event::NoSound(notice));
         }
         if let Some(sound) = self.sound.as_mut().filter(|sound| sound.id == id) {
-            // It goes on where it was.
-            sound.began = sound.end;
-            sound.loudness = Loudness::default();
+            sound.next = Some(recording);
+            // Usually the one before has given everything.
+            if sound.has_stopped {
+                self.go_on_with(recording, now);
+            }
             return None;
         }
         let (recorder, trouble) = match self.start_recording(id) {
@@ -545,6 +567,10 @@ impl<W: World> Engine<W> {
         };
         self.sound = Some(Sound {
             id,
+            recording,
+            waiting: Vec::new(),
+            next: None,
+            has_stopped: false,
             recorder,
             is_failing: false,
             began: 0,
@@ -569,6 +595,34 @@ impl<W: World> Engine<W> {
     fn recording_failed(&self, error: &Error) -> Event<'static> {
         self.folders.log.write(&format!("the sound isn't kept: {error}"));
         Event::Trouble(if matches!(error, Error::DiskFull) { Notice::DiskFull } else { Notice::NothingKept })
+    }
+
+    /// Sound only goes to the dictation that it was recorded for. The last of a cancelled one can come after the next began.
+    fn hear_recording(&mut self, recording: u32, event: microphone::Event, now: Duration) {
+        let Some(sound) = &mut self.sound else { return };
+        if sound.recording == recording {
+            self.hear_sound(event, now);
+        } else if sound.next == Some(recording) {
+            sound.waiting.push(event);
+        }
+    }
+
+    /// The last of this recording has come, so the next one of the same dictation follows on it.
+    fn go_on_after(&mut self, recording: u32, now: Duration) {
+        let Some(sound) = self.sound.as_mut().filter(|sound| sound.recording == recording) else { return };
+        sound.has_stopped = true;
+        if let Some(next) = sound.next {
+            self.go_on_with(next, now);
+        }
+    }
+
+    fn go_on_with(&mut self, recording: u32, now: Duration) {
+        let Some(sound) = &mut self.sound else { return };
+        (sound.recording, sound.next, sound.has_stopped) = (recording, None, false);
+        (sound.began, sound.loudness) = (sound.end, Loudness::default());
+        for event in std::mem::take(&mut sound.waiting) {
+            self.hear_sound(event, now);
+        }
     }
 
     fn hear_sound(&mut self, event: microphone::Event, now: Duration) {
@@ -701,7 +755,7 @@ impl<W: World> Engine<W> {
     fn act(&mut self, action: Action, now: Duration) {
         self.is_changed = true;
         if matches!(action, Action::DeleteEntry(_) | Action::DeleteApp(_) | Action::Forget) {
-            let deleted = self.take_deleted();
+            let deleted = self.deleted();
             self.delete(deleted);
         }
         match &action {
@@ -731,14 +785,9 @@ impl<W: World> Engine<W> {
                 }));
             }
             Action::DeleteEverything => {
-                let busy: Vec<_> = self.rows.values().filter_map(|row| row.saved).collect();
-                self.with_store(move |store| {
-                    let mut all = store.dictations(MOST)?.into_iter().map(|dictation| dictation.id);
-                    all.try_for_each(|id| if busy.contains(&id) { Ok(()) } else { store.delete_dictation(id) })
-                });
-                self.unfinished.clear();
-                if let Some(store) = &self.store {
-                    let _ = noticing::forget(store);
+                if !self.delete_everything() {
+                    // Home shows what is still there.
+                    return;
                 }
             }
             Action::StopDownload(_) => self.world.stop_download(),
@@ -748,7 +797,16 @@ impl<W: World> Engine<W> {
         let (is_talk, is_download) =
             (matches!(action, Action::Set(Switch::Mode(Mode::Talk), _)), matches!(action, Action::Download(_)));
         let is_keep = matches!(action, Action::Keep(..));
+        let is_deleting = matches!(action, Action::DeleteEntry(_) | Action::DeleteApp(_));
+        let is_undo = matches!(action, Action::Undo);
+        let deleted = self.deleted();
         self.state.apply(action);
+        if is_deleting {
+            let deleted = self.deleted();
+            self.discard(&deleted, true);
+        } else if is_undo {
+            self.discard(&deleted, false);
+        }
         self.save();
         if is_talk {
             self.turn_talk(now);
@@ -778,9 +836,12 @@ impl<W: World> Engine<W> {
             .filter(|dictation| dictation.raw.is_empty() && dictation.memo.is_none())
             .map(|dictation| dictation.id)
             .collect();
+        // What was discarded right before the last time that Steno stopped.
+        let discarded = store.discarded()?;
         let known = dictations.into_iter().filter(|dictation| !dictation.raw.is_empty());
         self.state.history = Arc::new(known.map(entry_of).collect());
         (self.store, self.is_changed) = (Some(store), true);
+        self.delete(discarded);
         self.look_at_size();
         Ok(())
     }
@@ -829,8 +890,38 @@ impl<W: World> Engine<W> {
         self.is_changed = true;
     }
 
+    /// Everything except what somebody says right now. `false` when it didn't work, and then all of it is still there.
+    fn delete_everything(&mut self) -> bool {
+        let running = self.talk.current().and_then(|id| self.rows.get(&id)?.saved);
+        if let Some(store) = &self.store {
+            let all = store.dictations(MOST).map(|all| all.into_iter().map(|dictation| dictation.id));
+            let all = all.map(|all| all.chain(self.deleted()).filter(|id| Some(*id) != running).collect::<Vec<_>>());
+            let result = all.and_then(|all| store.set_discarded(&all, true).map(|()| all));
+            let _ = noticing::forget(store);
+            match result {
+                Ok(all) => self.delete(all),
+                Err(error) => {
+                    self.store_failed(&error);
+                    return false;
+                }
+            }
+        }
+        self.unfinished.clear();
+        self.recovery = None;
+        self.unsaved.clear();
+        true
+    }
+
+    /// Marks dictations, so that they stay away also when the app stops before they are deleted.
+    fn discard(&mut self, dictations: &[DictationId], is_discarded: bool) {
+        let Some(store) = self.store.as_ref().filter(|_| !dictations.is_empty()) else { return };
+        if let Err(error) = store.set_discarded(dictations, is_discarded) {
+            self.store_failed(&error);
+        }
+    }
+
     /// What was deleted, once Undo can't bring it back any more.
-    fn take_deleted(&mut self) -> Vec<DictationId> {
+    fn deleted(&self) -> Vec<DictationId> {
         match &self.state.deleted {
             Some(Deleted::Entries(entries)) => entries.iter().map(|entry| DictationId(entry.id as i64)).collect(),
             _ => Vec::new(),

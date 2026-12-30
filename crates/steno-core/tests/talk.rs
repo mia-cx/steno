@@ -14,6 +14,11 @@ fn ms(time: u64) -> Duration {
     Duration::from_millis(time)
 }
 
+/// An empty text field.
+fn field(name: &str) -> Around {
+    Around { field: name.into(), ..Around::default() }
+}
+
 /// Plays everything around Talk. Every part answers at once, unless a test takes that over.
 struct World {
     talk: Talk,
@@ -42,7 +47,7 @@ impl World {
             finished: Vec::new(),
             heard: 0,
             recording: 0,
-            place: Some(Ok(Around::default())),
+            place: Some(Ok(field("mail"))),
             writes: Some(Ok(())),
             cleaner: Some(|piece| Some(piece.replace("uh ", ""))),
             done: Vec::new(),
@@ -78,8 +83,12 @@ impl World {
             }
             Action::Clean { ask, piece } => Some(Event::Cleaned { ask, answer: self.cleaner?(&piece) }),
             Action::FinishLive => Some(Event::LiveEnded),
-            Action::FindPlace { id } => Some(Event::Place { id, place: self.place.clone()? }),
+            Action::FindPlace { id } | Action::FindPlaceAgain { id } => {
+                Some(Event::Place { id, place: self.place.clone()? })
+            }
             Action::Write { id, .. } => Some(Event::Written { id, result: self.writes? }),
+            // Without an answer yet, the text still waits for its turn.
+            Action::StopWriting { id } => Some(Event::NotWritten { id }),
             _ => None,
         }
     }
@@ -177,7 +186,7 @@ fn holding_the_key_records_at_once_and_writes_at_the_release() {
     world.release();
     assert_eq!(world.written(), ["we meet at Voorbeeldstraat 12"]);
     let raw = "uh we meet at my address".to_owned();
-    let saved = Action::Save { id: 1, raw, cleaned: "we meet at Voorbeeldstraat 12".into() };
+    let saved = Action::Save { id: 1, raw, cleaned: "we meet at Voorbeeldstraat 12".into(), is_whole: true };
     let place = |wanted: &Action| world.done.iter().position(|did| did == wanted).unwrap();
     let write = Action::Write { id: 1, text: "we meet at Voorbeeldstraat 12".into() };
     assert!(place(&saved) < place(&write), "it is kept before it is written");
@@ -230,6 +239,27 @@ fn escape_throws_everything_away_at_any_moment() {
         world.send(Event::Cleaned { ask: 1, answer: Some("secret".into()) });
         assert!(world.written().is_empty());
     }
+}
+
+#[test]
+fn escape_works_until_the_text_goes_out() {
+    let mut world = World::says("secret");
+    world.writes = None;
+    world.dictate(2.);
+    assert!(!world.did(&Action::Escape(false)), "the text still waits for the key to come up");
+    world.send(Event::Escaped);
+    assert!(world.did(&Action::StopWriting { id: 1 }) && world.did(&Action::Delete { id: 1 }));
+    assert_eq!((world.bar(), world.talk.is_busy()), (None, false));
+    assert_eq!(world.done.last(), Some(&Action::Escape(false)));
+    // What the app says about it afterwards changes nothing.
+    world.send(Event::Written { id: 1, result: Err(Why::KeysHeld) });
+    assert_eq!(world.bar(), None);
+
+    world.dictate(2.);
+    world.send(Event::Writing { id: 2 });
+    assert_eq!(world.done.last(), Some(&Action::Escape(false)), "Escape belongs to the app again");
+    world.send(Event::Written { id: 2, result: Ok(()) });
+    assert!(world.did(&Action::Landed { ids: vec![2], text: "secret".into() }));
 }
 
 #[test]
@@ -307,26 +337,71 @@ fn a_tap_during_the_finish_changes_nothing() {
     assert_eq!(world.written(), ["one"]);
 }
 
+/// Dictates "one", and "two" while the first text is still being written. `place` is where the cursor is by then.
+fn two_quickly(place: &str, first: Result<(), Why>) -> World {
+    let mut world = World::says("one");
+    world.writes = None;
+    world.dictate(2.);
+    world.heard = 0;
+    (world.finished, world.place) = (vec![(0.2, "two")], Some(Ok(field(place))));
+    world.press();
+    assert!(world.did(&Action::FindPlace { id: 2 }), "the place is the one at the press");
+    world.talk(2.);
+    world.send(Event::Written { id: 1, result: first });
+    world.writes = Some(Ok(()));
+    world
+}
+
 #[test]
-fn a_press_during_the_writing_waits_with_its_place_and_takes_over_what_its_key_stopped() {
-    for (result, expected) in [(Ok(()), vec!["one", "two"]), (Err(Why::KeysHeld), vec!["one", "one two"])] {
-        let mut world = World::says("one");
-        world.writes = None;
-        world.dictate(2.);
-        world.heard = 0;
-        world.finished = vec![(0.2, "two")];
-        world.press();
-        assert_eq!(world.count(|did| matches!(did, Action::FindPlace { .. })), 1);
-        world.talk(2.);
-        world.send(Event::Written { id: 1, result });
-        assert_eq!(world.count(|did| matches!(did, Action::FindPlace { .. })), 2);
-        world.writes = Some(Ok(()));
+fn a_text_that_the_next_key_stopped_only_goes_along_to_the_same_field() {
+    let mut world = two_quickly("mail", Err(Why::KeysHeld));
+    world.release();
+    assert_eq!(world.written(), ["one", "one two"], "nothing of the first try was written");
+    assert!(world.did(&Action::Landed { ids: vec![1, 2], text: "one two".into() }));
+
+    for place in ["chat", ""] {
+        let mut world = two_quickly(place, Err(Why::KeysHeld));
+        assert!(matches!(world.bar(), Some(Bar::Listening { .. })));
         world.release();
-        assert_eq!(world.written(), expected);
-        let landed =
-            world.done.iter().rev().find_map(|did| if let Action::Landed { ids, .. } = did { Some(ids) } else { None });
-        assert_eq!(landed.unwrap().last(), Some(&2));
-        assert_eq!(landed.unwrap().len(), if result.is_ok() { 1 } else { 2 });
+        assert_eq!(world.written(), ["one", "two"], "private words went to another field");
+        assert!(world.did(&Action::Landed { ids: vec![2], text: "two".into() }));
+        assert_eq!(world.bar(), Some(&Bar::NotWritten { why: Why::KeysHeld, text: "one".into() }));
+    }
+
+    // The place can be known later than the outcome of the first text.
+    let mut world = World::says("one");
+    world.writes = None;
+    world.dictate(2.);
+    (world.place, world.heard, world.finished) = (None, 0, vec![(0.2, "two")]);
+    world.press();
+    world.talk(2.);
+    world.send(Event::Written { id: 1, result: Err(Why::KeysHeld) });
+    world.writes = Some(Ok(()));
+    world.release();
+    world.send(Event::Place { id: 2, place: Ok(field("chat")) });
+    assert_eq!(world.written(), ["one", "two"]);
+
+    // Who throws the second one away still gets the first.
+    let mut world = two_quickly("mail", Err(Why::KeysHeld));
+    world.send(Event::Escaped);
+    assert_eq!(world.bar(), Some(&Bar::NotWritten { why: Why::KeysHeld, text: "one".into() }));
+    assert!(!world.did(&Action::Delete { id: 1 }));
+}
+
+#[test]
+fn a_place_moves_along_with_an_earlier_text_in_the_same_field() {
+    for (place, first, asks_again) in [
+        ("mail", Ok(()), true),
+        ("mail", Err(Why::Unsure), true),
+        ("mail", Err(Why::Refused), false),
+        ("chat", Ok(()), false),
+    ] {
+        let mut world = two_quickly(place, first);
+        assert_eq!(world.did(&Action::FindPlaceAgain { id: 2 }), asks_again, "{place} {first:?}");
+        world.release();
+        assert_eq!(world.written(), ["one", "two"]);
+        let bar = first.err().map_or(Bar::Done, |why| Bar::NotWritten { why, text: "one".into() });
+        assert_eq!(world.bar(), Some(&bar));
     }
 }
 
@@ -356,7 +431,7 @@ fn a_place_that_comes_late_is_waited_for() {
     world.place = None;
     world.dictate(2.);
     assert_eq!((world.saved().len(), world.written().len()), (0, 0));
-    world.send(Event::Place { id: 1, place: Ok(Around { before: "Hello.".into(), after: String::new() }) });
+    world.send(Event::Place { id: 1, place: Ok(Around { before: "Hello.".into(), ..field("mail") }) });
     assert_eq!(world.written(), [" words"]);
 }
 
@@ -378,6 +453,7 @@ fn sound_that_becomes_no_text_is_kept_only_when_a_model_failed() {
     let done = send(Event::LiveEnded, 2_200);
     assert!(done.contains(&Action::Show(Some(Bar::Notice(Notice::NoText)))));
     assert!(!done.contains(&Action::Delete { id: 1 }), "its sound still can become text");
+    assert!(done.contains(&Action::Keep { id: 1 }));
 }
 
 #[test]
