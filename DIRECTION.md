@@ -8,7 +8,7 @@ Talk, Calls and Tab work on the Mac with made-up sound and fields, and the owner
 
 The parts and the rules between them are in [docs/architecture.md](docs/architecture.md), and each piece of work is an issue labelled `slice`. Product choices that the owner still has to check are in [QUESTIONS.md](QUESTIONS.md).
 
-Simple whiteboards and PDF are in the app. Next come the drawing board, agents over MCP, and automatic Speaker names. Training Tab on the owner's writing waits for a test of whether it helps ([issue 25](https://github.com/mia-cx/steno/issues/25)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
+The drawing board is in the Call window, and the owner's agents can read Calls, add documents and draw over MCP. Next come boards in the owner's own tldraw, which needs their sign-in, and automatic Speaker names, which need real calls. Training Tab on the owner's writing waits for a test of whether it helps ([issue 25](https://github.com/mia-cx/steno/issues/25)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
 
 ## Direction
 
