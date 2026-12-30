@@ -430,6 +430,30 @@ fn notes_and_drafts_go_on_where_they_were() {
 
     store.save_artifact(call, &mail("Sent")).unwrap();
     assert_eq!(store.draft::<(String, u32)>(call, "mail.md").unwrap(), None);
+    store.save_artifact(call, &Artifact { name: "spec.md".into(), content: Vec::new() }).unwrap();
+    // The second time, it is gone already.
+    (0..2).for_each(|_| store.delete_artifact(call, "mail.md").unwrap());
+    assert_eq!(store.artifacts(call).unwrap().iter().map(|it| it.name.as_str()).collect::<Vec<_>>(), ["spec.md"]);
+}
+
+#[test]
+fn a_stand_in_never_changes_its_meaning() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = open(&folder);
+    let call = store.start_call("Plan", SystemTime::now()).unwrap();
+    let sam = ("[person1]", "Sam");
+    store.save_stand_ins(call, [sam].into_iter()).unwrap();
+    store.save_stand_ins(call, [sam, ("[person2]", "Pat")].into_iter()).unwrap();
+    let is_other = store.save_stand_ins(call, [("[person3]", "Kim"), ("[person1]", "Kim")].into_iter());
+    assert!(matches!(is_other, Err(Error::NotFound)));
+    let own = |(stand_in, detail): (&str, &str)| (stand_in.to_owned(), detail.to_owned());
+    assert_eq!(store.stand_ins(call).unwrap(), [own(sam), own(("[person2]", "Pat"))]);
+    // It goes away with its Call.
+    store.stop_call(call, SystemTime::now()).unwrap();
+    store.complete_call(call).unwrap();
+    store.delete_call(call).unwrap();
+    assert_eq!(store.stand_ins(call).unwrap(), []);
+    assert!(store.save_stand_ins(call, [sam].into_iter()).is_err());
 }
 
 /// Everything that a Call needs to go on.

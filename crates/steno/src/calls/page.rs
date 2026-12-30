@@ -1,4 +1,5 @@
 //! A Call as its window shows it. The Engine and the window each have one, and both change it with the same [`Change`]s.
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::SystemTime};
 use steno_core::{
     call::Status,
@@ -41,6 +42,17 @@ pub struct Paper {
     pub work: Work,
     /// How many changes of the owner are on it, for a window that already shows more.
     pub steps: u64,
+    /// An agent of the owner wrote it, so no model of Steno works on it.
+    pub written: Option<Written>,
+}
+
+/// A document in the words of the agent that wrote it. It only ever gets these back. In a text with the real details, it
+/// could try names until one of them comes back as the stand-in that it wants to know about.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Written {
+    pub name: String,
+    /// `None` once the owner changed the document.
+    pub text: Option<String>,
 }
 
 /// What is on a paper.
@@ -107,6 +119,8 @@ pub enum Change {
     Notes(Box<Notes>),
     /// This one is new, or another version of the one with the same name.
     Paper(Paper),
+    /// The owner deleted this one.
+    NoPaper(Box<Paper>),
     Title(String),
     Status(Option<Status>),
     Late(bool),
@@ -136,6 +150,7 @@ impl Page {
                 Some(there) => *there = paper,
                 None => self.papers.push(paper),
             },
+            Change::NoPaper(paper) => self.papers.retain(|there| there.name != paper.name),
             Change::Title(title) => self.title = title,
             Change::Status(status) => self.status = status,
             Change::Late(is_late) => self.is_late = is_late,

@@ -135,6 +135,25 @@ impl Redactor {
             counts: HashMap::new(),
         }
     }
+
+    /// Goes on with the [stand-ins](Session::stand_ins) of an earlier session. They keep their meaning, also when their kind
+    /// isn't hidden any more, and whatever is new gets another number.
+    pub fn session_from(&self, kept: impl IntoIterator<Item = (String, String)>) -> Session {
+        let mut session = self.session();
+        for (stand_in, detail) in kept {
+            // What looked like a stand-in in the text itself only keeps its number taken.
+            if key(&detail) != stand_in
+                && let Some((kind, number)) = parts(&stand_in)
+            {
+                if self.finders.iter().any(|(there, _)| *there == kind) && !STAND_IN.is_match(&detail) {
+                    session.known.learn(&detail, kind);
+                }
+                session.stand_ins.insert((kind.label(), detail.clone()), format!("[{} {number}]", kind.label()));
+            }
+            session.details.insert(stand_in, detail);
+        }
+        session
+    }
 }
 
 impl Default for Redactor {
@@ -147,16 +166,38 @@ impl Default for Redactor {
 /// Everything that looks like a stand-in, also when it was in the text already. Models write them a little differently:
 /// with other capitals, more spaces, or as `\[person 1\]` in Markdown. With only a backslash in front, that backslash is
 /// a part of the text around it.
-static STAND_IN: LazyLock<Regex> = LazyLock::new(|| {
+static STAND_IN: LazyLock<Regex> = LazyLock::new(|| regex(&format!("(?i){}", stand_in_pattern())));
+
+fn stand_in_pattern() -> String {
     let labels = Kind::ALL.map(Kind::label).join("|").replace(' ', r"\s{1,3}");
     let inside = format!(r"\s{{0,3}}(?:{labels})\s{{1,3}}\d+\s{{0,3}}");
-    regex(&format!(r"(?i)\\\[{inside}\\\]|\[{inside}\]"))
+    format!(r"\\\[{inside}\\\]|\[{inside}\]")
+}
+
+/// Every stand-in as `free`, unless it is in an address. Whoever opens an address tells its server all that is in there, so a
+/// text that somebody else wrote could send a detail away with one click. An address also is what Markdown and HTML make one:
+/// `https:x` is enough for that, and so is `&#104;ttps&colon;x` where a link has its target. Such a target ends at a space,
+/// but not at one of the wider spaces.
+static OUTSIDE_ADDRESSES: LazyLock<Regex> = LazyLock::new(|| {
+    let stand_in = stand_in_pattern();
+    let target = r"\](?:\(|:)\s*";
+    let tag = r#"<[a-z][a-z\d+.-]*[\s/:](?:"[^"]*"|'[^']*'|[^<>"'])*>"#;
+    let rest = format!(r"(?:{stand_in}|[^ \t\r\n\x0b\x0c])*");
+    regex(&format!(r"(?i)(?P<free>{stand_in})|{target}<[^>\n]*|{tag}|(?:{target}|//|https?:|\bwww\.){rest}"))
 });
 
 /// What's the same in every way to write a stand-in, or the start of one.
 fn key(stand_in: &str) -> String {
     let counts = |character: &char| !character.is_whitespace() && *character != '\\';
     stand_in.chars().filter(counts).flat_map(char::to_lowercase).collect()
+}
+
+/// The kind and the number in such a [`key`].
+fn parts(key: &str) -> Option<(Kind, &str)> {
+    Kind::ALL.into_iter().find_map(|kind| {
+        let number = key.strip_prefix(&*self::key(&format!("[{}", kind.label())))?.strip_suffix(']')?;
+        Some((kind, number))
+    })
 }
 
 /// The stand-ins of one Call or one request. Only text that's exactly the same gets the same one, because otherwise it
@@ -196,10 +237,11 @@ impl Session {
     pub fn details_in(&self, answer: &str) -> Vec<(Kind, String)> {
         let detail = |found: regex::Match| {
             let key = key(found.as_str());
-            let kind = Kind::ALL.into_iter().find(|kind| key.starts_with(&self::key(&format!("[{}", kind.label()))))?;
+            let (kind, _) = parts(&key)?;
             Some((kind, self.details.get(&key)?.clone()))
         };
-        let mut found: Vec<_> = STAND_IN.find_iter(answer).filter_map(detail).collect();
+        let free = OUTSIDE_ADDRESSES.captures_iter(answer).filter_map(|found| found.name("free"));
+        let mut found: Vec<_> = free.filter_map(detail).collect();
         found.sort_by(|one, other| (one.0.label(), &one.1).cmp(&(other.0.label(), &other.1)));
         found.dedup();
         found
@@ -219,10 +261,19 @@ impl Session {
         hidden
     }
 
-    /// Puts the real details back in a whole answer. A stand-in that this session never made stays as it is.
+    /// Puts the real details back in a whole answer. A stand-in that this session never made stays as it is, and so does one
+    /// in an address, because opening that would send the detail away.
     pub fn restore(&self, answer: &str) -> String {
-        let real = |found: &Captures| self.details.get(&key(&found[0])).map_or(found[0].to_owned(), String::clone);
-        STAND_IN.replace_all(answer, real).into_owned()
+        let real = |found: &Captures| {
+            let detail = found.name("free").and_then(|free| self.details.get(&key(free.as_str())));
+            detail.map_or(found[0].to_owned(), String::clone)
+        };
+        OUTSIDE_ADDRESSES.replace_all(answer, real).into_owned()
+    }
+
+    /// Everything to keep of this session, for [`Redactor::session_from`]: what stands in, and for what.
+    pub fn stand_ins(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
+        self.details.iter().map(|(stand_in, detail)| (&**stand_in, &**detail))
     }
 
     /// Where the private details are, in order and without overlap.
@@ -256,7 +307,7 @@ impl Session {
         let mut done = 0;
         for found in STAND_IN.find_iter(text) {
             let key = key(found.as_str());
-            let kind = Kind::ALL.into_iter().find(|kind| key.starts_with(&self::key(&format!("[{}", kind.label()))));
+            let kind = parts(&key).map(|(kind, _)| kind);
             let real = self.details.entry(key).or_insert_with(|| found.as_str().to_owned());
             if let Some(kind) = kind.filter(|_| real != found.as_str()) {
                 *hidden += &text[done..found.start()];
@@ -300,33 +351,5 @@ fn merged(mut found: Vec<(Span, Kind)>) -> Vec<(Span, Kind)> {
 impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.debug_struct("Session").field("stand_ins", &self.stand_ins.len()).finish_non_exhaustive()
-    }
-}
-
-/// Puts the real details back in an answer that comes in pieces, also when a stand-in is split over two of them.
-#[derive(Debug, Default)]
-pub struct AnswerStream {
-    /// The end of what came in, when that can be the start of a stand-in.
-    held: String,
-}
-
-impl AnswerStream {
-    /// Adds a piece of the answer, and returns what can be shown now.
-    pub fn push(&mut self, session: &Session, piece: &str) -> String {
-        self.held += piece;
-        let can_go_on = |start: &str| {
-            let start = key(start);
-            session.details.keys().any(|key| key.len() > start.len() && key.starts_with(&start))
-        };
-        let open = self.held.rfind('[').filter(|&at| can_go_on(&self.held[at..])).unwrap_or(self.held.len());
-        // A backslash in front can belong to it.
-        let ready = open - usize::from(self.held[..open].ends_with('\\'));
-        let rest = self.held.split_off(ready);
-        session.restore(&std::mem::replace(&mut self.held, rest))
-    }
-
-    /// What's left when the answer ends.
-    pub fn finish(self) -> String {
-        self.held
     }
 }

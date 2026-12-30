@@ -309,6 +309,30 @@ fn panes_move_by_keyboard_and_stay_there(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_draft_can_be_deleted_and_brought_back(cx: &mut TestAppContext) {
+    let shown = screen("call-draft", cx);
+    let papers = shown.page(cx).papers;
+    shown.press("ctrl-tab", cx);
+    shown.press("ctrl-tab", cx);
+    for _ in 0..2 {
+        shown.tab_to("Delete the draft", cx);
+        shown.press("enter", cx);
+        assert!(shown.page(cx).papers.is_empty() && !shown.has("Delete the draft", cx), "its pane is gone too");
+        assert!(shown.elements(cx).iter().any(has_focus), "the keyboard is still somewhere");
+        shown.tab_to("Undo", cx);
+        shown.press("enter", cx);
+        assert_eq!(shown.page(cx).papers, papers);
+        assert!(!shown.has("Undo", cx));
+    }
+    shown.tab_to("Delete the draft", cx);
+    shown.press("enter", cx);
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    shown.step(cx, |_, _| {});
+    assert!(!shown.has("Undo", cx));
+}
+
+#[gpui_kit::test]
 fn a_draft_is_asked_for_in_one_line_and_can_be_edited(cx: &mut TestAppContext) {
     let shown = screen("call-done", cx);
     shown.tab_to("New", cx);

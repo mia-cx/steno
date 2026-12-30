@@ -89,6 +89,13 @@ impl Whiteboard {
         serde_json::to_string_pretty(&self.canvas).expect("a canvas is always JSON")
     }
 
+    /// The board for an agent that reads it: `1| Till (in Store)` for a box and `1>2| receipts` for an arrow.
+    pub fn text(&self) -> String {
+        let all: Vec<_> = (0..self.canvas.nodes.len()).collect();
+        // What the owner took away is only for a model that draws.
+        Self { removed: Vec::new(), ..self.clone() }.show(&all, usize::MAX).0
+    }
+
     /// Takes over the board as the owner changed it, in the form of its file. While they are `typing` in something, this gets
     /// its id and its text from before. No model sees what they typed on the way, and only the whole edit counts as a change.
     pub fn edit(&mut self, file: &str, typing: Option<[String; 2]>) -> Result<()> {

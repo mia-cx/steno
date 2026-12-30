@@ -26,6 +26,7 @@ struct Saved {
     call_panes: Option<PanelState>,
     sentence: Option<String>,
     drafts: Option<Service>,
+    agent_key: Option<String>,
     /// Whether this was saved by a version that has Calls. An older one has them neither on nor off.
     #[serde(default)]
     knows_calls: bool,
@@ -63,6 +64,7 @@ impl Default for Saved {
             call_panes: None,
             sentence: None,
             drafts: None,
+            agent_key: None,
             knows_calls: false,
             keep_writing: None,
         }
@@ -77,6 +79,7 @@ pub fn load(state: &mut State, store: Option<&Store>) -> Result<()> {
     (state.on, state.apps, state.chosen) = (saved.on, saved.apps, saved.chosen);
     (state.server, state.about_me, state.call_folder) = (saved.server, saved.about_me, saved.call_folder);
     (state.call_panes, state.drafts, state.sentence) = (saved.call_panes, saved.drafts, saved.sentence);
+    state.agent_key = saved.agent_key;
     if !saved.knows_calls {
         state.on.insert(Switch::Mode(Mode::Call));
         let is_for_calls = |job: &Job| matches!(job, Job::CallLive | Job::CallVoices | Job::CallNotes);
@@ -117,6 +120,7 @@ pub fn save(state: &State, store: &Store) -> Result<()> {
         call_panes: state.call_panes.clone(),
         sentence: state.sentence.clone(),
         drafts: state.drafts,
+        agent_key: state.agent_key.clone(),
         knows_calls: true,
         keep_writing: None,
     };

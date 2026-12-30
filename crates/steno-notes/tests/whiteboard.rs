@@ -287,6 +287,17 @@ fn a_box_is_high_enough_for_every_line() {
 }
 
 #[test]
+fn an_agent_reads_the_board_without_what_the_owner_took_away() {
+    let turns = turns(&TALK);
+    let mut board = shop(&turns);
+    let mut file = canvas(&board);
+    file["nodes"].as_array_mut().unwrap().pop();
+    file["edges"].as_array_mut().unwrap().pop();
+    board.edit(&file.to_string(), None).unwrap();
+    assert_eq!(board.text(), "Boxes:\n1| Shop\n2| Mail server\nArrows:\n1>2| order\n");
+}
+
+#[test]
 fn an_arrow_that_the_owner_deleted_stays_away() {
     let (turns, notes) = (turns(&TALK), Notes::default());
     let mut board = shop(&turns);

@@ -10,7 +10,7 @@ mod tests;
 mod transcript;
 
 use crate::{
-    calls::{Change, Page, Wish},
+    calls::{Change, Page, Paper, Wish},
     look::{self, Look, field, push, symbol},
     state::{Action, Steno},
     window::day_name,
@@ -54,6 +54,8 @@ pub const SMALLEST: Size<Pixels> = size(px(640.), px(440.));
 /// How wide the Notes are at first.
 const NOTES: Pixels = px(340.);
 const HEADER: Pixels = px(52.);
+/// How long a deleted document can be brought back.
+const UNDO: Duration = Duration::from_secs(30);
 
 /// Asks the transcript to show where something was said.
 struct Jump(TurnId);
@@ -118,6 +120,8 @@ pub struct CallWindow {
     /// What the next document or whiteboard should be, while the owner types it.
     asking: Option<Entity<InputState>>,
     saving: Option<Task<()>>,
+    /// The document that Undo brings back, until the last one of these is over.
+    deleted: Option<(Paper, Task<()>)>,
     _clock: Task<()>,
     _changes: Vec<Subscription>,
 }
@@ -184,6 +188,7 @@ impl CallWindow {
             papers: BTreeMap::new(),
             asking: None,
             saving: None,
+            deleted: None,
             _clock: clock,
             _changes: changes,
         };
@@ -203,6 +208,7 @@ impl CallWindow {
             }
             // A new one comes to the front, because the owner just asked for it.
             Change::Paper(_) => self.add_papers(true, window, cx),
+            Change::NoPaper(paper) => self.remove_paper((**paper).clone(), window, cx),
             Change::Status(_) | Change::Late(_) | Change::WantsNotes(_) | Change::Opened(_) => {}
             _ => return,
         }
@@ -233,6 +239,36 @@ impl CallWindow {
             });
             self.papers.insert(name, (id, focus));
         }
+    }
+
+    fn remove_paper(&mut self, paper: Paper, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, _)) = self.papers.remove(&paper.name) else { return };
+        self.dock.update(cx, |dock, cx| {
+            let pane = dock.panel(id).and_then(|pane| pane.view().downcast::<PaperPane>().ok());
+            pane.into_iter().for_each(|pane| dock.remove_panel(pane, window, cx));
+        });
+        // The keyboard was on its button.
+        window.focus(&focus_of(&self.notes, cx), cx);
+        let over = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(UNDO).await;
+            let _ = this.update(cx, |this, cx| {
+                this.deleted = None;
+                cx.notify();
+            });
+        });
+        self.deleted = Some((paper, over));
+    }
+
+    fn undo(&self, look: Look, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (paper, _) = self.deleted.as_ref()?;
+        let what = format!("Deleted “{}”", paper.name.trim_end_matches(".md"));
+        let bring_back = cx.listener(|this, _, _, cx| {
+            if let Some((paper, _)) = this.deleted.take() {
+                this.wish(Wish::KeepDraft(this.page.read(cx).id, Box::new(paper)), cx);
+                cx.notify();
+            }
+        });
+        Some(look::undo(look, what, bring_back))
     }
 
     fn save_title(&mut self, cx: &mut Context<Self>) {
@@ -454,6 +490,7 @@ impl Render for CallWindow {
         div()
             .id("call")
             .key_context("Call")
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -469,6 +506,7 @@ impl Render for CallWindow {
             .on_action(cx.listener(|this, _: &NextPane, window, cx| this.next_pane(window, cx)))
             .child(self.header(cx))
             .child(div().flex_1().min_h_0().child(self.dock.clone()))
+            .children(self.undo(look, cx))
     }
 }
 

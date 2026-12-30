@@ -2,6 +2,7 @@
 //!
 //! Views draw from `State` and send an `Action`. They never learn who answers: made-up data now, the Engine later.
 use crate::{
+    agents::new_key,
     calls::{self, Wish},
     models::{self, Job, Package},
 };
@@ -65,6 +66,8 @@ pub struct State {
     pub sentence: Option<String>,
     /// Where the panes of the Call window are. `None` until the owner moves one.
     pub call_panes: Option<PanelState>,
+    /// The key that the owner's agents need. `None` until they are let in for the first time.
+    pub agent_key: Option<String>,
     /// What writes the drafts. A model on this Mac isn't good enough at it yet.
     pub drafts: Option<Service>,
     pub keep: BTreeMap<Kept, u16>,
@@ -155,6 +158,8 @@ pub enum Now {
 pub enum Switch {
     Mode(Mode),
     LaunchAtLogin,
+    /// The owner's agents may read Calls and add documents, with the key in [`State::agent_key`].
+    Agents,
     CleanUp,
     RemindInCall,
     LearnSuggestions,
@@ -280,6 +285,8 @@ pub enum Action {
     /// Empty brings Steno's own words back.
     SetSentence(String),
     SetDrafts(Option<Service>),
+    /// No agent with the old key gets in any more.
+    ReplaceAgentKey,
     AddWord(String),
     DeleteWord(String),
     /// Saves a pair. The second value is the text that an edited pair had before.
@@ -437,7 +444,13 @@ impl State {
     /// The part of every action that only changes what is shown and kept.
     pub fn apply(&mut self, action: Action) {
         match action {
-            Action::Set(switch, true) => drop(self.on.insert(switch)),
+            Action::Set(switch, true) => {
+                self.on.insert(switch);
+                if switch == Switch::Agents {
+                    self.agent_key.get_or_insert_with(new_key);
+                }
+            }
+            Action::ReplaceAgentKey => self.agent_key = Some(new_key()),
             Action::Set(switch, false) => drop(self.on.remove(&switch)),
             Action::SetApp(id, switch, on) => {
                 if let Some(app) = self.apps.iter_mut().find(|app| app.id == id) {

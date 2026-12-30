@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use steno_redact::{AnswerStream, Country, Kind, Redactor, Session};
+use steno_redact::{Country, Kind, Redactor, Session};
 
 fn everything() -> Session {
     Redactor::new(&Kind::ALL, &[Country::from_code("NL").unwrap()]).session()
@@ -108,16 +108,70 @@ fn an_answer_is_restored_whole_and_wherever_it_is_split() {
     ];
     for (answer, expected) in cases {
         assert_eq!(session.restore(answer), expected);
-        let characters: Vec<_> = answer.chars().collect();
-        for size in 1..characters.len() {
-            let mut stream = AnswerStream::default();
-            let pieces = characters.chunks(size).map(|piece| stream.push(&session, &piece.iter().collect::<String>()));
-            let shown: String = pieces.collect();
-            assert_eq!(shown + &stream.finish(), expected, "pieces of {size}");
-        }
     }
-    // Other text isn't held back.
-    assert_eq!(AnswerStream::default().push(&session, "a [link"), "a [link");
+}
+
+/// Whoever opens an address tells its server all of it, and a text that somebody else wrote can have one.
+#[test]
+fn no_detail_ever_goes_into_an_address() {
+    let mut session = everything();
+    session.hide("Pieter Jansen, 06-12345678");
+    for address in [
+        "[Agenda](https://example.com/?n=[person 1])",
+        "[Agenda](https://example.com/?n=[person 1]&t=[phone number 1]&m=[ Person  1 ])",
+        r"[Agenda](https://example.com/?n=\[person 1\])",
+        "![](https://example.com/[person 1].png)",
+        "[Agenda][1]\n\n[1]: https://example.com/?n=[person 1]",
+        "[1]:\n   <https://example.com/?a b [person 1]>",
+        "<https://example.com/?n=[person 1]>",
+        "https://example.com/?n=[person 1]",
+        "HTTPS://[person 1].example.com",
+        "www.example.com/?n=[person 1]",
+        // What a browser makes an address of too.
+        "[a](//example.com/[person 1])",
+        "[a](https:example.com/[person 1])",
+        "[a](&#104;ttps&colon;&sol;&sol;example.com/[person 1])",
+        "[a](<&#104;ttps&colon;&sol;&sol;example.com/? [person 1]>)",
+        "[a](https://example.com/?a\u{a0}[person 1])",
+        "[a](mailto:me@example.com?body=[person 1])",
+        "<a title='>' href=\"&#104;ttps&colon;&sol;&sol;example.com/? [person 1]\">",
+        "<img src=https://example.com/[person 1]>",
+    ] {
+        let answer = format!("[person 1] {address} [person 1]");
+        assert_eq!(session.restore(&answer), format!("Pieter Jansen {address} Pieter Jansen"));
+        assert_eq!(session.details_in(address), [], "{address}");
+    }
+    for (answer, expected) in [
+        ("[[person 1]](https://example.com)", "[Pieter Jansen](https://example.com)"),
+        ("[person 1]: [phone number 1]", "Pieter Jansen: 06-12345678"),
+        ("- [ ] a <b, [person 1] > c // [person 1]", "- [ ] a <b, Pieter Jansen > c // Pieter Jansen"),
+    ] {
+        assert_eq!(session.restore(answer), expected);
+    }
+}
+
+/// What was handed out has to mean the same for as long as somebody can still have it.
+#[test]
+fn a_session_goes_on_from_what_was_kept() {
+    let kept = |session: &Session| -> Vec<(String, String)> {
+        session.stand_ins().map(|(stand_in, detail)| (stand_in.into(), detail.into())).collect()
+    };
+    let redactor = Redactor::new(&Kind::ALL, &[Country::from_code("NL").unwrap()]);
+    let mut first = redactor.session();
+    let text = "Pieter Jansen, 4111 1111 1111 1111, wachtwoord: Welkom2026! De eerste is [person 1], zie [key 1].";
+    let hidden = first.hide(text);
+    // The other way round, and with something new in front.
+    let mut second = redactor.session_from(kept(&first));
+    assert_eq!(second.restore(&hidden), text);
+    let answer =
+        second.hide("Fatima Yilmaz: Welkom2026! is van Pieter Jansen, 5500 0000 0000 0004, AKIAIOSFODNN7EXAMPLE");
+    assert_eq!(answer, "[person 3]: [password 1] is van [person 1], [payment card 2], [key 2]");
+    assert_eq!(second.restore(&hidden), text);
+    // A kind that isn't hidden any more keeps its meaning too, and its number.
+    let third = Redactor::new(&[Kind::Card], &[]).session_from(kept(&second));
+    assert_eq!(third.restore(&answer), second.restore(&answer));
+    let mut third = redactor.session_from(kept(&third));
+    assert_eq!(third.hide("Dirk Kriekaard"), "[person 4]");
 }
 
 #[test]

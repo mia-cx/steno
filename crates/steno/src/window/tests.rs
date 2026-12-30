@@ -54,7 +54,10 @@ fn every_control_has_a_name_and_takes_the_keyboard(cx: &mut TestAppContext) {
     let shown = screen(demo::state(), cx);
     for (page, is_new) in Page::ALL.into_iter().flat_map(|page| [(page, false), (page, true)]) {
         cx.update(|cx| {
-            shown.state.update(cx, |state, _| *state = if is_new { demo::first_start() } else { demo::state() })
+            shown.state.update(cx, |state, _| {
+                *state = if is_new { demo::first_start() } else { demo::state() };
+                state.apply(Action::Set(Switch::Agents, !is_new));
+            })
         });
         shown.step(cx, |window, cx| {
             shown.main.update(cx, |main, cx| {
@@ -124,4 +127,29 @@ fn words_can_be_added_edited_and_brought_back_by_keyboard(cx: &mut TestAppContex
     shown.tab_to("Launch automatically at login", cx);
     shown.press("space", cx);
     assert!(!shown.state(cx).is_on(Switch::LaunchAtLogin));
+}
+
+#[gpui_kit::test]
+fn agents_come_in_with_a_command_that_the_owner_copies(cx: &mut TestAppContext) {
+    let shown = screen(demo::state(), cx);
+    shown.tab_to("Settings", cx);
+    shown.press("enter", cx);
+    let has_copy = |cx: &mut TestAppContext| {
+        shown.elements(cx).iter().any(|element| element.label() == Some("Copy the command for Codex"))
+    };
+    assert!(!has_copy(cx));
+    shown.tab_to("Let my agents read Calls and add documents", cx);
+    shown.press("space", cx);
+    let key = shown.state(cx).agent_key.unwrap();
+    for (name, begins) in [("Claude Code", "claude mcp remove -s user steno"), ("Codex", "codex mcp add steno")] {
+        shown.tab_to(&format!("Copy the command for {name}"), cx);
+        shown.press("enter", cx);
+        // The clipboard of the test, and not that of this Mac.
+        let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+        assert!(copied.starts_with(begins) && copied.contains(&format!("STENO_KEY={key} ")), "{copied}");
+        assert!(copied.ends_with("/steno-mcp'"), "{copied}");
+    }
+    shown.tab_to("Replace Key", cx);
+    shown.press("enter", cx);
+    assert_ne!(shown.state(cx).agent_key.unwrap(), key);
 }
