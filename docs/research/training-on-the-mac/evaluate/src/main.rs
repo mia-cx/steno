@@ -39,7 +39,10 @@ async fn open(model: &str, adapter: &str) -> Model {
     let adapter = (adapter != "-").then(|| adapter.into());
     let folder = std::env::temp_dir();
     let llama = Llama { model: model.into(), adapter, context: 4096, running: vec![], start: true, folder };
-    llama.open(&Tools::new("/opt/homebrew/bin")).await.expect("a server")
+    // The folder with `llama-server`. By itself that keeps up to 8 GB of earlier prompts in memory, and Steno can't tell it
+    // not to yet. So `quiet/llama-server` does, and starts the real one.
+    let folder = std::env::var("LLAMA_FOLDER").expect("LLAMA_FOLDER");
+    llama.open(&Tools::new(folder)).await.expect("a server")
 }
 
 /// How the text goes on. It stops the model once `is_enough`.
