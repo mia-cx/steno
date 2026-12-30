@@ -72,6 +72,30 @@ fn the_last_pass_keeps_what_the_owner_wrote_and_does_not_bring_back_what_they_re
     assert!(draft.next(&call(&turns), &notes).is_none());
 }
 
+/// The app hides who somebody is from a model that isn't on this computer.
+#[test]
+fn hidden_details_stay_hidden_in_the_next_request() {
+    let turns = turns(&TALK);
+    let (mut draft, notes) = (Draft::new("a mail"), Notes::default());
+    let shown = |line: &str| line.replace("[person 1]", "Sam").replace("[person 2]", "Robin");
+    let request = draft.next(&call(&turns), &notes).unwrap();
+    draft.take(&request, "Hi [person 1]\nAsk [person 2]\nBye", false).unwrap();
+    assert_eq!(shown(&draft.text()), "Hi Sam\nAsk Robin\nBye\n");
+    // The owner sees the names, removes one line and writes another.
+    draft.edit_shown("Hi Sam\nThe button is green\nBye\n", shown);
+    assert_eq!(draft.text(), "Hi [person 1]\nThe button is green\nBye\n");
+    draft.read_again();
+    let request = draft.next(&call(&turns), &notes).unwrap();
+    assert!(request.text.contains("1| Hi [person 1]\n2| The button is green") && !request.text.contains("Sam"));
+    let answer = changes(json!([
+        { "how": "replace", "line": 1, "text": "Dear [person 1]" },
+        { "how": "replace", "line": 2, "text": "" },
+        { "how": "add", "line": 2, "text": "Ask [person 2]" },
+    ]));
+    draft.take(&request, &answer, false).unwrap();
+    assert_eq!(draft.text(), "Dear [person 1]\nThe button is green\nBye\n");
+}
+
 /// Its line numbers are about the text from before the edit.
 #[test]
 fn an_answer_from_before_an_edit_is_refused_and_asked_again() {
