@@ -5,7 +5,7 @@ mod common;
 use std::{fs, thread};
 
 use common::{Keys, SECOND, day, files, recordings, tone};
-use steno_store::{Audio, Error, NotesText, Store};
+use steno_store::{Audio, Error, NewSource, NotesText, Store};
 
 #[test]
 fn copies_that_make_a_store_at_once_share_one() {
@@ -40,6 +40,26 @@ fn only_one_copy_records_and_the_other_can_read() {
     assert!(second.record(audio).is_err());
     drop(recorder);
     assert_eq!(second.record(audio).unwrap().saved_until(), 2 * SECOND as u64);
+}
+
+#[test]
+fn two_threads_of_one_app_record_at_the_same_time() {
+    let folder = tempfile::tempdir().unwrap();
+    let open = || Store::open(&folder.path().join("store"), &Keys(folder.path().join("keys"))).unwrap();
+    let (store, stranger) = (open(), open());
+    let shared = store.share().unwrap();
+    let dictation = Audio::Dictation(store.start_dictation("Mail", day(0)).unwrap());
+    let call = shared.start_call("Plan", day(0)).unwrap();
+    let mic = shared.add_source(call, NewSource { key: "mic", name: "Me", is_owner: true, is_steady: true }).unwrap();
+    let (mut one, mut other) = (store.record(dictation).unwrap(), shared.record(Audio::Call(call, mic)).unwrap());
+    one.append(&tone(SECOND, 0.5)).unwrap();
+    other.append(&tone(SECOND, 0.5)).unwrap();
+    assert!(matches!(shared.record(dictation), Err(Error::InUse)));
+    // The right to record goes on with the last of the two.
+    drop((store, one));
+    assert!(matches!(stranger.record(dictation), Err(Error::InUse)));
+    drop((shared, other));
+    stranger.record(dictation).unwrap();
 }
 
 #[test]

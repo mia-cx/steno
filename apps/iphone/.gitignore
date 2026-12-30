@@ -1,0 +1,7 @@
+# Made by build-core.
+Core/steno_phoneFFI.xcframework
+Core/Sources/StenoPhone/steno_phone.swift
+.build/
+.swiftpm/
+xcuserdata/
+*.profraw

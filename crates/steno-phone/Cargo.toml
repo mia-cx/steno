@@ -1,0 +1,31 @@
+[package]
+name = "steno-phone"
+description = "What the iPhone app asks of the shared crates. It decides, and Swift does what it says."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["lib", "staticlib"]
+
+# Writes the Swift side of the bridge. It never ends up in the app.
+[[bin]]
+name = "steno-phone-bindings"
+path = "src/bindings.rs"
+required-features = ["bindings"]
+
+[features]
+bindings = ["uniffi/cli"]
+
+[dependencies]
+steno-core = { path = "../steno-core" }
+steno-store = { path = "../steno-store" }
+thiserror = "2"
+uniffi = "0.33"
+
+[dev-dependencies]
+libc = "0.2"
+tempfile = "3"
+
+[lints]
+workspace = true

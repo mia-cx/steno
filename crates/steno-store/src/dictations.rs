@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use rusqlite::{Row, params};
+use rusqlite::{Row, Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{Memo, Result, Store, found, from_millis, to_millis};
@@ -20,6 +20,8 @@ pub struct Dictation {
     /// As the speech model heard it. Empty until it is saved, so after a crash the sound can still become text.
     pub raw: String,
     pub cleaned: String,
+    /// Whether the text was seen in the field that it was for.
+    pub is_inserted: bool,
     /// Only for a Memo.
     pub memo: Option<Memo>,
 }
@@ -39,9 +41,33 @@ impl Store {
         found(self.db.execute(sql, params![id.0, raw, cleaned])?)
     }
 
+    /// Call this once the text is in its field.
+    pub fn mark_inserted(&self, id: DictationId) -> Result<()> {
+        found(self.db.execute("UPDATE dictations SET is_inserted = 1 WHERE id = ?1", [id.0])?)
+    }
+
+    /// Throws dictations away at once, or takes that back. After this they are in no list and no search, whatever happens to
+    /// the app. Follow it with [`delete_dictation`](Self::delete_dictation) for each, which takes longer. The ones that are
+    /// gone already don't matter.
+    pub fn set_discarded(&self, dictations: &[DictationId], is_discarded: bool) -> Result<()> {
+        let step = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        for id in dictations {
+            let sql = "UPDATE dictations SET is_discarded = ?2 WHERE id = ?1";
+            step.prepare_cached(sql)?.execute(params![id.0, is_discarded])?;
+        }
+        Ok(step.commit()?)
+    }
+
+    /// The ones that the app didn't get to delete before it stopped.
+    pub fn discarded(&self) -> Result<Vec<DictationId>> {
+        let mut query = self.db.prepare("SELECT id FROM dictations WHERE is_discarded")?;
+        Ok(query.query_map([], |row| Ok(DictationId(row.get(0)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The newest ones first.
     pub fn dictations(&self, most: usize) -> Result<Vec<Dictation>> {
-        let mut query = self.db.prepare("SELECT * FROM dictations ORDER BY at DESC, id DESC LIMIT ?1")?;
+        let mut query =
+            self.db.prepare("SELECT * FROM dictations WHERE NOT is_discarded ORDER BY at DESC, id DESC LIMIT ?1")?;
         Ok(query.query_map([most], dictation)?.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -80,6 +106,7 @@ pub(crate) fn dictation(row: &Row) -> rusqlite::Result<Dictation> {
         at: from_millis(row.get("at")?),
         raw: row.get("raw")?,
         cleaned: row.get("cleaned")?,
+        is_inserted: row.get("is_inserted")?,
         memo: Memo::of(row)?,
     })
 }

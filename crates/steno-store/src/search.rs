@@ -32,7 +32,7 @@ impl Store {
         let mut query = self.db.prepare(
             "SELECT at, 0, dictations.id, NULL, NULL
                 FROM dictation_words JOIN dictations ON dictations.id = dictation_words.rowid
-                WHERE dictation_words MATCH ?1
+                WHERE dictation_words MATCH ?1 AND NOT is_discarded
             UNION ALL
             SELECT started_at + start / 16 /* samples in a millisecond */, 1, call, source, number
                 FROM turn_words JOIN turns ON turns.id = turn_words.rowid JOIN calls ON calls.id = call

@@ -45,6 +45,7 @@ impl From<keyring::Error> for Error {
 /// be checked before anything opens the database, which would already change files.
 pub(crate) type Id = [u8; 16];
 
+#[derive(Clone)]
 pub(crate) struct Key(pub Zeroizing<[u8; 32]>);
 
 impl Key {

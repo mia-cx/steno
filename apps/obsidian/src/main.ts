@@ -4,9 +4,10 @@ import { findPlace, insertion, placeAt, type Place } from './place';
 
 const DEFAULT_SETTINGS = { folder: 'Memos' };
 
-// Both live in this device's own storage, because Steno sends a Memo to the device it was spoken on.
+// These live in this device's own storage, because Steno sends a Memo to the device it was spoken on.
 const SAVED_IDS = 'steno-saved-ids';
 const PLACES = 'steno-places';
+const KEY = 'steno-key';
 
 const SAVED_IDS_LIMIT = 500;
 const PLACES_LIMIT = 10;
@@ -37,7 +38,21 @@ export default class StenoPlugin extends Plugin {
       const place = placeAt(note.file.path, note.editor.getValue(), cursorOffset(note));
       this.app.saveLocalStorage(PLACES, [...this.places(), { id, ...place }].slice(-PLACES_LIMIT));
     }
-    window.open(`steno://memo?id=${id}&to=cursor`);
+    // The iPhone app depends on the form of this link: apps/iphone/Core/Sources/StenoKit/Links.swift reads `id` and `key`.
+    window.open(`steno://memo?id=${id}&to=cursor&key=${this.key()}`);
+  }
+
+  /**
+   * Shows Steno that a link comes from here, because any website can open one too. Steno asks once whether this key may
+   * start recordings. It never goes anywhere else, and Steno never sends it back.
+   */
+  private key(): string {
+    const known: string | null = this.app.loadLocalStorage(KEY);
+    if (known) return known;
+    const random = crypto.getRandomValues(new Uint8Array(16));
+    const key = Array.from(random, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    this.app.saveLocalStorage(KEY, key);
+    return key;
   }
 
   /** Where the last few Memos were started in Obsidian, by the id that Steno sends back. */

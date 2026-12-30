@@ -1,19 +1,20 @@
--- People can join while a Call runs, and come back, also after a crash.
-ALTER TABLE sources ADD COLUMN key TEXT NOT NULL DEFAULT '';
-ALTER TABLE sources ADD COLUMN is_owner INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE sources ADD COLUMN is_steady INTEGER NOT NULL DEFAULT 1;
--- Until now, the first Source was the microphone.
-UPDATE sources SET key = number, is_owner = number = 0;
-CREATE UNIQUE INDEX source_keys ON sources (call, key);
+-- Notes and drafts have a state that only the crate which makes them understands.
+ALTER TABLE calls DROP COLUMN notes;
+ALTER TABLE calls ADD COLUMN notes_state TEXT; -- JSON
+ALTER TABLE calls ADD COLUMN notes_text TEXT; -- JSON: what they say, for search and the Markdown file
+ALTER TABLE artifacts ADD COLUMN state TEXT; -- JSON, only for drafts
 
-ALTER TABLE calls ADD COLUMN muted_by INTEGER; -- 1 the app, 2 Steno
+CREATE VIRTUAL TABLE note_words USING fts5(text, tokenize = "unicode61 remove_diacritics 2");
+INSERT INTO note_words (note_words, rank) VALUES ('secure-delete', 1);
 
--- Where nothing was recorded, and not because of a mute.
-CREATE TABLE gaps (
-    id INTEGER PRIMARY KEY,
-    call INTEGER NOT NULL REFERENCES calls ON DELETE CASCADE,
-    source INTEGER, -- Empty when the whole Call has the gap.
-    start INTEGER NOT NULL,
-    stop INTEGER NOT NULL
-) STRICT;
-CREATE INDEX gaps_of_call ON gaps (call);
+-- The odd character between the lines counts as a word, and nobody can search for it. Without it, a Chinese phrase could
+-- begin in one line and end in the next.
+CREATE TRIGGER notes_changed AFTER UPDATE OF notes_text ON calls WHEN new.notes_text IS NOT old.notes_text BEGIN
+    DELETE FROM note_words WHERE rowid = old.id;
+    INSERT INTO note_words (rowid, text)
+        SELECT new.id, searchable(group_concat(atom, ' ' || char(0xE000) || ' '))
+            FROM json_tree(new.notes_text) WHERE type = 'text';
+END;
+CREATE TRIGGER notes_deleted AFTER DELETE ON calls BEGIN
+    DELETE FROM note_words WHERE rowid = old.id;
+END;

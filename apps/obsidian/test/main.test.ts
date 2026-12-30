@@ -143,7 +143,7 @@ test('each Memo returns to the note where it was started, and any other goes to 
   const { app, notes, record, send } = await setup();
   await app.open('One.md', 'One: |.');
   const one = record();
-  expect(opened.mock.calls).toEqual([[`steno://memo?id=${one}&to=cursor`]]);
+  expect(opened.mock.calls).toEqual([[expect.stringMatching(`^steno://memo\\?id=${one}&to=cursor&key=[0-9a-f]{32}$`)]]);
   await app.open('Two.md', 'Two: |.');
   const two = record();
   await app.open('Now.md', 'Now: |.');
@@ -195,4 +195,19 @@ test('a link without a Memo changes nothing', async () => {
   await send({ to: 'new', text: 'No id' }, { id: '1', to: 'new' });
   expect(notes()).toEqual({});
   expect(Notice.shown).toEqual(['This link has no Memo in it.', 'This link has no Memo in it.']);
+});
+
+test('every Memo brings the same key, each vault has its own, and only the link to record has one', async () => {
+  const [mine, other] = [await setup(), await setup()];
+  const keyOf = (vault: typeof mine) => {
+    vault.record();
+    return new URL(opened.mock.lastCall?.[0]).searchParams.get('key');
+  };
+  const key = keyOf(mine);
+  expect(keyOf(mine)).toBe(key);
+  expect(keyOf(other)).not.toBe(key);
+
+  await mine.send({ id: '1', to: 'new', text: 'Text', 'x-success': 'steno://delivered?id=1' });
+  expect(opened.mock.lastCall).toEqual(['steno://delivered?id=1']);
+  expect(JSON.stringify(mine.notes())).not.toContain(key);
 });

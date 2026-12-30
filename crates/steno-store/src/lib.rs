@@ -60,12 +60,14 @@ pub use recording::{Audio, Listener, Piece, Recorder};
 pub use search::Hit;
 
 /// Each one runs once, in order. Never change one that has shipped: add the next.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("schema_1.sql"),
     include_str!("schema_2.sql"),
     include_str!("schema_3.sql"),
     include_str!("schema_4.sql"),
     include_str!("schema_5.sql"),
+    include_str!("schema_6.sql"),
+    include_str!("schema_7.sql"),
 ];
 
 /// No message holds what somebody typed or said.
@@ -142,7 +144,8 @@ impl From<serde_json::Error> for Error {
 ///
 /// Several can be open on one folder, also in several processes. For slow work beside a running Call, such as an export or
 /// clearing, open a second one in another thread. But only one records and continues Calls: the first that starts with
-/// that, until it and its [`Recorder`]s are dropped. The others get [`Error::InUse`] for it, and can still read.
+/// that, until it and its [`Recorder`]s are dropped. The others get [`Error::InUse`] for it, and can still read. Within one
+/// app, [`share`](Store::share) gives a connection that may do it too.
 pub struct Store {
     folder: PathBuf,
     key: Key,
@@ -160,6 +163,15 @@ impl Store {
         let key = Key::read(keys, &id_of(&folder::database(folder))?)?;
         let store = Self::open_with(folder, key)?;
         store.remove_abandoned()?;
+        Ok(store)
+    }
+
+    /// A second connection for another thread, which may record at the same time as this one. The first of the two to ask
+    /// takes that right for both.
+    pub fn share(&self) -> Result<Self> {
+        let lock = self.lock_recording()?;
+        let store = Self::open_with(&self.folder, self.key.clone())?;
+        store.recording_lock.get_or_init(|| lock);
         Ok(store)
     }
 

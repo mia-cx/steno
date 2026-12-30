@@ -4,6 +4,7 @@ pub mod call;
 pub mod clean;
 pub mod pause;
 mod sound;
+pub mod talk;
 pub mod transcript;
 pub mod turns;
 mod voices;

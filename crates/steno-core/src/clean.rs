@@ -173,7 +173,7 @@ fn allows(lists: &WordLists, before: &[&str], from: &[&str], to: &[&str]) -> boo
 }
 
 /// The words that stay, as pairs of positions, so that as many as possible do.
-fn matches<T: PartialEq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
+pub(crate) fn matches<T: PartialEq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
     // How many words can stay from each pair of positions on.
     let mut best = vec![vec![0; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
