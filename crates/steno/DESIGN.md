@@ -32,4 +32,7 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 ## The bar
 
 - 440 by 60 points in every state, so it never jumps. It shows two lines at most, and the newest words when there are more.
-- Clicks go through it to the app below, except when it offers Copy.
+- Clicks go through it to the app below, except when it offers Copy or asks something.
+- A text that didn't land is a normal end, not an error: grey, with its own words and Copy. It says what the owner can do.
+- What went wrong has a title, and a second line with what helps. The bar goes away by itself, so nothing in it is the only place where something can be found.
+- It asks about a correction only when nobody is dictating.

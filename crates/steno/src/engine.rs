@@ -186,17 +186,29 @@ struct Sound {
     metered: Duration,
 }
 
+/// What this version has and does before the owner changed anything, on a Mac with this much memory in GB.
+pub fn new_installation(memory: u64) -> State {
+    let mut state = State {
+        memory,
+        later: [Mode::Call, Mode::Tab].into(),
+        usable: Some([SPEECH_MODEL, CLEANING_MODEL].map(String::from).into()),
+        downloaded: [CLEANING_MODEL.into()].into(),
+        modes: [(Mode::Talk, Now::NoModel)].into(),
+        ..State::default()
+    };
+    saved::load(&mut state, None).expect("only a store can fail");
+    state.chosen = models::pick(memory);
+    state
+}
+
 impl<W: World> Engine<W> {
     pub fn new(world: W, folders: Folders, keys: Keys, memory: u64) -> Self {
-        let usable = [SPEECH_MODEL, CLEANING_MODEL].map(String::from).into();
-        let later = [Mode::Call, Mode::Tab].into();
-        let state = State { memory, later, usable: Some(usable), ..State::default() };
         Self {
             world,
             folders,
             keys,
             store: None,
-            state,
+            state: new_installation(memory),
             is_changed: true,
             talk: Talk::default(),
             last_id: 0,
@@ -219,13 +231,10 @@ impl<W: World> Engine<W> {
     pub fn start(&mut self, now: Duration) {
         if let Err(error) = self.open_store() {
             self.store_failed(&error);
-            // What a new installation has, until the store opens.
-            let _ = saved::load(&mut self.state, None);
         }
         if self.state.chosen.is_empty() {
             self.state.chosen = models::pick(self.state.memory);
         }
-        self.state.downloaded.insert(CLEANING_MODEL.into());
         self.world.wake_cleaner();
         self.look_for_speech();
         if !self.has_speech {

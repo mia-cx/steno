@@ -1,5 +1,9 @@
 //! Made-up data and answers, to look at the app without its Engine. Nothing here touches the Mac.
-use crate::{models, state::*};
+use crate::{
+    engine::{SPEECH_MODEL, new_installation},
+    models,
+    state::*,
+};
 use gpui_kit::{App, Entity};
 use jiff::{ToSpan, ZonedDateTime, civil::time};
 use std::{sync::Arc, time::Duration};
@@ -137,19 +141,11 @@ pub fn state() -> State {
 }
 
 /// A new installation: nothing allowed, said or saved yet.
+/// While the speech model comes in.
 pub fn first_start() -> State {
-    State {
-        granted: Default::default(),
-        history: Default::default(),
-        dictionary: Default::default(),
-        pairs: Default::default(),
-        apps: vec![],
-        front: None,
-        stored_bytes: 0,
-        about_me: String::new(),
-        downloading: Default::default(),
-        ..state()
-    }
+    let mut state = new_installation(24);
+    state.downloading.insert(SPEECH_MODEL.into(), 0.4);
+    state
 }
 
 pub fn bar(name: &str) -> Option<Bar> {

@@ -773,6 +773,9 @@ fn a_new_installation_gets_its_model_and_then_talk_works() {
     desk.start();
     assert_eq!((desk.world().downloads, desk.state().modes[&Mode::Talk]), (1, Now::NoModel));
     assert!(desk.state().needs_setup());
+    for state in [desk.state(), &new_installation(16)] {
+        assert_eq!(state.chosen[&models::Job::TalkSpeech], SPEECH_MODEL);
+    }
     desk.press();
     assert_eq!(desk.bar(), Some(&Bar::Notice(Notice::ModelNotThere)));
     let half = SPEECH_FILES.iter().map(|file| file.bytes).sum::<u64>() / 2;
