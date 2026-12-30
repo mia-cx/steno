@@ -1,0 +1,49 @@
+box a: return|drop
+box b: scan
+box c: shel
+box d: repair|fix
+box e: catalog|catalogue
+box f: reservation|reserv|hold
+box g: letter|message|text
+arrow a>b
+arrow b>c
+arrow b>d
+arrow b>e
+arrow e>f
+arrow f>g
+group a b c: downstairs|ground
+group d e: upstairs
+removes: bin
+gone: stamp
+gone: robot
+maybe: reader|visitor|people|borrower
+maybe: damaged
+maybe: quarantine
+---
+Ruth: Can we write down what happens to a book when it comes back? For the new volunteers.
+Emil: Sure. People drop it in the return slot at the door.
+Ruth: Then we stamp it.
+Emil: We haven't stamped anything since spring, Ruth. We scan it now.
+Ruth: Oh, right. I still have the stamp in my drawer. Okay, no stamp, we scan it.
+Emil: So from the return slot it goes to the scanning desk.
+Ruth: And the scanning tells the catalogue that the book is back.
+Emil: Yes. And then the book goes onto the shelf.
+Ruth: Unless it's broken. Then it goes from the scanning desk to the repair table.
+Emil: And really hopeless ones go in the bin.
+Ruth: From the repair table into the bin, yes. Sadly.
+Emil: They have a robot for all this in the big library, you know.
+Ruth: We are not getting a robot.
+Emil: I know, I know. No robot.
+Ruth: Did you water the plant on the second floor?
+Emil: I did. It's not going to make it.
+Ruth: Oh dear. Where were we? Reservations. Somebody may be waiting for the book.
+Emil: The scanning desk checks the reservations.
+Ruth: Does it? I thought the catalogue does that by itself.
+Emil: Hm. You're right, the catalogue does it. As soon as it knows that the book is back, it looks at the reservations.
+Ruth: So not the scanning desk. And when there is a reservation, that person gets a message.
+Emil: Yes, a text message, not a letter any more.
+Ruth: For somebody new, it helps to know what is on which floor.
+Emil: Right. Downstairs are the return slot, the scanning desk and the shelves.
+Ruth: And upstairs the repair table and the computer with the catalogue.
+Emil: Perfect. Shall I make tea?
+Ruth: Please.

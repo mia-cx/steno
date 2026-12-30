@@ -1,0 +1,31 @@
+box a: topic
+box b: write|writing|article
+box c: photo|picture
+box d: layout|lay|design
+box e: check|proofread|read
+box f: print
+arrow a>b
+arrow a>c
+arrow b>d
+arrow c>d
+arrow d>e
+arrow e>f
+maybe: hand|deliver
+gone: newsletter
+---
+Lena: How do we make the club magazine this time? Last time was chaos.
+Sam: We start with choosing the topics, all together.
+Lena: Yes. And once we have the topics, two things can happen at the same time. People write their articles, and Jo takes the photos.
+Sam: Right, the photos don't have to wait for the articles.
+Lena: And only when both are in, I do the layout.
+Sam: Then to the printer.
+Lena: Hm, last time there were eleven mistakes in it.
+Sam: Eleven! I only saw two.
+Lena: My aunt counted them.
+Sam: Of course she did. Okay, so somebody has to check it before it goes to the printer. After the layout.
+Lena: Yes. Layout, then checking, then printing.
+Sam: Should we also do a newsletter?
+Lena: Oh no. Please, no newsletter. One thing at a time.
+Sam: Fine, no newsletter.
+Lena: Is it still raining there?
+Sam: It never stopped.

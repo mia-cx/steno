@@ -1,0 +1,31 @@
+box a: sensor
+box b: gateway
+box c: database|storage
+box d: dashboard
+box e: alarm|alert
+arrow a>b
+arrow b>c
+arrow c>d
+arrow b>e
+gone: queue
+maybe: phone
+maybe: greenhouse
+---
+Mara: So let me explain the greenhouse system once more, from the start.
+Tobi: Please. I got lost last time.
+Mara: There are sensors in the soil. They send their numbers to the gateway, that's the little box at the door.
+Tobi: And the gateway sends it to the dashboard?
+Mara: Not directly. The gateway puts everything in a queue, and the queue fills the database.
+Tobi: Why a queue?
+Mara: In case the database is down. The dashboard only reads from the database.
+Tobi: Okay. And the alarm, when it's too dry? Where does that come from?
+Mara: From the database, there's a job that looks at it every hour.
+Tobi: Every hour is slow. My tomatoes would be dead by then.
+Mara: How are the tomatoes?
+Tobi: Red, finally! I'll bring you some on Monday.
+Mara: Lovely. But you have a point. The gateway sees the numbers first, so the gateway should send the alarm itself.
+Tobi: Yes, let the gateway do the alarm. Then the database has nothing to do with it.
+Mara: Agreed. And you know what, the gateway can keep a day of numbers in its own memory. So we don't need that queue at all.
+Tobi: So the gateway writes to the database directly?
+Mara: Directly. The queue is out.
+Tobi: That's a lot simpler.

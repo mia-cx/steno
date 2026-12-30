@@ -1,0 +1,24 @@
+box a: site|website|shop
+box b: payment|pay
+box c: warehouse
+box d: courier|carrier
+arrow a>b
+arrow a>c
+arrow c>d
+gone: spreadsheet|sheet
+maybe: customer
+maybe: label
+maybe: email|mail
+---
+Ivy: Can we draw how an order goes? I always mix it up.
+Omar: Sure. So the customer orders on the website. The website asks the payment service whether it's paid.
+Ivy: Right, and then it lands in the spreadsheet.
+Omar: For now, yes. The website puts it in the spreadsheet and somebody in the warehouse reads that.
+Ivy: Did you have lunch already, by the way?
+Omar: I had soup. It was too hot.
+Ivy: Ha. Okay, back to it. After the warehouse it goes to the courier.
+Omar: Yes, the warehouse packs it and gives it to the courier.
+Ivy: That spreadsheet, though. It goes wrong every week.
+Omar: Honestly, let's drop it. The website can send the order straight to the warehouse.
+Ivy: Yes please. No more spreadsheet then, straight to the warehouse.
+Omar: Good. That's the whole thing, I think.
