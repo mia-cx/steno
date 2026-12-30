@@ -1,0 +1,13 @@
+decision: television|televisions|tv|tvs only|just|solely
+decision: sixty|elderly|older|eighty|60|80
+decision: corporate|company|image|logo
+decision: teletext
+decision: few|less|fewer|minimal|limited|basic button|buttons
+decision: docking|station
+decision: signal|sound|beep|audio|noise|whistle|alarm
+decision: lcd|screen|display
+decision: fancy
+decision: easy|learn
+decision: language|languages
+todo: component|components
+todo: trend|trends|interface

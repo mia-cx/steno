@@ -1,0 +1,7 @@
+decision: colour|colours|color|colors|colourful|colorful|bright|trendy
+decision: push|button|buttons
+decision: batteries|battery
+todo: evaluation
+todo: prototype|clay|modelling|modeling
+todo: interface
+todo: voice|speech|recognition cost|costs|price|research|expensive|find
