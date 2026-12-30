@@ -2,15 +2,15 @@
 import StenoKit
 import SwiftUI
 
-/// Where Memos go.
+/// Where Memos go, and whether Obsidian may start one.
 public struct SettingsScreen: View {
-    let steno: Steno
+    let desk: Desk
     @State private var destination: Destination
     @State private var problem: Desk.Problem?
 
-    public init(steno: Steno) {
-        self.steno = steno
-        _destination = State(initialValue: (try? steno.destination()) ?? .newNote)
+    public init(desk: Desk) {
+        self.desk = desk
+        _destination = State(initialValue: (try? desk.steno.destination()) ?? .newNote)
     }
 
     public var body: some View {
@@ -31,11 +31,14 @@ public struct SettingsScreen: View {
                     Text("In Shortcuts, put “Record Memo and Get Text” before “Append to Note”.")
                 }
             }
+            if desk.allowsObsidian {
+                Button("Stop Obsidian from Starting Recordings", role: .destructive) { desk.forbidObsidian() }
+            }
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: destination) {
-            do { try steno.setDestination(destination: destination) } catch { problem = .notSaved }
+            do { try desk.steno.setDestination(destination: destination) } catch { problem = .notSaved }
         }
         .problemAlert($problem)
     }

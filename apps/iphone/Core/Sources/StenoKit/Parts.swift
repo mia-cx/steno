@@ -56,6 +56,12 @@ public struct HeldBack: Error {
     public init() {}
 }
 
+/// Keeps the keys of the Obsidian vaults that may start a recording.
+public protocol Permissions: Sendable {
+    func allowedKeys() -> Set<String>
+    func allow(_ keys: Set<String>) throws
+}
+
 /// What the app asks of iOS.
 @MainActor public protocol Phone: AnyObject {
     /// Whether the app is on screen. Only then can it open another one.

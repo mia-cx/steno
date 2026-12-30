@@ -67,11 +67,12 @@ final class Launch {
     func open() {
         guard desk == nil else { return }
         let support = URL.applicationSupportDirectory
+        let keychain = Keychain()
         do {
-            let steno = try Steno.open(folder: support.appending(path: "Steno").path, keys: Keychain())
+            let steno = try Steno.open(folder: support.appending(path: "Steno").path, keys: keychain)
             let desk = Desk(
                 steno: steno, microphone: PhoneMicrophone(), speech: CoreMLModels(folder: support.appending(path: "Models")),
-                cleaner: AppleModel(), phone: phone)
+                cleaner: AppleModel(), permissions: keychain, phone: phone)
             state = .open(desk)
             Task {
                 await phone.clear()

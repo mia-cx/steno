@@ -2,25 +2,26 @@ import Foundation
 
 /// The links that other apps open Steno with. Any website can do that too, so nothing in them is trusted.
 public enum Link: Equatable {
-    /// From the microphone button in Obsidian. Only an id that looks like one of the plugin's own gets here. That stops a
-    /// recording by accident, and not somebody who knows what those ids look like.
-    case memo(id: String)
+    /// From the microphone button in Obsidian. The key says which vault it comes from. Only one that the owner allowed
+    /// records, see ``Desk/open(_:)``.
+    case memo(id: String, key: String?)
     /// Obsidian has saved a Memo.
     case delivered(id: String)
 
     public init?(_ url: URL) {
-        guard url.scheme == "steno", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-            let id = parts.queryItems?.first(where: { $0.name == "id" })?.value
-        else { return nil }
-        switch parts.host {
-        // The time in milliseconds and a random number, both with base 36: "mjr2k9zt-4fz1x8a2b7c".
-        case "memo" where id.wholeMatch(of: /[0-9a-z]{8}-[0-9a-z]{1,16}/) != nil: self = .memo(id: id)
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        func value(_ name: String) -> String? {
+            let value = items?.first { $0.name == name }?.value
+            return value?.wholeMatch(of: /[A-Za-z0-9-]{1,64}/) == nil ? nil : value
+        }
+        guard url.scheme == "steno", let id = value("id") else { return nil }
+        switch url.host() {
+        case "memo": self = .memo(id: id, key: value("key"))
         case "delivered": self = .delivered(id: id)
         default: return nil
         }
     }
 }
-
 
 extension Memo {
     /// Brings this Memo to the Obsidian plugin, which opens `x-success` once it is saved. `nil` when it doesn't go there.

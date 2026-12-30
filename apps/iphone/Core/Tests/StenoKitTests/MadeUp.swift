@@ -156,6 +156,12 @@ final class Keys: KeyStore, @unchecked Sendable {
     func write(name: String, key: Data) throws(KeyError) { keys[name] = key }
 }
 
+final class MadeUpPermissions: Permissions, @unchecked Sendable {
+    private var keys: Set<String> = []
+    func allowedKeys() -> Set<String> { keys }
+    func allow(_ keys: Set<String>) { self.keys = keys }
+}
+
 /// A phone with made-up parts and a real store.
 @MainActor final class World {
     private let folder = URL.temporaryDirectory.appending(path: "steno-test-\(UUID().uuidString)")
@@ -164,6 +170,7 @@ final class Keys: KeyStore, @unchecked Sendable {
     let speech: MadeUpSpeech
     let cleaner = MadeUpCleaner()
     let phone = MadeUpPhone()
+    let permissions = MadeUpPermissions()
 
     init(_ speech: MadeUpSpeech, microphone: MadeUpMicrophone = MadeUpMicrophone()) {
         (self.speech, self.microphone) = (speech, microphone)
@@ -181,9 +188,10 @@ final class Keys: KeyStore, @unchecked Sendable {
         return desk
     }
 
-    /// The app before it has begun.
-    func desk() throws -> Desk {
-        Desk(steno: try open(), microphone: microphone, speech: speech, cleaner: cleaner, phone: phone, retry: .milliseconds(20))
+    /// The app before it has begun. With a store that is open already, it's the same app started again.
+    func desk(_ steno: Steno? = nil) throws -> Desk {
+        Desk(steno: try steno ?? open(), microphone: microphone, speech: speech, cleaner: cleaner, permissions: permissions, phone: phone,
+            retry: .milliseconds(20))
     }
 }
 

@@ -137,8 +137,9 @@ private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
 /// Proves that the same link from Obsidian records once, and that the owner is back in Obsidian at the end.
 @Test @MainActor func aRepeatedLinkRecordsOnce() async throws {
     let world = World(MadeUpSpeech(bread))
+    world.permissions.allow(["c0ffee"])
     let desk = try await world.start()
-    let link = try #require(URL(string: "steno://memo?id=mjr2k9zt-4fz1x8a2b7c&to=cursor").flatMap(Link.init))
+    let link = try #require(URL(string: "steno://memo?id=mjr2k9zt-4fz1x8a2b7c&to=cursor&key=c0ffee").flatMap(Link.init))
     world.phone.obsidian = { url in
         if url.absoluteString.contains("x-success") { await desk.open(.delivered(id: "mjr2k9zt-4fz1x8a2b7c")) }
     }
@@ -154,12 +155,69 @@ private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
     #expect(world.phone.opened.count == 2)
 }
 
-/// Proves that a link only does something when it comes from the Obsidian plugin. Everything else just opens Steno.
+/// Proves that no link records before the owner allows it, that one answer is enough for a vault, and that it can be taken
+/// back.
+@Test @MainActor func aLinkRecordsOnlyWithAnAllowedKey() async throws {
+    let world = World(MadeUpSpeech(bread))
+    var desk = try await world.start()
+    func open(_ id: String, _ key: String?) async throws {
+        let link = "steno://memo?id=\(id)&to=cursor" + (key.map { "&key=\($0)" } ?? "")
+        await desk.open(try #require(URL(string: link).flatMap(Link.init)))
+    }
+    func record() async {
+        world.microphone.hear(0, 4)
+        await desk.stop()
+    }
+
+    // A website knows the form of the link, and not the key.
+    for key in [nil, "guessed"] {
+        try await open("a1", key)
+        #expect(!desk.isRecording && desk.asking != nil)
+        desk.deny()
+    }
+    #expect(world.phone.phases.isEmpty && !desk.allowsObsidian)
+
+    try await open("a2", "c0ffee")
+    #expect(!desk.isRecording)
+    await desk.allow(try #require(desk.asking))
+    #expect(desk.isRecording && desk.allowsObsidian && desk.asking == nil)
+    // Nothing can be asked over a recording, and the link would do nothing.
+    try await open("a3", "guessed")
+    #expect(desk.asking == nil)
+    await record()
+
+    // Also after the app was closed.
+    await eventually("the Memo is finished") { desk.memos.first?.isFinished == true }
+    desk = try world.desk(desk.steno)
+    await desk.begin()
+    try await open("a4", "c0ffee")
+    #expect(desk.isRecording)
+    await record()
+    for key in [nil, "guessed"] {
+        try await open("a5", key)
+        #expect(!desk.isRecording && desk.asking != nil)
+        desk.deny()
+    }
+
+    desk.forbidObsidian()
+    #expect(!desk.allowsObsidian)
+    try await open("a6", "c0ffee")
+    #expect(!desk.isRecording && desk.asking != nil)
+}
+
+/// Proves that allowing a link without a key records that once, and keeps no permission.
+@Test @MainActor func aLinkWithoutAKeyIsAllowedOnce() async throws {
+    let world = World(MadeUpSpeech(bread))
+    let desk = try await world.start()
+    await desk.open(.memo(id: "a1", key: nil))
+    await desk.allow(try #require(desk.asking))
+    #expect(desk.isRecording && !desk.allowsObsidian)
+}
+
+/// Proves that only links that Steno knows do something.
 @Test(arguments: [
-    "steno://", "steno://memo", "steno://memo?id=a1", "steno://memo?id=MJR2K9ZT-4fz1x8a2b7c", "steno://memo?id=mjr2k9zt-",
-    "steno://memo?id=mjr2k9zt-4fz1x8a2b7c4fz1x8a2b7c", "steno://memo?id=7B0E6B1C-93F0-4C53-8C2B-0A4A2E6D9F11",
-    "steno://delivered", "steno://memo?id=", "steno://memo?to=cursor", "steno://memo?id=a%2Fb", "steno://delete?id=a1", "https://memo?id=a1",
-    "steno://memo?id=" + String(repeating: "a", count: 65),
+    "steno://", "steno://memo", "steno://memo?id=", "steno://memo?to=cursor", "steno://memo?id=a%2Fb", "steno://delete?id=a1",
+    "steno://delivered", "https://memo?id=a1", "steno://memo?id=" + String(repeating: "a", count: 65),
 ])
 func otherLinksDoNothing(link: String) throws {
     #expect(Link(try #require(URL(string: link))) == nil)

@@ -14,7 +14,7 @@ public struct HomeScreen: View {
                 .toolbar {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         NavigationLink { WordsScreen(steno: desk.steno) } label: { Label("Words", systemImage: "character.book.closed") }
-                        NavigationLink { SettingsScreen(steno: desk.steno) } label: { Label("Settings", systemImage: "gearshape") }
+                        NavigationLink { SettingsScreen(desk: desk) } label: { Label("Settings", systemImage: "gearshape") }
                     }
                 }
                 .safeAreaInset(edge: .bottom) { RecordButtons(desk: desk) }
@@ -22,6 +22,15 @@ public struct HomeScreen: View {
         .fullScreenCover(isPresented: .constant(desk.isRecording)) { RecordingScreen(desk: desk) }
         // The recording screen shows its own, because nothing can open over it.
         .problemAlert(.init(get: { desk.isRecording ? nil : desk.problem }, set: { desk.problem = $0 }))
+        .alert(
+            "Let Obsidian Start Recordings?", isPresented: .init(get: { desk.asking != nil }, set: { if !$0 { desk.deny() } }),
+            presenting: desk.asking
+        ) { asking in
+            Button("Don’t Allow", role: .cancel) { desk.deny() }
+            Button("Allow") { Task { await desk.allow(asking) } }
+        } message: { _ in
+            Text("Allow this only if you just pressed the microphone in Obsidian.")
+        }
         // The first time takes most of a minute, and iOS pauses it when the screen turns off.
         .onChange(of: desk.isLoading, initial: true) { UIApplication.shared.isIdleTimerDisabled = desk.isLoading }
     }

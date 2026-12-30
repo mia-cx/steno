@@ -28,6 +28,12 @@ struct NoCleaner: CleaningModel {
     func answer(_ prompt: String, instructions: String) async throws -> String { "" }
 }
 
+struct Allowed: Permissions {
+    var keys: Set<String> = []
+    func allowedKeys() -> Set<String> { keys }
+    func allow(_ keys: Set<String>) {}
+}
+
 @MainActor final class NoPhone: Phone {
     var isOpen: Bool { false }
     func open(_ link: URL) async -> Bool { false }
@@ -90,11 +96,14 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
     defer { try? FileManager.default.removeItem(at: store) }
     let steno = try Steno.open(folder: store.path, keys: Keys())
     let phone = NoPhone()
-    func desk() -> Desk { Desk(steno: steno, microphone: Silence(), speech: NoModels(), cleaner: NoCleaner(), phone: phone) }
+    func desk(_ steno: Steno, _ permissions: Allowed = Allowed()) -> Desk {
+        Desk(
+            steno: steno, microphone: Silence(), speech: NoModels(), cleaner: NoCleaner(), permissions: permissions, phone: phone)
+    }
 
-    let empty = desk()
+    let empty = desk(steno)
     (empty.hasEntries, empty.models) = (true, .ready)
-    let first = desk()
+    let first = desk(steno)
     (first.hasEntries, first.models) = (true, .missing)
 
     let id = try call(in: steno)
@@ -108,7 +117,7 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
     let train = memo(
         "1", today + 52_320, "remember to ask sam about the uh the projector cable",
         "Remember to ask Sam about the projector cable.", .sent)
-    let full = desk()
+    let full = desk(steno)
     (full.hasEntries, full.models) = (true, .ready)
     full.entries = [
         train, memo("2", today + 50_700, "", "Ik heb de sleutel bij de buren gelegd, dus je kunt er gewoon in.", .delivered), garden, chapter,
@@ -121,22 +130,22 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
         replacements: [Pair(from: "my address", to: "Voorbeeldstraat 12, 1234 AB Utrecht")])
     try steno.setWordLists(lists: lists)
 
-    let calling = desk()
+    let calling = desk(steno)
     calling.models = .ready
     try await calling.startCall()
     calling.session?.lines = lines
     calling.session?.pending = "and the hose"
-    let loading = desk()
+    let loading = desk(steno)
     let waiting = try steno.startMemo(id: "waiting", destination: .newNote)!
     loading.session = Session(waiting, startedAt: .now, isRecording: true)
     loading.models = .preparing
-    let dictating = desk()
+    let dictating = desk(steno)
     dictating.models = .ready
     dictating.session = Session(waiting, startedAt: .now, isRecording: true)
     dictating.session?.lines = [Line(number: 0, speaker: 0, name: nil, start: 0, raw: "", cleaned: "Remember to ask Sam about the projector cable.")]
     dictating.session?.pending = "and bring the"
 
-    let isFull = desk()
+    let isFull = desk(steno)
     isFull.models = .ready
     isFull.session = Session(waiting, startedAt: .now, isRecording: true)
     isFull.session?.lines = dictating.session?.lines ?? []
@@ -159,7 +168,12 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
     .frame(maxHeight: .infinity)
     .background(.gray.opacity(0.3))
 
+    let questioned = desk(steno)
+    (questioned.hasEntries, questioned.models, questioned.entries) = (true, .ready, full.entries)
+    questioned.asking = Desk.Asking(id: "a1", key: "c0ffee")
+
     var screens: [(String, AnyView)] = [
+        ("home-obsidian-question", AnyView(HomeScreen(desk: questioned))),
         ("home", AnyView(HomeScreen(desk: full))),
         ("home-empty", AnyView(HomeScreen(desk: empty))),
         ("home-first-start", AnyView(HomeScreen(desk: first))),
@@ -170,8 +184,8 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
         ("memo-raw", AnyView(NavigationStack { EntryScreen(desk: full, entry: train, showsRaw: true) })),
         ("call", AnyView(NavigationStack { EntryScreen(desk: full, entry: garden) })),
         ("words", AnyView(NavigationStack { WordsScreen(steno: steno) })),
-        ("settings", AnyView(NavigationStack { SettingsScreen(steno: steno) })),
-        ("settings-apple-notes", AnyView(NavigationStack { SettingsScreen(steno: noted) })),
+        ("settings", AnyView(NavigationStack { SettingsScreen(desk: full) })),
+        ("settings-more", AnyView(NavigationStack { SettingsScreen(desk: desk(noted, Allowed(keys: ["c0ffee"]))) })),
         ("recording-full-iphone", AnyView(RecordingScreen(desk: isFull))),
         ("lock-screen", AnyView(banners)),
         ("locked", AnyView(LaunchProblem(problem: .KeyMissing(message: "")) {})),

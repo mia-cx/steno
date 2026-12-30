@@ -11,6 +11,13 @@ public final class Desk {
         case failed
     }
 
+    public struct Asking: Equatable {
+        let id: String
+        let key: String?
+
+        package init(id: String, key: String?) { (self.id, self.key) = (id, key) }
+    }
+
     public enum Problem: Equatable {
         case microphoneNotAllowed, microphoneFailed, cutOff, diskFull, noObsidian, notSaved
     }
@@ -20,6 +27,10 @@ public final class Desk {
     public package(set) var models = Models.preparing
     public var problem: Problem?
     public package(set) var entries: [Entry] = []
+    /// A link that wants to record, and waits until the owner says whether it may.
+    public package(set) var asking: Asking?
+    /// Whether the owner let Obsidian start recordings.
+    public private(set) var allowsObsidian: Bool
     /// Whether the first look at the store is done, so an empty list means that there is nothing.
     public package(set) var hasEntries = false
 
@@ -27,6 +38,7 @@ public final class Desk {
     private let microphone: any Microphone
     private let speech: any SpeechModels
     private let cleaner: any CleaningModel
+    private let permissions: any Permissions
     private weak var phone: (any Phone)?
     /// How long to wait before asking a model again.
     private let retry: Duration
@@ -40,11 +52,12 @@ public final class Desk {
     private var waitingForModels: [CheckedContinuation<Void, Never>] = []
 
     public init(
-        steno: Steno, microphone: any Microphone, speech: any SpeechModels, cleaner: any CleaningModel, phone: any Phone,
-        retry: Duration = .seconds(5)
+        steno: Steno, microphone: any Microphone, speech: any SpeechModels, cleaner: any CleaningModel,
+        permissions: any Permissions, phone: any Phone, retry: Duration = .seconds(5)
     ) {
         (self.steno, self.microphone, self.speech, self.cleaner, self.phone) = (steno, microphone, speech, cleaner, phone)
-        self.retry = retry
+        (self.permissions, self.retry) = (permissions, retry)
+        allowsObsidian = !permissions.allowedKeys().isEmpty
     }
 
     // MARK: Starting the app
@@ -349,7 +362,14 @@ public final class Desk {
 
     public func open(_ link: Link) async {
         switch link {
-        case .memo(let id): try? await startMemo(id: id, to: .cursor)
+        case .memo(let id, let key):
+            // It would do nothing now, so there is nothing to ask either.
+            guard !isRecording else { return }
+            if let key, permissions.allowedKeys().contains(key) {
+                try? await startMemo(id: id, to: .cursor)
+            } else {
+                asking = Asking(id: id, key: key)
+            }
         case .delivered(let id):
             try? await away { [steno] in try steno.setDelivery(id: id, delivery: .delivered) }
             await refresh()
@@ -360,6 +380,24 @@ public final class Desk {
                 await deliverNext()
             }
         }
+    }
+
+    /// The owner lets the vault of this link start recordings, now and from now on. Without a key nothing can be kept, so the
+    /// next link asks again.
+    public func allow(_ asking: Asking) async {
+        self.asking = nil
+        if let key = asking.key { keep(permissions.allowedKeys().union([key])) }
+        try? await startMemo(id: asking.id, to: .cursor)
+    }
+
+    public func deny() { asking = nil }
+
+    /// Takes the permission back, for every vault.
+    public func forbidObsidian() { keep([]) }
+
+    private func keep(_ keys: Set<String>) {
+        do { try permissions.allow(keys) } catch { problem = .notSaved }
+        allowsObsidian = !permissions.allowedKeys().isEmpty
     }
 
     public func memo(_ id: String) -> Memo? {

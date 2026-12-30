@@ -12,7 +12,7 @@ Recording starts at once, also while the speech models still load. They need one
 - In the app, with **Record Memo** or **Record Call**.
 - With the Action button: **Settings → Action Button → Shortcut**, and pick **Record Memo**. Press again to stop.
 - From the Lock Screen or Control Center: add the **Record Memo** or **Record Call** control.
-- From Obsidian, with the microphone of the [Steno plugin](../obsidian). The text comes back to the cursor.
+- From Obsidian, with the microphone of the [Steno plugin](../obsidian). Steno asks once whether Obsidian may do that, and the text comes back to the cursor. Settings takes the permission back.
 
 ## Put Memos in Apple Notes
 
