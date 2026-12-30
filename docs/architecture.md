@@ -22,7 +22,7 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 
 ## Rules
 
-- The app depends on every crate. Crates depend on `steno-core` at most, so each one can be built and tested alone.
+- The app depends on every crate. Crates depend on `steno-core` at most, so each one can be built and tested alone. There is one exception: `steno-notes` also uses `steno-board`, because the model that draws during a Call works through the same operations and the same rules about the owner as any other agent.
 - `steno-core`, `steno-redact`, `steno-tab`, `steno-notes` and `steno-board` take text or numbers and return them. They don't read files, the clock or the network.
 - Only `steno-mac` and `steno` hold macOS code. Another platform gets its own crate beside `steno-mac`.
 - One error type per crate, with `thiserror`. The app decides what to show.

@@ -11,13 +11,10 @@ use crate::{
     call::Reader,
     canvas::{Canvas, Edge, Node, PAD, WIDTH, height},
     notes::{array, object},
+    sketch::{DRAW, Sketch},
     words::{one_line, words},
 };
 
-const DRAW: &str = r#"You draw a whiteboard from a conversation: boxes with short texts, and arrows between them. You get the board so far, the notes and a part of the transcript. Return only what has to change. If the board is right already, all lists are empty. Use only what was said, and only what belongs to what the board is about. Where the speakers changed their mind, the board only shows where they ended up. Every thing has one box.
-- boxes: a new box has a new name as its id, such as "a". To change a box, or the group that it is in, use its number. The text is at most six words, without a remark about the change. group is the name of the part or place that it belongs to, if the speakers named such parts, and otherwise empty. Such a part is only a group, and never a box too.
-- arrows: from and to are the ids of boxes. An arrow goes from what comes first, or from what sends or needs something, to the other. The text is at most three words, or empty.
-- remove: the numbers of the boxes that are not true any more, and arrows as "1>2"."#;
 /// How many bytes of what the owner removed the model gets to see.
 const REMOVED: usize = 300;
 
@@ -390,6 +387,15 @@ impl Whiteboard {
         self.owned.contains_key(id)
             || self.put.contains_key(id)
             || self.canvas.edges.iter().any(|edge| is_at(edge) && self.owned.contains_key(&edge.id))
+    }
+}
+
+/// The same on a drawing board. What the owner wrote, moved or made there stays theirs.
+impl From<Whiteboard> for Sketch {
+    fn from(old: Whiteboard) -> Self {
+        let drawing = steno_board::Drawing::from_canvas(&old.canvas()).unwrap_or_default();
+        let owners: Vec<_> = old.owned.keys().chain(old.put.keys()).cloned().collect();
+        Self::going_on(old.asked, steno_board::Board::with_owners(drawing, &owners), old.reader)
     }
 }
 
