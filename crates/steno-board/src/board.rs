@@ -13,7 +13,7 @@ use crate::{
     drawing::{Drawing, WIDTH},
     hand::Color,
     shape::Rect,
-    step::Step,
+    step::{Step, same_but},
     thing::{Kind, Thing},
     words::{one_line, words},
 };
@@ -159,6 +159,11 @@ impl Board {
         Self { drawing, made, ..Self::default() }
     }
 
+    /// A board that agents drew, on which only these things are the owner's.
+    pub fn with_owners(drawing: Drawing, owners: &[String]) -> Self {
+        Self { drawing, made: owners.iter().cloned().collect(), ..Self::default() }
+    }
+
     pub fn drawing(&self) -> &Drawing {
         &self.drawing
     }
@@ -210,17 +215,23 @@ impl Board {
         let is_written = |id: &&str| new.thing(id).is_some_and(|thing| !thing.kind().has_points()) && is_done(id);
         let written = changed.iter().filter(|id| is_written(id) && before(id) != new.words(id));
         let written: Vec<_> = written.map(|id| new.words(id).to_owned()).collect();
-        self.removed.retain(|removed| !written.contains(removed));
+        self.removed.retain(|removed| !written.iter().any(|written| words(written) == words(removed)));
         for id in old.things().map(Thing::id).filter(|id| changed.contains(id) && is_done(id)) {
             let text = before(id);
             let is_arrow = old.thing(id).is_some_and(|thing| thing.kind().has_points());
-            let is_there = new.thing(id).is_some() && new.words(id) == text;
+            let is_there = new.thing(id).is_some() && words(new.words(id)) == words(&text);
             if !is_arrow && !is_there && !words(&text).is_empty() {
                 self.removed.push(text);
             }
         }
         let is_cleared = new.is_empty() && !old.is_empty();
-        let has_drawn = !is_asked && changed.iter().any(|id| new.thing(id).is_some());
+        // What only lost an arrow or its group wasn't drawn by anybody.
+        let is_drawn = |id: &&str| match (old.thing(id), new.thing(id)) {
+            (Some(was), Some(thing)) => !same_but(was, thing, &["frameId"]) || old.words(id) != new.words(id),
+            (None, thing) => thing.is_some(),
+            _ => false,
+        };
+        let has_drawn = !is_asked && changed.iter().any(is_drawn);
         self.is_emptied = is_cleared || self.is_emptied && !has_drawn;
 
         for id in changed {
@@ -329,6 +340,11 @@ impl Board {
         let first = like.next().filter(|_| like.next().is_none());
         let first = first.or_else(|| self.drawing.find(name).filter(|_| !words(name).is_empty()));
         first.map(|thing| thing.id().to_owned())
+    }
+
+    /// Everything that arrows can go to, from the bottom.
+    pub fn boxes(&self) -> impl Iterator<Item = &Thing> {
+        self.drawing.things().filter(|thing| self.is_box(thing.id()))
     }
 
     /// Whether arrows can go to it: a box, a text or a picture, and not something inside another thing.
@@ -472,10 +488,14 @@ impl Board {
         }
         let is_same =
             |other: &str| text.as_deref().is_some_and(|text| words(other) == words(text) && !words(text).is_empty());
-        // A box with this text that is there already, in this group if there is one. Models name a box again more often than they
-        // mean a second one. Two new ones are only two when they are in two groups.
+        // A box with this text that is there already. Models name a box again more often than they mean a second one, so two are
+        // only two when they are in two groups. One without a group goes into the one that is named now.
         let there = self.drawing.things().filter(|thing| self.is_box(thing.id()));
         let there = there.filter(|thing| is_same(self.drawing.words(thing.id())));
+        let there = there.filter(|thing| {
+            let group = self.group_of(thing);
+            group.is_empty() || words(&wants).is_empty() || group == words(&wants)
+        });
         let there = there.min_by_key(|thing| self.group_of(thing) != words(&wants)).map(|thing| thing.id().to_owned());
         let is_in = |other: &str| other.is_empty() || wants.is_empty() || words(other) == words(&wants);
         let pending = work.homeless.iter().find(|new| is_same(&new.text) && is_in(&new.group));
@@ -564,7 +584,13 @@ impl Board {
         if let Some((x, y)) = place {
             let by = [x - thing(self).number_of("x"), y - thing(self).number_of("y")];
             let leaves = group.is_some() && thing(self).group().is_some();
-            if (by != [0., 0.] || leaves) && self.may(work, &name, &id, Trait::Place) {
+            // What is grouped with it goes along, so all of that has to be free.
+            let mut all = self.drawing.together(std::slice::from_ref(&id));
+            all.sort_by_key(|other| !self.is_busy(other));
+            let may = |work: &mut Work, other: &String| {
+                self.may(work, if *other == id { &name } else { self.name(other) }, other, Trait::Place)
+            };
+            if (by != [0., 0.] || leaves) && all.iter().all(|other| may(work, other)) {
                 self.drawing.shift(std::slice::from_ref(&id), by);
                 if group.is_some() {
                     self.leave_group(&id);

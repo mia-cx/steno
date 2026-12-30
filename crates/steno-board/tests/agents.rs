@@ -123,6 +123,25 @@ fn a_box_that_is_named_again_is_the_same_box() {
     assert_eq!(arrows(board.drawing())[2..], ["Mail server > Stock list", "Printer > Shop", "Printer > Shop"]);
 }
 
+/// Each building has a printer, and people talk about them one after the other.
+#[test]
+fn the_same_text_in_another_group_is_another_box() {
+    let mut board = Board::default();
+    let first = json!([{ "id": "a", "text": "Printer", "group": "East" }, { "id": "b", "text": "Desk" }]);
+    change(&mut board, json!({ "boxes": first }));
+    let next =
+        json!([{ "id": "x", "text": "printer", "group": "West" }, { "id": "y", "text": "Desk", "group": "West" }]);
+    let outcome = change(&mut board, json!({ "boxes": next, "arrows": [{ "from": "y", "to": "x" }] }));
+    // The desk had no group yet, so it is the same one.
+    assert_eq!((outcome.names.len(), texts(board.drawing()).len()), (1, 5));
+    for (name, text) in [("a", "Printer (in East)"), ("x", "printer (in West)"), ("y", "Desk (in West)")] {
+        assert!(board.read().contains(text), "{name}: {}", board.read());
+    }
+    // Without a group, it means one of those that are there.
+    assert!(change(&mut board, json!({ "boxes": [{ "id": "z", "text": "Printer" }] })).names.is_empty());
+    is_tidy(board.drawing());
+}
+
 #[test]
 fn what_cannot_be_done_is_said_and_the_rest_is_done() {
     let mut board = shop();
@@ -329,6 +348,67 @@ fn an_emptied_board_and_a_file_of_the_owner() {
     );
     assert_eq!(outcome.refused, ["Xk3fjQ keeps its text, because the owner chose it"]);
     assert_eq!(arrows(board.drawing()).last().unwrap(), "Xk3fjR9aaa > New");
+}
+
+/// Two boxes that are grouped move as one, so both have to be free.
+#[test]
+fn a_box_that_is_grouped_with_one_of_the_owner_keeps_its_place() {
+    let mut file: Value = serde_json::from_str(&shop().drawing().file()).unwrap();
+    for thing in file["elements"].as_array_mut().unwrap() {
+        if ["b1", "b2"].contains(&thing["id"].as_str().unwrap()) {
+            thing["groupIds"] = json!(["pair"]);
+        }
+    }
+    let drawing = Drawing::open(&file.to_string()).unwrap();
+    let mut board = Board::with_owners(drawing.clone(), &[]);
+    let moves = json!({ "boxes": [{ "id": "b1", "x": 900, "y": 900 }] });
+    let step = Typing::new("b2", "Mail server").types(&drawing, "Mail s");
+    board.edit(&step);
+    let refused = by(&mut board, Agent::Asked, moves.clone()).refused;
+    assert_eq!(refused, ["b2 keeps its place, because the owner is busy with it right now"]);
+    assert_eq!(rect(board.drawing(), "b1"), rect(&drawing, "b1"));
+
+    let mut board = Board::with_owners(drawing.clone(), &ids(["b2"]));
+    assert_eq!(change(&mut board, moves.clone()).refused, ["b2 keeps its place, because the owner chose it"]);
+    assert_eq!(by(&mut board, Agent::Asked, moves.clone()).of_owner, ["the place of b2 was the owner's choice"]);
+    let by = [900. - rect(&drawing, "b1").x, 900. - rect(&drawing, "b1").y];
+    assert_eq!(rect(board.drawing(), "b2").x, rect(&drawing, "b2").x + by[0]);
+}
+
+#[test]
+fn throwing_something_away_is_not_drawing() {
+    let mut board = shop();
+    edit(&mut board, |drawing| drawing.delete(&ids(["b1", "b2", "b3"])));
+    let boxes =
+        json!([{ "id": "x", "text": "Till", "group": "Store" }, { "id": "y", "text": "Desk", "group": "Store" }]);
+    by(&mut board, Agent::Asked, json!({ "boxes": boxes, "arrows": [{ "from": "x", "to": "y", "text": "bill" }] }));
+    let id = |board: &Board, text: &str| board.drawing().find(text).unwrap().id().to_owned();
+    let mut again = board.clone();
+    for text in ["Desk", "Store"] {
+        let gone = id(&board, text);
+        edit(&mut board, |drawing| drawing.delete(&[gone]));
+        assert!(board.is_emptied(), "{text}");
+    }
+    let till = id(&again, "Till");
+    edit(&mut again, |drawing| drawing.write(&till, "Our till"));
+    assert!(!again.is_emptied());
+}
+
+#[test]
+fn capitals_make_no_other_text() {
+    let mut board = shop();
+    change(&mut board, json!({ "boxes": [{ "id": "b3", "group": "Office" }] }));
+    let group = board.drawing().find("Office").unwrap().id().to_owned();
+    edit(&mut board, |drawing| drawing.delete(&[group]));
+    edit(&mut board, |drawing| {
+        drawing.draw("mine", Kind::Group, Rect::new([2_000., 0.], [400., 300.]));
+        drawing.write("mine", "OFFICE");
+        drawing.write("b2", "mail server");
+    });
+    assert_eq!(board.removed(), [""; 0]);
+    let outcome = change(&mut board, json!({ "boxes": [{ "id": "b3", "group": "Office" }] }));
+    assert_eq!(outcome.refused, [""; 0]);
+    assert!(board.read().contains("Stock list (in OFFICE)"));
 }
 
 /// The owner undoes one of two changes of an agent, and the box is still needed for the other.

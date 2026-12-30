@@ -56,7 +56,7 @@ fn stands(thing: &Thing) -> (Rect, f64, Kind) {
 }
 
 /// Whether two states of a thing differ in no field but these and the books.
-fn same_but(a: &Thing, b: &Thing, fields: &[&str]) -> bool {
+pub(crate) fn same_but(a: &Thing, b: &Thing, fields: &[&str]) -> bool {
     let is_seen = |field: &str| !BOOKS.contains(&field) && !fields.contains(&field);
     let has_all =
         |a: &Thing, b: &Thing| a.0.iter().all(|(field, value)| !is_seen(field) || b.get(field) == Some(value));
