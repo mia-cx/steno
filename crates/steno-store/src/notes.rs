@@ -1,6 +1,6 @@
 //! The Notes of a Call, and the documents made from it.
 
-use rusqlite::params;
+use rusqlite::{Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{CallId, Result, Store, found};
@@ -77,6 +77,25 @@ impl Store {
         let mut query = self.db.prepare("SELECT name, content FROM artifacts WHERE call = ?1 ORDER BY name")?;
         let artifacts = query.query_map([call.0], |row| Ok(Artifact { name: row.get(0)?, content: row.get(1)? }))?;
         Ok(artifacts.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// What agents know the private details of this Call by, each with the detail.
+    pub fn stand_ins(&self, call: CallId) -> Result<Vec<(String, String)>> {
+        let mut query = self.db.prepare_cached("SELECT stand_in, detail FROM stand_ins WHERE call = ?1")?;
+        let all = query.query_map([call.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(all.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Adds those that are new. When one of them means something else already, nothing changes and this is
+    /// [`Error::NotFound`](crate::Error::NotFound).
+    pub fn save_stand_ins<'a>(&self, call: CallId, all: impl Iterator<Item = (&'a str, &'a str)>) -> Result<()> {
+        let step = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        for (stand_in, detail) in all {
+            let sql = "INSERT INTO stand_ins (call, stand_in, detail) VALUES (?1, ?2, ?3)
+                ON CONFLICT DO UPDATE SET detail = detail WHERE detail = excluded.detail";
+            found(step.prepare_cached(sql)?.execute(params![call.0, stand_in, detail])?)?;
+        }
+        Ok(step.commit()?)
     }
 
     fn json<T: DeserializeOwned>(&self, query: &str, which: impl rusqlite::Params) -> Result<Option<T>> {
