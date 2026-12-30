@@ -229,6 +229,7 @@ impl Parts for Mac {
                 }
             }
             Update::Saved(call) => drop(self.engine.send(engine::Input::CallSaved(call))),
+            Update::NotStarted(error) => drop(self.engine.send(engine::Input::CallNotStarted(error))),
             Update::Left => drop(self.engine.send(engine::Input::CallsLeft)),
         }
     }

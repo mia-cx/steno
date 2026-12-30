@@ -226,6 +226,9 @@ fn demo(scene: &str, cx: &mut App) -> Steno {
 /// Joins the window with the Engine, which runs on a thread of its own until Steno quits.
 fn real(cx: &mut App) -> Steno {
     let folder = std::env::home_dir().unwrap_or_default().join("Library/Application Support/Steno");
+    let keys: engine::Keys = Arc::new(PasswordStore);
+    #[cfg(feature = "driver")]
+    let (folder, keys) = trial::place().unwrap_or((folder, keys));
     let models = std::env::var_os("STENO_MODELS").map_or_else(|| folder.join("models"), PathBuf::from);
     let (inbox, input) = channel();
     let (window, mut updates) = mpsc::unbounded();
@@ -240,7 +243,7 @@ fn real(cx: &mut App) -> Steno {
         let folders = Folders { log: Log::to(log.clone()), store: folder, models: models.clone() };
         let world = Mac::new(helper(), models, log, answers, window);
         let memory = NSProcessInfo::processInfo().physicalMemory() >> 30;
-        Engine::new(world, folders, Arc::new(PasswordStore), memory).run(&input);
+        Engine::new(world, folders, keys, memory).run(&input);
     });
     // When the owner quits, `leave` came first and the Engine is gone already. When macOS ends Steno, such as at a
     // restart, there are only some tenths of a second, and the next start makes the rest.
@@ -537,6 +540,32 @@ fn main_menu(cx: &mut App) {
         ]),
         Menu::new("Window").items([MenuItem::action("Close Window", CloseWindow)]),
     ]);
+}
+
+/// Lets a script try the whole app on data of its own, in the folder that `STENO_TRIAL` names. So it never sees the
+/// owner's data, and never asks for the key to it.
+#[cfg(feature = "driver")]
+mod trial {
+    use super::{Arc, PathBuf, engine::Keys};
+    use steno_store::{Error, KeyStore, Result};
+
+    struct Files(PathBuf);
+
+    impl KeyStore for Files {
+        fn read(&self, name: &str) -> Result<Vec<u8>> {
+            std::fs::read(self.0.join(name)).map_err(|_| Error::KeyMissing)
+        }
+
+        fn write(&self, name: &str, key: &[u8]) -> Result<()> {
+            std::fs::create_dir_all(&self.0)?;
+            Ok(std::fs::write(self.0.join(name), key)?)
+        }
+    }
+
+    pub fn place() -> Option<(PathBuf, Keys)> {
+        let folder = PathBuf::from(std::env::var_os("STENO_TRIAL")?);
+        Some((folder.join("store"), Arc::new(Files(folder.join("keys")))))
+    }
 }
 
 fn main() {

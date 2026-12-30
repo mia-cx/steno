@@ -133,6 +133,7 @@ pub enum Input {
     CallSaved(CallId),
     /// Calls as Home shows them. `None` for one that isn't there now.
     CallEntries(Vec<(CallId, Option<Entry>)>),
+    CallNotStarted(Error),
     /// The Engine of Calls has finished.
     CallsLeft,
     /// The open apps that a Call can hear changed.
@@ -409,6 +410,8 @@ impl<W: World> Engine<W> {
             }
             Input::CallSaved(call) => self.load_calls(Some(call)),
             Input::CallEntries(entries) => self.show_calls(entries),
+            // The bar shows it, because the owner can be anywhere.
+            Input::CallNotStarted(error) => self.tell(self.recording_failed(&error), now),
             Input::CallsLeft => self.has_calls = false,
             Input::CallApps(apps) => {
                 self.state.call_apps = apps;

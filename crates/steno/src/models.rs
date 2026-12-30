@@ -98,20 +98,23 @@ impl Package {
         }
     }
 
-    /// What it is for, and how much there is to download.
-    pub fn about(self) -> String {
-        let what = match self {
+    /// What it is for.
+    pub fn purpose(self) -> &'static str {
+        match self {
             Self::Speech => "Speech",
             Self::Speakers => "Tells people in a call apart",
             Self::Notes => "Notes of a call",
-        };
+        }
+    }
+
+    /// How much there is to download.
+    pub fn size(self) -> String {
         let bytes: u64 = self.files().iter().map(|file| file.bytes).sum();
-        let size = if bytes > 1_000_000_000 {
+        if bytes > 1_000_000_000 {
             format!("{:.1} GB", bytes as f64 / 1e9)
         } else {
             format!("{} MB", bytes / 1_000_000)
-        };
-        format!("{what}, {size}")
+        }
     }
 
     pub fn files(self) -> &'static [ModelFile] {

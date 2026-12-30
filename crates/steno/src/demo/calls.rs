@@ -1,7 +1,7 @@
 //! Made-up Calls, and answers to what the owner does in their window. No names here belong to anybody.
 //!
 //! `--demo call` is a Call that runs. These show it at other moments: `call-start`, `call-muted`, `call-lost`,
-//! `call-forbidden`, `call-full`, `call-small`, `call-ending`, `call-tidying`, `call-done`, `call-draft`, `call-writing`,
+//! `call-forbidden`, `call-full`, `call-small`, `call-ending`, `call-tidying`, `call-done`, `call-unfinished`, `call-draft`, `call-writing`,
 //! `call-failed` and `call-no-model`. `call-long` has two hours, and more words every moment.
 use crate::{
     calls::{Change, Page, Paper, Wish, Work},
@@ -214,6 +214,11 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
         }
         "ending" => page.status = Some(status(Phase::Hearing)),
         "tidying" => page.status = Some(status(Phase::Tidying)),
+        "unfinished" => {
+            page = garden(CallId(1), "Garden plans");
+            let trouble = vec![Trouble::NotesUnfinished];
+            page.status = Some(Status { trouble, ..status(Phase::Complete) });
+        }
         "done" => page = garden(CallId(1), "Garden plans"),
         "draft" | "writing" | "failed" => {
             page = garden(CallId(1), "Garden plans");

@@ -22,6 +22,8 @@ pub struct Fake {
     pub pressure: Pressure,
     /// The text model answers.
     pub thinks: bool,
+    /// It answers that it can't.
+    pub fails: bool,
 
     pub app: Option<String>,
     pub is_recording: bool,
@@ -143,7 +145,9 @@ impl Parts for Fake {
 
     fn ask(&mut self, ask: u64, _: &TextModel, question: Question) {
         self.asked.push(question.text.clone());
-        if self.thinks {
+        if self.fails {
+            self.answers.push_back(Input::Answered { ask, answer: Err(Failure::Other) });
+        } else if self.thinks {
             let answer = Answer { text: think(&question), is_cut_off: false };
             self.answers.push_back(Input::Answered { ask, answer: Ok(answer) });
         }
@@ -202,6 +206,8 @@ pub struct Room {
     at: u64,
     /// The app dies after hearing this many more things.
     pub dies_after: Option<usize>,
+    /// A Call couldn't start.
+    pub has_failed: bool,
     /// What the window shows of the Call that is open.
     pub seen: Option<Page>,
 }
@@ -231,6 +237,7 @@ impl Room {
             settings,
             at: 0,
             dies_after: None,
+            has_failed: false,
             seen: None,
         };
         room.start();
@@ -246,6 +253,7 @@ impl Room {
             is_slow: false,
             pressure: Pressure::None,
             thinks: true,
+            fails: false,
             app: None,
             is_recording: false,
             streams: BTreeMap::new(),
@@ -254,6 +262,15 @@ impl Room {
             now: None,
         };
         let store = Store::open(&self.store, &*self.keys).unwrap();
+        // A program that another test starts has the lock of the last Steno too, for a moment.
+        let is_free = (0..200).any(|_| {
+            let is_free = store.resume_calls().is_ok();
+            if !is_free {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            is_free
+        });
+        assert!(is_free, "the last Steno still runs");
         let log = Log::to(self.folder.path().join("steno.log"));
         let mut calls = Calls::new(fake, store, self.settings.clone(), log);
         (self.at, self.seen) = (0, None);
@@ -297,6 +314,7 @@ impl Room {
             for update in std::mem::take(&mut calls.desk.parts.updates) {
                 match (update, &mut self.seen) {
                     (Update::Page(_, Change::Opened(page)), seen) => *seen = Some(*page),
+                    (Update::NotStarted(_), _) => self.has_failed = true,
                     (Update::Page(call, change), Some(seen)) if seen.id == call => seen.apply(change),
                     _ => {}
                 }

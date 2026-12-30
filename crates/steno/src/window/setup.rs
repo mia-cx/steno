@@ -79,7 +79,7 @@ impl Main {
             () if has_failed => ("exclamationmark.circle.fill", look.secondary, "The download stopped"),
             () => ("arrow.down.circle", look.secondary, "Not downloaded"),
         };
-        let detail = format!("{}, {}", package.about(), detail.to_lowercase());
+        let detail = format!("{}, {}, {}", package.purpose(), package.size(), detail.to_lowercase());
         let control = if let Some(done) = state.downloading.get(&package) {
             Some(self.downloading(package, *done).into_any_element())
         } else if state.downloaded.contains(&package) {

@@ -435,3 +435,33 @@ fn a_deleted_call_is_let_go() {
     room.wait(seconds(10));
     assert!(room.calls.as_ref().unwrap().live.is_none());
 }
+
+#[test]
+fn notes_that_cant_be_made_are_said_and_the_call_is_done() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("we meet on friday ... ... ...", "", "");
+    room.fake().fails = true;
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let status = room.seen.as_ref().unwrap().status.clone().expect("something to say");
+    assert_eq!((status.phase, status.trouble), (Phase::Complete, vec![Trouble::NotesUnfinished]));
+    assert!(matches!(room.last().state, CallState::Complete(_)));
+    assert_eq!(words(&room.said(call)), ["we", "meet", "on", "friday"]);
+}
+
+#[test]
+fn a_call_that_cant_be_kept_doesnt_start_and_the_next_one_can() {
+    let disk = Disk::new();
+    let mut room = Room::new();
+    room.store = disk.path().join("store");
+    room.restart();
+    disk.fill();
+    room.wish(teams());
+    assert!(!room.fake().is_recording && room.has_failed && room.fake().now.is_none());
+    disk.make_room();
+    room.wish(teams());
+    assert!(room.fake().is_recording);
+}

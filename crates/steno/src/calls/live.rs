@@ -1,5 +1,7 @@
 //! The Call that is live: it records, or its last words and Notes are still being made.
-use super::{Change, Desk, Failure, IN_ROOM, Input, Now, Parts, Pressure, Question, Wish, samples, sound::Sound};
+use super::{
+    Change, Desk, Failure, IN_ROOM, Input, Now, Parts, Pressure, Question, Update, Wish, samples, sound::Sound,
+};
 use std::{
     collections::{BTreeMap, VecDeque},
     ops::Range,
@@ -9,7 +11,7 @@ use steno_core::{
     SAMPLE_RATE,
     call::{Action, AppMute, Call, Event, Lost, MutedBy, Noted, Phase, Plan, Recorded, Room, Status},
     clean,
-    transcript::{SourceId, TurnChange, Update},
+    transcript::{self, SourceId, TurnChange},
     turns::Turns,
 };
 use steno_mac::{call, microphone};
@@ -48,7 +50,7 @@ pub struct Live {
     /// When the owner muted and unmuted, for sound that is still on its way.
     mutes: VecDeque<(u64, bool)>,
     /// What the disk had no room for yet, and the streams that ended after it.
-    unsaved: VecDeque<(SourceId, Update)>,
+    unsaved: VecDeque<(SourceId, transcript::Update)>,
     ended: Vec<(u32, bool)>,
     is_disk_full: bool,
     noting: Option<(u64, Request)>,
@@ -69,16 +71,31 @@ impl Live {
     pub fn start<P: Parts>(app: Option<(String, String)>, desk: &mut Desk<P>, now: Duration) -> Option<Self> {
         let title = app.as_ref().map_or(IN_ROOM, |(_, name)| name);
         let at = desk.parts.time();
-        let id = desk.write("a Call can't start", |store| {
-            let id = store.start_call(title, at)?;
+        let id = desk.store.start_call(title, at);
+        let add = |id: &CallId| {
             let microphone = NewSource { key: MICROPHONE, name: "Microphone", is_owner: true, is_steady: true };
-            store.add_source(id, microphone)?;
-            if let Some((key, name)) = &app {
-                store.add_source(id, NewSource { key, name, is_owner: false, is_steady: true })?;
+            desk.store.add_source(*id, microphone)?;
+            match &app {
+                Some((key, name)) => {
+                    desk.store.add_source(*id, NewSource { key, name, is_owner: false, is_steady: true }).map(drop)
+                }
+                None => Ok(()),
             }
-            Ok(id)
-        })?;
-        Self::go(id, desk.settings.reminds, desk, now)
+        };
+        let added = id.as_ref().map_or(Ok(()), add);
+        match (id, added) {
+            (Ok(id), Ok(())) => Self::go(id, desk.settings.reminds, desk, now),
+            (id, added) => {
+                // Half a Call would keep every other one from starting.
+                if let Ok(id) = id {
+                    let _ = desk.store.stop_call(id, at).and_then(|()| desk.store.delete_call(id));
+                }
+                let error = id.err().or(added.err()).expect("one of both failed");
+                desk.log.write(&format!("a Call can't start: {error}"));
+                desk.parts.show(Update::NotStarted(error));
+                None
+            }
+        }
     }
 
     /// Goes on with a Call from the store.

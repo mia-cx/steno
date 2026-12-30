@@ -229,7 +229,7 @@ impl Render for NotesPane {
                     get.on_click(move |_, _, cx| steno.send(Action::Download(package), cx)).into_any_element()
                 }
             };
-            look.row("Notes need a model", package.about(), [control])
+            look.row("Notes need a model", package.size(), [control])
         });
         let comes_later = comes_later && needs_model.is_none();
         let page = self.page.read(cx);

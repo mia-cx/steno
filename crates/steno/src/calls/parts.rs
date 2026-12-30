@@ -112,6 +112,8 @@ pub enum Update {
     Now(Option<Now>),
     /// A Call was added, or changed in what Home shows of it.
     Saved(CallId),
+    /// The owner wanted a Call, and there is none.
+    NotStarted(steno_store::Error),
     /// Everything is finished, so the app can go.
     Left,
 }

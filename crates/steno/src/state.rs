@@ -362,7 +362,9 @@ impl State {
 
     /// Whether everything is there for a Call, and none runs.
     pub fn can_start_call(&self) -> bool {
-        self.status(Mode::Call) == "Not Recording"
+        // Home says what is wrong with the store.
+        let can_keep = self.trouble.is_none_or(|trouble| trouble == Trouble::DiskFull);
+        can_keep && self.status(Mode::Call) == "Not Recording"
     }
 
     /// What a Mode is doing, in the words of the menu and the Settings page.

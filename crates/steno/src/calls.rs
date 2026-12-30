@@ -10,6 +10,8 @@ mod made_up;
 mod page;
 mod papers;
 mod parts;
+#[cfg(test)]
+mod real;
 mod sound;
 #[cfg(test)]
 mod tests;
@@ -31,7 +33,7 @@ use std::{
 };
 use steno_core::{
     SAMPLE_RATE,
-    call::Phase,
+    call::{Phase, Status, Trouble},
     transcript::{SpeakerId, Turn},
 };
 use steno_notes::Notes;
@@ -377,7 +379,14 @@ impl<P: Parts> Desk<P> {
 
     /// Nothing is left to do for the Call itself. Its title comes from the Notes, unless the owner gave one.
     fn completed(&mut self, call: CallId) {
-        self.change(call, Change::Status(None));
+        // What went wrong for good stays in sight.
+        let status = self.pages.get(&call).and_then(|page| page.status.clone());
+        let is_lasting = |trouble: &Trouble| matches!(trouble, Trouble::WordsMissing | Trouble::NotesUnfinished);
+        let status = status.map(|mut status| {
+            status.trouble.retain(is_lasting);
+            Status { phase: Phase::Complete, ..status }
+        });
+        self.change(call, Change::Status(status.filter(|status| !status.trouble.is_empty())));
         let page = self.pages.get(&call);
         let title = page.filter(|page| page.title == first_title(page) && !page.notes.title.is_empty());
         if let Some(title) = title.map(|page| page.notes.title.clone()) {

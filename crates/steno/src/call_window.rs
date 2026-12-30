@@ -346,8 +346,8 @@ impl CallWindow {
             Some(status) if status.phase == Phase::Recording => {
                 Some(running(page.started_at.elapsed().unwrap_or_default()))
             }
-            Some(_) => None,
-            None => Some(when(page)),
+            Some(status) if status.phase != Phase::Complete => None,
+            _ => Some(when(page)),
         };
         let is_live = status.is_some_and(|status| status.phase == Phase::Recording);
         let button = button.map(|button| match button {
@@ -483,6 +483,10 @@ fn shown(status: Option<&Status>, page: &Page) -> Shown {
             Lost::NoSound if is_owner => warning("No sound from the microphone".into()),
             Lost::NoSound => warning(format!("No sound from {app}")),
         };
+    }
+    if status.phase == Phase::Complete {
+        let text = if has(Trouble::NotesUnfinished) { "The Notes aren't finished" } else { "Some words are missing" };
+        return warning(text.into());
     }
     if status.phase != Phase::Recording {
         let text = match status.phase {

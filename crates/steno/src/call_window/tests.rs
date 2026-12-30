@@ -318,6 +318,7 @@ fn the_line_says_only_what_matters_most(cx: &mut TestAppContext) {
         ("call-ending", "Writing down the last words…"),
         ("call-tidying", "Finishing the Notes…"),
         ("call-done", ""),
+        ("call-unfinished", "The Notes aren't finished"),
     ] {
         assert_eq!(now(scene, cx), text, "{scene}");
     }
@@ -347,4 +348,26 @@ fn two_hours_of_text_draw_in_time(cx: &mut TestAppContext) {
     let [half, most, longest] = [300, 594, 599].map(|at| times[at]);
     println!("a picture takes {half:.1?}, 99 of 100 take less than {most:.1?}, and the longest {longest:.1?}");
     assert!(half < Duration::from_millis(if cfg!(debug_assertions) { 40 } else { 8 }), "{half:?}");
+}
+
+#[gpui_kit::test]
+fn quitting_during_a_call_asks_first(cx: &mut TestAppContext) {
+    let shown = screen("call", cx);
+    let window = |cx: &mut TestAppContext| {
+        cx.read(|cx| cx.global::<Running>().calls.values().next().and_then(|open| open.window.clone()))
+    };
+    // The window is closed, and the Call goes on without it. The question brings it back.
+    cx.update_window(shown.hands.0, |_, window, cx| {
+        crate::forget_call(shown.call, cx);
+        window.remove_window();
+    })
+    .unwrap();
+    assert!(window(cx).is_none());
+    cx.update(crate::ask_to_leave);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(window(cx).is_some() && cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(window(cx).is_some() && !cx.has_pending_prompt());
 }
