@@ -8272,6 +8272,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "steno-board"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "steno-core"
 version = "0.0.0"
 dependencies = [
@@ -8336,6 +8345,7 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
+ "steno-board",
  "steno-core",
  "steno-text",
  "thiserror 2.0.27",

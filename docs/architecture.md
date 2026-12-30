@@ -13,6 +13,7 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 | `steno-tab` | What Tab suggests, from the text around the cursor to a cleaned suggestion. No I/O. | everywhere |
 | `steno-notes` | What a text model sees of a Call, and what its answers change in the Notes, drafts and whiteboards. No I/O and no clock. | everywhere |
 | `steno-mcp` | What agents can ask of Steno, and the small program that they start for it. It speaks MCP with them. | Mac first |
+| `steno-board` | The drawing board: its file, what a hand or an agent can do to it, undo, and pictures of it. No I/O and no window. | everywhere |
 | `steno-discord` | Everybody's sound in a Discord voice channel, one Source per person, through a bot at Textile. Tells the channel that it is recorded. | everywhere |
 | `steno-speech` | Speech models in a helper process, and the client that starts it. Model downloads. | Mac first |
 | `steno-mac` | Everything macOS: other apps' text fields, shortcuts, clipboard, audio, permissions, Apple's own model. | Mac |
@@ -22,8 +23,8 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 
 ## Rules
 
-- The app depends on every crate. Crates depend on `steno-core` at most, so each one can be built and tested alone.
-- `steno-core`, `steno-redact`, `steno-tab` and `steno-notes` take text or numbers and return them. They don't read files, the clock or the network.
+- The app depends on every crate. Crates depend on `steno-core` at most, so each one can be built and tested alone. There is one exception: `steno-notes` also uses `steno-board`, because the model that draws during a Call works through the same operations and the same rules about the owner as any other agent.
+- `steno-core`, `steno-redact`, `steno-tab`, `steno-notes` and `steno-board` take text or numbers and return them. They don't read files, the clock or the network.
 - Only `steno-mac` and `steno` hold macOS code. Another platform gets its own crate beside `steno-mac`.
 - One error type per crate, with `thiserror`. The app decides what to show.
 - Logs never hold what somebody typed or said, or the names of windows.

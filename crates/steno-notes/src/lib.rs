@@ -9,7 +9,8 @@
 //!    last pass. It reads what wasn't read yet, makes one line of all that say the same, and writes the title and the
 //!    summary. It never reads a turn again, because that brings back what people had changed since.
 //! 3. For an Artifact, it makes a [`Draft`] and does the same with [`Draft::next`], again until that returns nothing.
-//!    After the Call, [`Draft::read_again`] starts the last pass over it. A [`Whiteboard`] works the same way.
+//!    After the Call, [`Draft::read_again`] starts the last pass over it. A [`Whiteboard`] works the same way, and so
+//!    does a [`Sketch`], which takes its place on the drawing board of `steno-board`.
 //!
 //! One request runs at a time for the Notes, and one for each Artifact. The app may give up on a request whenever it wants:
 //! what nobody answered is simply asked again. An answer that comes too late is refused with [`Error::Late`].
@@ -28,12 +29,14 @@ mod call;
 mod canvas;
 mod draft;
 mod notes;
+mod sketch;
 mod whiteboard;
 mod words;
 
 pub use call::{Call, Request, Said};
 pub use draft::Draft;
 pub use notes::{Kind, Line, LineId, Notes};
+pub use sketch::Sketch;
 pub use whiteboard::Whiteboard;
 
 /// Why an answer changed nothing. What it was about is asked again.

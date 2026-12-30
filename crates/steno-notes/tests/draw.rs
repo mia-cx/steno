@@ -8,7 +8,7 @@
 //! - `STENO_TEST_HARNESS` is `claude` or `codex`, and `STENO_TEST_MODEL` one of its models.
 //! - `STENO_TEST_CALLS=nl,mixed` takes only the conversations with one of these in their name. The prompt was written with
 //!   the `practice` ones in view, so they don't count.
-//! - `STENO_TEST_KEEP=folder` writes the `.canvas` files there. `scripts/canvas-picture` draws them.
+//! - `STENO_TEST_KEEP=folder` writes the `.excalidraw` files there. The example `picture` of `steno-board` draws them.
 //!
 //! The board starts halfway the conversation, is brought up to date at the end, and then checked against all of it.
 //!
@@ -19,12 +19,12 @@
 
 use std::{collections::HashMap, env, fmt, fs, ops::AddAssign, path::Path};
 
-use serde_json::Value;
+use steno_board::{Drawing, Kind, Step, Thing};
 use steno_core::{
     transcript::{SourceId, TurnId},
     word_lists::WordLists,
 };
-use steno_notes::{Call, Notes, Request, Said, Whiteboard};
+use steno_notes::{Call, Notes, Request, Said, Sketch};
 use steno_text::{Harness, Task, Tools};
 
 const ASKED: &str = "a drawing of what we talked about";
@@ -85,7 +85,7 @@ impl Model {
         let turns: Vec<_> = talk.lines().enumerate().map(turn).collect();
         let turns = turns.iter().map(|(turn, start, speaker, text)| Said { turn: *turn, start: *start, speaker, text });
         let (turns, lists, notes) = (turns.collect::<Vec<_>>(), WordLists::default(), Notes::default());
-        let (mut board, mut requests) = (Whiteboard::new(ASKED), 0);
+        let (mut board, mut requests) = (Sketch::new(ASKED), 0);
         let mut scores = Vec::new();
         for (step, count) in [turns.len() / 2, turns.len(), turns.len()].into_iter().enumerate() {
             if step == 2 {
@@ -100,15 +100,17 @@ impl Model {
                 if env::var_os("STENO_TEST_SHOW").is_some() {
                     println!("----\n{}\n> {answer}", request.text);
                 }
-                board.take(&request, &answer).unwrap_or_else(|error| println!("{error}: {answer}"));
+                if let Err(error) = board.take(&request, &answer) {
+                    println!("{error}: {answer}");
+                }
             }
-            let canvas = board.canvas();
+            let drawing = board.board().drawing();
             if let Ok(folder) = env::var("STENO_TEST_KEEP") {
-                fs::write(Path::new(&folder).join(format!("{name}-{}.canvas", step + 1)), &canvas).unwrap();
+                fs::write(Path::new(&folder).join(format!("{name}-{}.excalidraw", step + 1)), drawing.file()).unwrap();
             }
             if step > 0 {
                 println!("== {name}, {}", if step == 1 { "during" } else { "after" });
-                let score = Score { requests, ..score(expected, &serde_json::from_str(&canvas).unwrap(), step == 2) };
+                let score = Score { requests, ..score(expected, drawing, step == 2) };
                 println!("{score}");
                 scores.push(score);
                 requests = 0;
@@ -124,7 +126,9 @@ impl Model {
         fs::create_dir_all(&project).unwrap();
         fs::create_dir_all(&drafts).unwrap();
         let schema = schema.as_ref().unwrap();
-        let how = format!("Answer with nothing but JSON that follows this schema:\n{schema}");
+        let how = format!(
+            "Answer with nothing but the JSON data itself, not the schema. This schema says which fields it has:\n{schema}"
+        );
         let prompt = format!("{system}\n\nUse no tools and write no files. {how}\n\n{text}");
         let task = Task { prompt, project, drafts, model: self.name.clone(), conversation: None };
         let answer = self.harness.ask(task).finish().await.unwrap_or_else(|error| panic!("{error}"));
@@ -134,14 +138,15 @@ impl Model {
 }
 
 /// What the owner does to every box with one of these words.
-fn throw_away(board: &mut Whiteboard, words: &str) {
-    let mut canvas: Value = serde_json::from_str(&board.canvas()).unwrap();
-    let has_words = |node: &mut Value| fits(node["text"].as_str().unwrap_or_default(), words);
-    let gone: Vec<_> = canvas["nodes"].as_array_mut().unwrap().extract_if(.., has_words).collect();
-    let is_at = |edge: &Value| gone.iter().any(|node| edge["fromNode"] == node["id"] || edge["toNode"] == node["id"]);
-    canvas["edges"].as_array_mut().unwrap().retain(|edge| !is_at(edge));
+fn throw_away(board: &mut Sketch, words: &str) {
+    let old = board.board().drawing();
+    let gone = board.board().boxes().filter(|thing| fits(old.words(thing.id()), words));
+    let gone: Vec<_> = gone.map(|thing| thing.id().to_owned()).collect();
     println!("the owner throws away {} box", gone.len());
-    board.edit(&canvas.to_string(), None).unwrap();
+    let mut new = old.clone();
+    new.delete(&gone);
+    let step = Step::between(old, &new);
+    board.edit(&step);
 }
 
 /// Whether a text has one of these words.
@@ -150,15 +155,15 @@ fn fits(text: &str, words: &str) -> bool {
     words.split('|').any(|word| text.contains(word))
 }
 
-fn score(expected: &str, canvas: &Value, is_last: bool) -> Score {
+fn score(expected: &str, drawing: &Drawing, is_last: bool) -> Score {
     let mut score = Score::default();
     let lines: Vec<_> = expected.lines().map(|line| line.split_once(": ").unwrap_or((line, ""))).collect();
-    let all = |what: &str| canvas[what].as_array().unwrap();
-    let text = |node: &Value| node["text"].as_str().or(node["label"].as_str()).unwrap_or_default().to_owned();
+    let text = |thing: &Thing| drawing.words(thing.id()).to_owned();
+    let is_box = |thing: &&Thing| thing.kind().is_shape();
     // Which box of the expected ones each box is, or `maybe`.
     let mut names = HashMap::new();
     let mut found = Vec::new();
-    for node in all("nodes").iter().filter(|node| node["type"] == "text") {
+    for node in drawing.things().filter(is_box) {
         let text = text(node);
         let is = |kind: &str| {
             let is_free = |name: &str| !found.contains(&name.to_owned());
@@ -172,14 +177,14 @@ fn score(expected: &str, canvas: &Value, is_last: bool) -> Score {
             (Some(_), _, _) => ("GONE", ""),
             (None, Some(name), _) => {
                 found.push(name.clone());
-                names.insert(node["id"].clone(), name[4..].to_owned());
+                names.insert(node.id(), name[4..].to_owned());
                 ("right", "")
             }
             (None, None, Some(_)) => ("maybe", "maybe"),
             _ => ("MADE UP", ""),
         };
         if name == "maybe" {
-            names.insert(node["id"].clone(), "maybe".into());
+            names.insert(node.id(), "maybe".into());
         }
         score.boxes[0] += usize::from(verdict == "right");
         score.boxes[2] += usize::from(verdict == "GONE" || verdict == "MADE UP");
@@ -191,9 +196,9 @@ fn score(expected: &str, canvas: &Value, is_last: bool) -> Score {
     }
 
     let mut wanted: Vec<_> = lines.iter().filter_map(|(line, _)| line.strip_prefix("arrow ")).collect();
-    let of_id = |id: &Value| text(all("nodes").iter().find(|node| node["id"] == *id).unwrap());
-    for edge in all("edges") {
-        let [from, to] = ["fromNode", "toNode"].map(|end| names.get(&edge[end]).map_or("?", String::as_str));
+    for arrow in drawing.things().filter(|thing| thing.kind() == Kind::Arrow) {
+        let ends = arrow.ends().map(|end| end.expect("both ends are attached"));
+        let [from, to] = ends.map(|end| names.get(end).map_or("?", String::as_str));
         let verdict = if let Some(at) = wanted.iter().position(|arrow| *arrow == format!("{from}>{to}")) {
             wanted.remove(at);
             score.arrows[0] += 1;
@@ -207,23 +212,16 @@ fn score(expected: &str, canvas: &Value, is_last: bool) -> Score {
             score.arrows[2] += 1;
             "MADE UP"
         };
-        let label = edge["label"].as_str().unwrap_or_default();
-        println!("{verdict:10}{} > {}: {label}", of_id(&edge["fromNode"]), of_id(&edge["toNode"]));
+        println!("{verdict:10}{} > {}: {}", drawing.words(ends[0]), drawing.words(ends[1]), text(arrow));
     }
     score.arrows[1] = wanted.len();
     wanted.iter().for_each(|arrow| println!("MISSING   {arrow}"));
 
     let groups: Vec<_> = lines.iter().filter_map(|(name, words)| Some((name.strip_prefix("group ")?, words))).collect();
-    let place = |node: &Value| ["x", "y", "width", "height"].map(|field| node[field].as_i64().unwrap());
     let mut right = 0;
-    for group in all("nodes").iter().filter(|node| node["type"] == "group") {
-        let [x, y, width, height] = place(group);
-        let is_in = |node: &&Value| {
-            let [left, top, ..] = place(node);
-            node["type"] == "text" && (x..x + width).contains(&left) && (y..y + height).contains(&top)
-        };
-        let inside = all("nodes").iter().filter(is_in);
-        let mut inside: Vec<_> = inside.map(|node| names.get(&node["id"]).map_or("?", String::as_str)).collect();
+    for group in drawing.things().filter(|thing| thing.kind() == Kind::Group) {
+        let inside = drawing.members(group.id()).filter(is_box);
+        let mut inside: Vec<_> = inside.map(|thing| names.get(thing.id()).map_or("?", String::as_str)).collect();
         inside.retain(|name| *name != "maybe");
         inside.sort_unstable();
         let is_right = groups.iter().any(|(boxes, words)| fits(&text(group), words) && *boxes == inside.join(" "));
