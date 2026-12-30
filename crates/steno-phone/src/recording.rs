@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -54,24 +55,65 @@ pub struct Recording {
     steno: Arc<Steno>,
     audio: Audio,
     memo: Option<String>,
-    recorder: Mutex<Option<Recorder>>,
+    /// `None` once everything that it heard is safe.
+    microphone: Mutex<Option<Microphone>>,
     is_over: AtomicBool,
     work: Mutex<Work>,
+}
+
+/// The side of the microphone. Nothing leaves it before it is written, so a full disk costs time and no sound.
+struct Microphone {
+    recorder: Recorder,
+    /// What came in and isn't with the recorder yet, in order.
+    waiting: VecDeque<Waiting>,
+    /// When the owner stopped it, which can be long before the last write works.
+    stopped_at: Option<SystemTime>,
+}
+
+enum Waiting {
+    Sound(Vec<f32>),
+    /// In samples.
+    Gap(u64),
+}
+
+impl Microphone {
+    fn write(&mut self) -> Result<()> {
+        while let Some(next) = self.waiting.pop_front() {
+            match next {
+                // The recorder keeps sound that it couldn't write.
+                Waiting::Sound(samples) => self.recorder.append(&samples)?,
+                Waiting::Gap(length) => {
+                    let skipped = self.recorder.finish().and_then(|()| {
+                        let end = self.recorder.saved_until();
+                        self.recorder.skip_to(end + length)
+                    });
+                    if skipped.is_err() {
+                        self.waiting.push_front(Waiting::Gap(length));
+                    }
+                    skipped?;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 struct Work {
     hearing: Option<Hearing>,
     is_heard: bool,
     cleaning: Cleaning,
+    /// The turn that the model's last answer changed, until the app got its new text.
+    answered: Option<usize>,
     is_finished: bool,
 }
 
 impl Recording {
     pub(crate) fn new(steno: Arc<Steno>, audio: Audio, memo: Option<String>, recorder: Option<Recorder>) -> Arc<Self> {
         let cleaning = Cleaning::new(Default::default(), memo.is_some(), Vec::new());
-        let work = Work { hearing: None, is_heard: false, cleaning, is_finished: false };
+        let work = Work { hearing: None, is_heard: false, cleaning, answered: None, is_finished: false };
         let is_over = AtomicBool::new(recorder.is_none());
-        Arc::new(Self { steno, audio, memo, recorder: Mutex::new(recorder), is_over, work: Mutex::new(work) })
+        let microphone = recorder.map(|recorder| Microphone { recorder, waiting: VecDeque::new(), stopped_at: None });
+        Arc::new(Self { steno, audio, memo, microphone: Mutex::new(microphone), is_over, work: Mutex::new(work) })
     }
 }
 
@@ -91,34 +133,35 @@ impl Recording {
     }
 
     /// Adds sound at 16 kHz. It is written for each full second. After an error, such as a full disk, the sound stays in
-    /// memory and the next call tries again.
+    /// memory and the next call tries again, so don't give it twice.
     pub fn append(&self, samples: Vec<f32>) -> Result<()> {
-        match &mut *lock(&self.recorder) {
-            Some(recorder) => Ok(recorder.append(&samples)?),
-            None => Ok(()),
-        }
+        self.add(Waiting::Sound(samples))
     }
 
-    /// Leaves a gap of this many seconds, in which the phone didn't let Steno listen.
+    /// Leaves a gap of this many seconds, in which the phone didn't let Steno listen. Errors are as with
+    /// [`append`](Self::append).
     pub fn pause(&self, seconds: f64) -> Result<()> {
-        if let Some(recorder) = &mut *lock(&self.recorder) {
-            recorder.finish()?;
-            recorder.skip_to(recorder.saved_until() + (seconds.max(0.0) * f64::from(SAMPLE_RATE)) as u64)?;
+        self.add(Waiting::Gap((seconds.max(0.0) * f64::from(SAMPLE_RATE)) as u64))
+    }
+
+    /// No more sound comes. The models still have to hear the rest. After an error nothing is lost: call this again until it
+    /// works. Until then the models wait.
+    pub fn stop(&self) -> Result<()> {
+        let mut open = lock(&self.microphone);
+        let Some(microphone) = &mut *open else { return Ok(()) };
+        let stopped_at = *microphone.stopped_at.get_or_insert_with(SystemTime::now);
+        microphone.write()?;
+        microphone.recorder.finish()?;
+        if let Audio::Call(call, _) = self.audio {
+            lock(&self.steno.store).stop_call(call, stopped_at)?;
         }
+        *open = None;
+        self.is_over.store(true, Ordering::Release);
         Ok(())
     }
 
-    /// No more sound comes. The models still have to hear the rest.
-    pub fn stop(&self) -> Result<()> {
-        let finished = lock(&self.recorder).take().map(|mut recorder| recorder.finish());
-        self.is_over.store(true, Ordering::Release);
-        if let (Some(_), Audio::Call(call, _)) = (&finished, self.audio) {
-            lock(&self.steno.store).stop_call(call, SystemTime::now())?;
-        }
-        Ok(finished.transpose().map(|_| ())?)
-    }
-
-    /// Call this before the first step, and again when a speech model failed: everything goes on from what is stored.
+    /// Call this before the first step, and again when a speech model or any of the steps failed: everything goes on from what
+    /// is stored. The lines are all there are then.
     pub fn start_hearing(&self) -> Result<Heard> {
         let mut store = lock(&self.steno.store);
         let mut work = lock(&self.work);
@@ -129,7 +172,13 @@ impl Recording {
                 let is_heard = !raw.is_empty();
                 let turn = is_heard.then(|| Cleaned::new(crate::steno::only_turn(raw), None, true));
                 let cleaning = Cleaning::new(lists, true, turn.into_iter().collect());
-                Work { hearing: (!is_heard).then(Hearing::of_memo), is_heard, cleaning, is_finished: false }
+                Work {
+                    hearing: (!is_heard).then(Hearing::of_memo),
+                    is_heard,
+                    cleaning,
+                    answered: None,
+                    is_finished: false,
+                }
             }
             Audio::Call(id, source) => {
                 let mut transcript = store.transcript(id, source)?;
@@ -148,7 +197,7 @@ impl Recording {
                     Cleaned::new(turn, cleaned, true)
                 });
                 let cleaning = Cleaning::new(lists, false, turns.collect());
-                Work { hearing: Some(hearing), is_heard: false, cleaning, is_finished: false }
+                Work { hearing: Some(hearing), is_heard: false, cleaning, answered: None, is_finished: false }
             }
         };
         let everything: Vec<usize> = (0..work.cleaning.turns().count()).collect();
@@ -217,13 +266,16 @@ impl Recording {
         lock(&self.work).cleaning.prompt(language.as_deref())
     }
 
-    /// Takes the model's answer as far as it is allowed. Without an answer the piece stays as it was heard.
+    /// Takes the model's answer as far as it is allowed. Without an answer the piece stays as it was heard. After an error the
+    /// answer is safe in memory: call this again, without it, until it works.
     pub fn clean(&self, answer: Option<String>) -> Result<Heard> {
         let mut store = lock(&self.steno.store);
         let mut work = lock(&self.work);
-        let place = work.cleaning.answer(answer.as_deref());
+        work.answered = work.cleaning.answer(answer.as_deref()).or(work.answered);
         self.finish_if_clean(&mut store, &mut work)?;
-        Ok(Heard { lines: work.lines(place, &self.names(&store)?), pending: None })
+        let names = self.names(&store)?;
+        let answered = work.answered.take();
+        Ok(Heard { lines: work.lines(answered, &names), pending: None })
     }
 
     /// Whether everything is heard, clean and saved.
@@ -233,6 +285,13 @@ impl Recording {
 }
 
 impl Recording {
+    fn add(&self, waiting: Waiting) -> Result<()> {
+        let mut open = lock(&self.microphone);
+        let Some(microphone) = &mut *open else { return Ok(()) };
+        microphone.waiting.push_back(waiting);
+        microphone.write()
+    }
+
     fn tape<'a>(&self, store: &'a steno_store::Store) -> Tape<'a> {
         Tape { store, audio: self.audio, is_over: self.is_over.load(Ordering::Acquire) }
     }

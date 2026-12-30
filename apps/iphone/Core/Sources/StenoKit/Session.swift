@@ -25,6 +25,12 @@ public final class Session: Identifiable {
         isMemo = recording.memoId() != nil
     }
 
+    /// Everything there is after a start or an error. The rest is heard again.
+    func start(with heard: Heard) {
+        lines = []
+        take(heard)
+    }
+
     func take(_ heard: Heard) {
         for line in heard.lines {
             if Int(line.number) < lines.count { lines[Int(line.number)] = line } else { lines.append(line) }

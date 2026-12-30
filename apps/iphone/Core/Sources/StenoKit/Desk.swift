@@ -48,6 +48,8 @@ public final class Desk {
     private var hearing: Task<Void, Never>?
     private var listening: Task<Void, Never>?
     private var isStarting = false
+    private var isDelivering = false
+    private var deliversAgain = false
     private var loadingAllowed = false
     private var waitingForModels: [CheckedContinuation<Void, Never>] = []
 
@@ -86,6 +88,7 @@ public final class Desk {
 
     /// Call this when the app comes on screen.
     public func opened() async {
+        lookAtPermissions()
         await refresh()
         await deliverNext()
     }
@@ -161,9 +164,9 @@ public final class Desk {
                     session.isPaused = false
                     try await away { try recording.pause(seconds: seconds) }
                 }
-                if problem == .diskFull { problem = nil }
+                if problem == .diskFull || problem == .notSaved { problem = nil }
             } catch {
-                // The sound is still in memory, and the next piece tries again.
+                // Rust still has it in memory, and the next piece tries again.
                 problem = Self.problem(for: error)
             }
             if case .samples = sound {} else { await showStatus() }
@@ -186,11 +189,27 @@ public final class Desk {
 
     private func end(_ session: Session) async {
         (session.isRecording, session.isPaused) = (false, false)
-        do { try await away { try session.recording.stop() } } catch { problem = Self.problem(for: error) }
+        if await !close(session) {
+            // Nobody has to wait for this. The models do, because the last sound is still in memory.
+            Task { while await !close(session) { try? await Task.sleep(for: retry) } }
+        }
         await showStatus()
-        session.changed()
         await refresh()
         phone?.finishInBackground { [weak self] in await self?.finish(session) }
+    }
+
+    /// Writes the last sound. Gives `false` when it has to be tried again, because the disk is full for example.
+    private func close(_ session: Session) async -> Bool {
+        do {
+            try await away { [recording = session.recording] in try recording.stop() }
+        } catch StenoError.NotFound {
+            // The owner deleted it meanwhile.
+        } catch {
+            problem = Self.problem(for: error)
+            return false
+        }
+        session.changed()
+        return true
     }
 
     /// Waits until a recording is heard, clean and, when that is possible now, on its way.
@@ -229,12 +248,15 @@ public final class Desk {
     }
 
     private func hearAll() async {
-        defer { hearing = nil }
-        // What is recorded now goes first.
-        while let session = queue.first(where: \.isRecording) ?? queue.first {
-            if await hear(session) { queue.removeAll { $0 === session } }
-        }
-        if phone?.isOpen == false { await speech.unload() }
+        repeat {
+            // What is recorded now goes first.
+            while let session = queue.first(where: \.isRecording) ?? queue.first {
+                if await hear(session) { queue.removeAll { $0 === session } }
+            }
+            if phone?.isOpen == false { await speech.unload() }
+            // A new recording can have come in during that.
+        } while !queue.isEmpty
+        hearing = nil
     }
 
     /// Does what Rust says. Gives `false` when it isn't done, because a new recording goes first or a model failed. Then the
@@ -243,7 +265,7 @@ public final class Desk {
         let recording = session.recording
         do {
             try await load(tellsSpeakersApart: !session.isMemo)
-            session.take(try await away { try recording.startHearing() })
+            session.start(with: try await away { try recording.startHearing() })
             while true {
                 if !session.isRecording, queue.contains(where: { $0.isRecording && $0 !== session }) { return false }
                 let version = session.version
@@ -371,7 +393,15 @@ public final class Desk {
                 asking = Asking(id: id, key: key)
             }
         case .delivered(let id):
-            try? await away { [steno] in try steno.setDelivery(id: id, delivery: .delivered) }
+            do {
+                try await away { [steno] in try steno.setDelivery(id: id, delivery: .delivered) }
+            } catch StenoError.NotFound {
+                // Any website can open this link too.
+                return
+            } catch {
+                // Sending it again gets the same answer, and Obsidian doesn't add it twice.
+                problem = Self.problem(for: error)
+            }
             await refresh()
             // The owner started this one in Obsidian, and wants to write on there.
             if let memo = memo(id), memo.destination == .cursor, memo.delivery == .delivered, let app = URL(string: "obsidian://") {
@@ -397,8 +427,12 @@ public final class Desk {
 
     private func keep(_ keys: Set<String>) {
         do { try permissions.allow(keys) } catch { problem = .notSaved }
-        allowsObsidian = !permissions.allowedKeys().isEmpty
+        lookAtPermissions()
     }
+
+    /// Nobody can read the keys while the phone is locked, and a button on the Lock Screen can start the app then. So this has
+    /// to look again when the app opens.
+    public func lookAtPermissions() { allowsObsidian = !permissions.allowedKeys().isEmpty }
 
     public func memo(_ id: String) -> Memo? {
         for case .memo(let memo) in entries where memo.id == id { return memo }
@@ -413,18 +447,35 @@ public final class Desk {
     }
 
     /// Brings the oldest Memo that still waits to Obsidian. That one's answer brings the next.
+    ///
+    /// Opening the app and finishing a Memo both ask for this. When that happens at the same time, one of them does it, or
+    /// the same Memo would go there twice.
     private func deliverNext() async {
-        guard phone?.isOpen == true, !isRecording, !isStarting, let memo = await waitingMemo() else { return }
-        await send(memo)
+        deliversAgain = true
+        guard !isDelivering else { return }
+        isDelivering = true
+        defer { isDelivering = false }
+        while deliversAgain {
+            deliversAgain = false
+            guard phone?.isOpen == true, !isRecording, !isStarting, let memo = await waitingMemo() else { continue }
+            await send(memo)
+        }
     }
 
     /// Also for the button that sends it again. The plugin doesn't add the same Memo twice.
     public func send(_ memo: Memo) async {
         guard let link = memo.link else { return }
-        // First, because the answer can come before `open` returns.
-        try? await away { [steno] in try steno.setDelivery(id: memo.id, delivery: .sent) }
-        if await phone?.open(link) == false { problem = .noObsidian }
+        // First, because the answer can come before `open` returns, and only counts for a Memo that was sent. So without
+        // this the same Memo would go there again and again.
+        do {
+            try await away { [steno] in try steno.setDelivery(id: memo.id, delivery: .sent) }
+        } catch {
+            problem = Self.problem(for: error)
+            return
+        }
+        let isThere = await phone?.open(link)
         await refresh()
+        if isThere == false { problem = .noObsidian }
         if session?.isFinished == true { await showStatus() }
     }
 
@@ -438,7 +489,7 @@ public final class Desk {
                 case .call(let call): try steno.deleteCall(call: call.id)
                 }
             }
-        } catch { problem = .notSaved }
+        } catch { problem = Self.problem(for: error) }
         await refresh()
     }
 }

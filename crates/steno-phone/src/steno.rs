@@ -132,7 +132,8 @@ impl Steno {
     /// one ends where its sound does.
     #[uniffi::constructor]
     pub fn open(folder: String, keys: Arc<dyn KeyStore>) -> Result<Arc<Self>> {
-        let store = Store::open(Path::new(&folder), &Keys(keys))?;
+        let mut store = Store::open(Path::new(&folder), &Keys(keys))?;
+        remove_failed_starts(&mut store)?;
         let mut left = Vec::new();
         for call in store.resume_calls()? {
             if call.state == CallState::Running {
@@ -156,24 +157,24 @@ impl Steno {
 
     /// `None` when there is a Memo with this name already, because a link can come twice.
     pub fn start_memo(self: Arc<Self>, id: String, destination: Destination) -> Result<Option<Arc<Recording>>> {
-        let store = lock(&self.store);
-        let StartedMemo::New(dictation) = store.start_memo(&id, destination, SystemTime::now())? else {
-            return Ok(None);
-        };
-        let audio = Audio::Dictation(dictation);
-        let recorder = store.record(audio)?;
-        drop(store);
-        Ok(Some(Recording::new(self, audio, Some(id), Some(recorder))))
+        let started = start(&mut lock(&self.store), |store| {
+            let StartedMemo::New(memo) = store.start_memo(&id, destination, SystemTime::now())? else {
+                return Ok(None);
+            };
+            let audio = Audio::Dictation(memo);
+            Ok(Some((audio, store.record(audio)?)))
+        })?;
+        Ok(started.map(|(audio, recorder)| Recording::new(self, audio, Some(id), Some(recorder))))
     }
 
     pub fn start_call(self: Arc<Self>) -> Result<Arc<Recording>> {
-        let store = lock(&self.store);
-        let call = store.start_call("Call", SystemTime::now())?;
-        // Everybody around the phone is in this one Source, so it isn't the owner's own voice.
-        let phone = NewSource { key: "iphone", name: "iPhone", is_owner: false, is_steady: true };
-        let audio = Audio::Call(call, store.add_source(call, phone)?);
-        let recorder = store.record(audio)?;
-        drop(store);
+        let (audio, recorder) = start(&mut lock(&self.store), |store| {
+            let call = store.start_call("Call", SystemTime::now())?;
+            // Everybody around the phone is in this one Source, so it isn't the owner's own voice.
+            let phone = NewSource { key: "iphone", name: "iPhone", is_owner: false, is_steady: true };
+            let audio = Audio::Call(call, store.add_source(call, phone)?);
+            Ok((audio, store.record(audio)?))
+        })?;
         Ok(Recording::new(self, audio, None, Some(recorder)))
     }
 
@@ -269,6 +270,40 @@ impl Steno {
     pub fn clear_old(&self) -> Result<()> {
         Ok(lock(&self.store).clear(SystemTime::now())?)
     }
+}
+
+/// Starting takes several writes. When one fails, this takes back the ones before it, because a Call that seems to run keeps
+/// the next one from starting. On a full disk that can fail too, and then the next start or the next launch does it.
+fn start<T>(store: &mut Store, begin: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+    remove_failed_starts(store)?;
+    let started = begin(store);
+    if started.is_err() {
+        let _ = remove_failed_starts(store);
+    }
+    started
+}
+
+fn remove_failed_starts(store: &mut Store) -> Result<()> {
+    for call in store.calls()?.into_iter().filter(|call| !matches!(call.state, CallState::Complete(_))) {
+        if is_failed_start(store, Audio::Call(call.id, MIC)) && store.transcript(call.id, MIC)?.turns.is_empty() {
+            // Only a stopped Call can be deleted.
+            store.stop_call(call.id, SystemTime::now())?;
+            store.delete_call(call.id)?;
+        }
+    }
+    for Dictation { id, raw, memo, .. } in store.dictations(u32::MAX as usize)? {
+        let is_empty = raw.is_empty() && memo.is_some_and(|memo| !memo.is_finished);
+        if is_empty && is_failed_start(store, Audio::Dictation(id)) {
+            store.delete_dictation(id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether this recording has no sound, and nobody records it. One that can't be read isn't empty.
+fn is_failed_start(store: &Store, audio: Audio) -> bool {
+    let is_empty = store.listen(audio).is_ok_and(|listener| listener.is_none_or(|listener| listener.end() == 0));
+    is_empty && !matches!(store.record(audio), Err(steno_store::Error::InUse))
 }
 
 /// `None` for a dictation that isn't a Memo.

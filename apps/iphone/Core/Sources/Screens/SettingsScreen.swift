@@ -40,6 +40,7 @@ public struct SettingsScreen: View {
         .onChange(of: destination) {
             do { try desk.steno.setDestination(destination: destination) } catch { problem = .notSaved }
         }
+        .onAppear { desk.lookAtPermissions() }
         .problemAlert($problem)
     }
 }

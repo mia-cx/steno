@@ -24,6 +24,7 @@ thiserror = "2"
 uniffi = "0.33"
 
 [dev-dependencies]
+libc = "0.2"
 tempfile = "3"
 
 [lints]

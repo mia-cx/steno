@@ -8331,6 +8331,7 @@ dependencies = [
 name = "steno-phone"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "steno-core",
  "steno-store",
  "tempfile",

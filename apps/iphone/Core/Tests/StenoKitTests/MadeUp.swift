@@ -33,6 +33,9 @@ actor MadeUpSpeech: SpeechModels {
     private var isOpen: Bool
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private var failures: Int
+    /// Giving back the memory waits until this opens.
+    private var isUnloading = false
+    private var slowUnload: CheckedContinuation<Void, Never>?
     private var (began, heard, given) = (0, 0, 0)
 
     init(_ room: Room, isLoaded: Bool = true, isDownloaded: Bool = true, failures: Int = 0) {
@@ -50,7 +53,15 @@ actor MadeUpSpeech: SpeechModels {
         isDownloaded = true
     }
 
-    func unload() {}
+    func unload() async {
+        if isUnloading { await withCheckedContinuation { slowUnload = $0 } }
+    }
+    func unloadSlowly() { isUnloading = true }
+    var waitsForUnload: Bool { slowUnload != nil }
+    func finishUnloading() {
+        isUnloading = false
+        slowUnload?.resume()
+    }
 
     func hearWords(_ samples: [Float], isFirst: Bool, isLast: Bool) throws -> (tokens: [Token], until: UInt64) {
         if isFirst {
@@ -158,7 +169,9 @@ final class Keys: KeyStore, @unchecked Sendable {
 
 final class MadeUpPermissions: Permissions, @unchecked Sendable {
     private var keys: Set<String> = []
-    func allowedKeys() -> Set<String> { keys }
+    /// Nobody can read them then.
+    var isLocked = false
+    func allowedKeys() -> Set<String> { isLocked ? [] : keys }
     func allow(_ keys: Set<String>) { self.keys = keys }
 }
 

@@ -9,9 +9,9 @@ public actor CoreMLModels: SpeechModels {
     private static let speakersPreset = "fast32-split-w8a8"
 
     private let folder: URL
-    private var words: StreamingUnifiedAsrManager?
-    private var speakers: Nemotron3Diarizer?
-    private var voice: VadManager?
+    private let words = Shared<StreamingUnifiedAsrManager>()
+    private let speakers = Shared<Nemotron3Diarizer>()
+    private let voice = Shared<VadManager>()
     private var voiceState = VadStreamState.initial()
     /// How many samples the words model has heard since it started afresh.
     private var heard = 0
@@ -34,25 +34,29 @@ public actor CoreMLModels: SpeechModels {
         let progress: ProgressHandler = { update in
             step(update.fractionCompleted < 1 ? .downloading(update.fractionCompleted) : .preparing)
         }
-        if words == nil {
+        try await words.load {
             do {
-                words = try await loadWords(.int8, progress)
+                return try await loadWords(.int8, progress)
             } catch let error as URLError {
                 throw error
             } catch {
                 // Some iPhone chips can't run the small version, see FluidAudio issue 828.
-                words = try await loadWords(.fp16, progress)
+                return try await loadWords(.fp16, progress)
             }
         }
-        if voice == nil {
-            voice = try await VadManager(
-                config: VadConfig(computeUnits: .cpuAndNeuralEngine), modelDirectory: folder, progressHandler: progress)
+        try await voice.load {
+            try await VadManager(
+                config: VadConfig(computeUnits: .cpuAndNeuralEngine), modelDirectory: self.folder, progressHandler: progress)
         }
-        if speakers == nil, tellsSpeakersApart || !isDownloaded {
-            guard let preset = Nemotron3Config.preset(named: Self.speakersPreset) else { throw CocoaError(.featureUnsupported) }
-            let models = try await Nemotron3Models.loadFromHuggingFace(
-                config: preset, cacheDirectory: folder, computeUnits: .cpuAndNeuralEngine, progressHandler: progress)
-            speakers = Nemotron3Diarizer(config: preset, models: models)
+        if tellsSpeakersApart || !isDownloaded {
+            try await speakers.load {
+                guard let preset = Nemotron3Config.preset(named: Self.speakersPreset) else {
+                    throw CocoaError(.featureUnsupported)
+                }
+                let models = try await Nemotron3Models.loadFromHuggingFace(
+                    config: preset, cacheDirectory: self.folder, computeUnits: .cpuAndNeuralEngine, progressHandler: progress)
+                return Nemotron3Diarizer(config: preset, models: models)
+            }
         }
         try Data().write(to: mark)
     }
@@ -68,10 +72,14 @@ public actor CoreMLModels: SpeechModels {
         return manager
     }
 
-    public func unload() { (words, speakers, voice) = (nil, nil, nil) }
+    public func unload() async {
+        await words.unload()
+        await voice.unload()
+        await speakers.unload()
+    }
 
     public func hearWords(_ samples: [Float], isFirst: Bool, isLast: Bool) async throws -> (tokens: [Token], until: UInt64) {
-        guard let words else { throw CocoaError(.featureUnsupported) }
+        guard let words = words.model else { throw CocoaError(.featureUnsupported) }
         if isFirst {
             try await words.reset()
             heard = 0
@@ -89,14 +97,14 @@ public actor CoreMLModels: SpeechModels {
     }
 
     public func hearSpeakers(_ samples: [Float], isFirst: Bool, isLast: Bool) throws -> [Float] {
-        guard let speakers else { throw CocoaError(.featureUnsupported) }
+        guard let speakers = speakers.model else { throw CocoaError(.featureUnsupported) }
         if isFirst { speakers.reset() }
         speakers.appendAudio(samples)
         return try (speakers.processBufferedAudio() + (isLast ? speakers.finishStream() : [])).flatMap(\.probabilities)
     }
 
     public func hearVoice(_ samples: [Float], isFirst: Bool) async throws -> [Float] {
-        guard let voice else { throw CocoaError(.featureUnsupported) }
+        guard let voice = voice.model else { throw CocoaError(.featureUnsupported) }
         if isFirst { voiceState = .initial() }
         var chances: [Float] = []
         for start in stride(from: 0, to: samples.count, by: VadManager.chunkSize) {

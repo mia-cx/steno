@@ -134,6 +134,18 @@ private let bread = Room(words: [(" buy", 1.0, 1.3), (" bread", 1.3, 1.8)])
     #expect(world.phone.phases.last == .some(nil))
 }
 
+/// Proves that a Memo goes to Obsidian once when Steno is opened just as it finishes.
+@Test @MainActor func aMemoFinishesWhileTheAppOpens() async throws {
+    let world = World(MadeUpSpeech(bread))
+    let desk = try await world.start()
+    try await record(desk, world)
+    let opening = (0..<20).map { _ in Task { await desk.opened() } }
+    await eventually("it is sent") { desk.memos.first?.delivery == .sent }
+    for one in opening { await one.value }
+    await desk.opened()
+    #expect(world.phone.opened.count == 1)
+}
+
 /// Proves that the same link from Obsidian records once, and that the owner is back in Obsidian at the end.
 @Test @MainActor func aRepeatedLinkRecordsOnce() async throws {
     let world = World(MadeUpSpeech(bread))
@@ -287,4 +299,63 @@ func otherLinksDoNothing(link: String) throws {
     #expect(desk.problem == .microphoneNotAllowed)
     #expect(desk.entries.isEmpty)
     #expect(world.phone.phases == [.recording, nil, .recording, nil])
+}
+
+/// Proves that Settings can take the permission back after a start from the Lock Screen.
+@Test @MainActor func thePermissionIsThereAfterTheUnlock() async throws {
+    let world = World(MadeUpSpeech(bread))
+    world.permissions.allow(["c0ffee"])
+    world.permissions.isLocked = true
+    let desk = try await world.start()
+    #expect(!desk.allowsObsidian)
+    world.permissions.isLocked = false
+    await desk.opened()
+    #expect(desk.allowsObsidian)
+}
+
+/// Proves that a recording is heard when it starts just as the models are put away.
+@Test @MainActor func aRecordingStartsWhileTheModelsAreUnloaded() async throws {
+    let world = World(MadeUpSpeech(bread))
+    world.phone.isOpen = false
+    let desk = try await world.start()
+    await world.speech.unloadSlowly()
+    try await record(desk, world, id: "a1", to: .otherApp)
+    while await !world.speech.waitsForUnload { await Task.yield() }
+    try await record(desk, world, id: "a2", to: .otherApp)
+    await world.speech.finishUnloading()
+    await eventually("both are finished") { desk.memos.filter(\.isFinished).count == 2 }
+    #expect(desk.memos.map(\.raw) == ["buy bread", "buy bread"])
+}
+
+/// Proves that a recording and loading in advance get the same model, that a failed load is tried again, and that a model
+/// that is put away while it loads doesn't come back.
+@Test @MainActor func aModelIsLoadedOnce() async throws {
+    final class Model {}
+    let shared = Shared<Model>()
+    var (loads, atOnce, most) = (0, 0, 0)
+    func load(fails: Bool = false) async throws {
+        try await shared.load {
+            (loads, atOnce) = (loads + 1, atOnce + 1)
+            most = max(most, atOnce)
+            defer { atOnce -= 1 }
+            try await Task.sleep(for: .milliseconds(20))
+            if fails { throw ModelFailed() }
+            return Model()
+        }
+    }
+    let first = Task { try await load(fails: true) }
+    await Task.yield()
+    let others = (0..<3).map { _ in Task { try await load(); return shared.model.map(ObjectIdentifier.init) } }
+    await #expect(throws: ModelFailed.self) { try await first.value }
+    var models: Set<ObjectIdentifier?> = []
+    for other in others { models.insert(try await other.value) }
+    #expect(models.count == 1 && !models.contains(nil))
+    #expect(loads == 2 && most == 1)
+
+    await shared.unload()
+    let late = Task { try await load() }
+    await Task.yield()
+    await shared.unload()
+    try await late.value
+    #expect(shared.model == nil)
 }
