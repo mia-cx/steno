@@ -25,6 +25,8 @@ pub use accept::Keys;
 pub use accept::Take;
 #[doc(hidden)]
 pub use field::Hands;
+#[doc(hidden)]
+pub use field::stretch;
 pub use field::{App, Around, Caret, Destination, Refusal, Role, WebCursor, Writing};
 pub use insert::{Insertion, Permit, Trace};
 #[doc(hidden)]

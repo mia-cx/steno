@@ -78,6 +78,8 @@ pub struct Hands {
     pub board: Box<dyn Fn(MainThreadMarker) -> Retained<NSPasteboard> + Send + Sync>,
     pub keys_are_free: Box<dyn Fn() -> bool + Send + Sync>,
     pub paste: Box<dyn Fn(MainThreadMarker) -> bool + Send + Sync>,
+    /// Whether the app takes no text straight into this field, whatever it says about that.
+    pub is_refused: fn() -> bool,
     pub wait: fn(Duration),
 }
 
@@ -89,6 +91,7 @@ impl Hands {
             board: Box::new(|_| NSPasteboard::generalPasteboard()),
             keys_are_free: Box::new(keys::are_free),
             paste: Box::new(keys::paste),
+            is_refused: || false,
             wait: std::thread::sleep,
         }
     }
@@ -157,6 +160,16 @@ impl Spot {
 /// How much of the text on each side is compared, in UTF-16 units.
 const SIDE: isize = 200;
 
+/// As much of these texts as is compared: always the same length, unless the field itself ends there. So a text that lost
+/// something is another one.
+#[doc(hidden)]
+pub fn stretch(before: &str, after: &str) -> (String, String) {
+    let (before, after): (Vec<_>, Vec<_>) = (before.encode_utf16().collect(), after.encode_utf16().collect());
+    let before = String::from_utf16_lossy(&before[before.len().saturating_sub(SIDE as usize)..]);
+    let after = String::from_utf16_lossy(&after[..after.len().min(SIDE as usize)]);
+    (before.trim_start_matches(HALF).into(), after.trim_end_matches(HALF).into())
+}
+
 pub(crate) fn beside(field: &Element, start: isize, end: isize) -> Option<(String, String)> {
     Some((field.read(start - SIDE, start)?, field.read(end, end + SIDE)?))
 }
@@ -211,7 +224,7 @@ impl Destination {
     /// From now on this is only the same place while this text is beside the cursor. A cursor that stands where it was says
     /// nothing about a letter that became another one.
     pub fn only_beside(&mut self, around: &Around) {
-        self.beside = Some((around.before.clone(), around.after.clone()));
+        self.beside = Some(stretch(&around.before, &around.after));
     }
 
     /// Whether the app, the field and the selection are the same still, and it is no password field.
@@ -224,11 +237,9 @@ impl Destination {
         if now.selection != self.spot.selection {
             return Err(Refusal::SelectionChanged);
         }
-        let Some((before, after)) = &self.beside else { return Ok(()) };
-        let (now_before, now_after) = self.spot.beside().ok_or(Refusal::NoField)?;
-        let is_same = before.ends_with(now_before.trim_start_matches(HALF))
-            && after.starts_with(now_after.trim_end_matches(HALF));
-        if is_same { Ok(()) } else { Err(Refusal::TextChanged) }
+        let Some(beside) = &self.beside else { return Ok(()) };
+        let (before, after) = self.spot.beside().ok_or(Refusal::NoField)?;
+        if stretch(&before, &after) == *beside { Ok(()) } else { Err(Refusal::TextChanged) }
     }
 
     /// The part of the check that takes no time, for right before the keys go out.
@@ -241,11 +252,15 @@ impl Destination {
 
     /// The text around the cursor, for Tab. Nobody gets it when the field turned into one for a password meanwhile.
     pub fn around(&self) -> Result<Around, Refusal> {
+        self.check_secret()?;
         let around = self.read().ok_or(Refusal::NoField);
-        if (self.hands.hides_keys)(&self.app) || self.spot.field.is_password()? {
-            return Err(Refusal::Password);
-        }
+        self.check_secret()?;
         around
+    }
+
+    fn check_secret(&self) -> Result<(), Refusal> {
+        let is_secret = (self.hands.hides_keys)(&self.app) || self.spot.field.is_password()?;
+        if is_secret { Err(Refusal::Password) } else { Ok(()) }
     }
 
     fn read(&self) -> Option<Around> {
@@ -520,4 +535,28 @@ fn on_its_line(field: &Element, at: isize, cursor: Caret) -> Option<Caret> {
     let error = field.bounds(neighbour, 0).map_or(0., |start| character.origin.y - start.origin.y);
     let is_a_line = (error - cursor.height).abs() <= SLACK;
     Some(Caret { y: cursor.y + if is_a_line { error } else { 0. }, ..cursor })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_that_lost_or_got_something_is_another_one() {
+        let long = "tomorrow we meet ".repeat(30);
+        let same = |one: (&str, &str), other: (&str, &str)| stretch(one.0, one.1) == stretch(other.0, other.1);
+        for (before, after) in [("we meet", " tomorrow"), (&long, &long), ("", "")] {
+            assert!(same((before, after), (before, after)));
+            assert!(!same((before, after), (&format!("{before}!"), after)));
+            assert!(!same((before, after), (before, &format!("!{after}"))));
+            if !after.is_empty() {
+                assert!(!same((before, after), (before, "")) && !same((before, after), ("", after)));
+                assert!(!same((before, after), (before, &after[1..])));
+            }
+        }
+        // Reading can begin in the middle of an emoji.
+        let (_, end) = long.split_at(long.len() - 199);
+        let read = format!("\u{FFFD}{end}");
+        assert!(same((&format!("🌷{end}"), ""), (&read, "")));
+    }
 }
