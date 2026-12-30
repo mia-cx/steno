@@ -4,7 +4,8 @@
 //! evaluate <gguf> <adapter or -> <texts.json> <how many texts to know> <what Tab uses> <how many texts to write>
 //!
 //! What Tab uses, as letters: `s` the starter examples of the first day, `e` examples and a description from earlier
-//! writing, `w` the word model, and `-` nothing but the text itself. It prints one line of JSON.
+//! writing, `w` the word model, `h` the word model but only for the rest of a half-typed word, and `-` nothing but the
+//! text itself. It prints one line of JSON.
 //!
 //! evaluate header: what stands before the text when Tab uses nothing else. Training needs the same.
 //! evaluate say <gguf> <adapter or -> <file with one prompt a line>: what the server writes after each of them.
@@ -122,7 +123,7 @@ impl Known {
         let passages: Vec<_> = texts.iter().enumerate().map(passage).collect();
         let meaning = Meaning::new(texts.iter().copied());
         let mut words = WordModel::default();
-        if uses.contains('w') {
+        if uses.contains(['w', 'h']) {
             passages.iter().for_each(|passage| words.learn(passage));
         }
         Self {
@@ -197,7 +198,11 @@ async fn main() {
             let is_start = rest.starts_with(' ');
             let can_ask = before.chars().filter(|c| c.is_alphanumeric()).count() >= LEAST_LETTERS;
             if can_ask && suggestion.is_empty() {
-                let own = known.uses.contains('w').then(|| known.words.complete(before, &place(), known.now)).flatten();
+                let own = known.words.complete(before, &place(), known.now);
+                let is_rest = |own: &String| {
+                    before.ends_with(char::is_alphanumeric) && own.starts_with(char::is_alphanumeric)
+                };
+                let own = own.filter(|own| known.uses.contains('w') || is_rest(own));
                 suggestion = if let Some(own) = own {
                     from_words += 1;
                     own
