@@ -21,28 +21,25 @@ impl Drawing {
     /// Puts an image on the board, with its middle at this point. `size` is how many pixels it has. It gets smaller when it is
     /// large, and never bigger. `name` is all that a model ever reads of it.
     pub fn draw_image(&mut self, id: &str, name: &str, bytes: &[u8], size: Point, middle: Point) -> Result<()> {
-        if bytes.len() > MOST_BYTES {
-            return Err(Error::TooBig);
-        }
-        let kind = kind_of(bytes).filter(|_| size.iter().all(|side| side.is_finite() && *side >= 1.));
-        let kind = kind.ok_or(Error::NotAnImage)?;
-        let file = file_id(bytes);
-        if self.file_of(&file).is_none() {
-            let data = format!("data:{kind};base64,{}", BASE64_STANDARD.encode(bytes));
-            let file = json!({ "id": file, "mimeType": kind, "dataURL": data, "created": 1, "lastRetrieved": 1 });
-            self.add_file(file.into());
+        let file = file(bytes)?;
+        if !size.iter().all(|side| side.is_finite() && *side >= 1.) {
+            return Err(Error::NotAnImage);
         }
         let smaller = f64::min(1., LARGEST / size[0].max(size[1]));
         let [width, height] = size.map(|side| side * smaller);
         let place = Rect::new([middle[0] - width / 2., middle[1] - height / 2.], [width, height]);
         let mut thing = Thing::new(id, Kind::Picture, place);
         thing.set("strokeColor", "transparent");
-        for (field, value) in
-            [("fileId", json!(file)), ("status", json!("saved")), ("scale", json!([1, 1])), ("crop", Value::Null)]
-        {
+        for (field, value) in [
+            ("fileId", file["id"].clone()),
+            ("status", json!("saved")),
+            ("scale", json!([1, 1])),
+            ("crop", Value::Null),
+        ] {
             thing.set(field, value);
         }
         thing.set_name(name);
+        self.add_file(file);
         self.add(thing, None);
         self.join(id);
         Ok(())
@@ -78,6 +75,17 @@ impl Thing {
         let new = [0, 1].map(|at| number(if sides[at] { -old[at] } else { old[at] }));
         self.set("scale", new.to_vec());
     }
+}
+
+/// An image as the file has it, when a board can have it.
+pub(crate) fn file(bytes: &[u8]) -> Result<File> {
+    if bytes.len() > MOST_BYTES {
+        return Err(Error::TooBig);
+    }
+    let kind = kind_of(bytes).ok_or(Error::NotAnImage)?;
+    let data = format!("data:{kind};base64,{}", BASE64_STANDARD.encode(bytes));
+    let id = file_id(bytes);
+    Ok(Arc::new(json!({ "id": id, "mimeType": kind, "dataURL": data, "created": 1, "lastRetrieved": 1 })))
 }
 
 /// What the first bytes say that it is. Every browser and Excalidraw know these.

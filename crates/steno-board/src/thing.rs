@@ -235,6 +235,13 @@ impl Thing {
         self.set(field, value);
     }
 
+    /// Leaves a field empty that the file has.
+    pub(crate) fn clear(&mut self, field: &'static str) {
+        if self.get(field).is_some_and(|value| !value.is_null()) {
+            self.set(field, Value::Null);
+        }
+    }
+
     pub(crate) fn remove(&mut self, field: &str) {
         if self.get(field).is_some() {
             self.fields_mut().shift_remove(field);
