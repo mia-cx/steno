@@ -4,14 +4,14 @@ Measured on 30 December 2026 on a base M4 with 16 GB. Two AMI meetings played at
 
 ## Answer
 
-**Everything keeps up on a Mac with 16 GB.** The words come 1.2 seconds after they were said, and the Notes grow about once a minute. The last pass over the Notes takes too long and leaves doubles.
+**Everything keeps up on a Mac with 16 GB.** The words come 1.2 seconds after they were said, and the Notes grow about once a minute. The last pass over the Notes takes about a minute after a Call of ten minutes.
 
 | | |
 | --- | ---: |
 | Half of the words are on the screen within | 1.2 s |
 | 95 of 100 words within | 2.6 s |
 | First Notes | after 83 s |
-| Everything done after the end of the Call | 170 s |
+| Everything done after the end of the Call | 65 s |
 
 ## Memory
 
@@ -30,7 +30,7 @@ The app was a debug build.
 
 - During the Call they grew to 36 lines. Six of them were compared with the transcript: five lead to the right place, and one to 19 seconds later.
 - One decision turned the meaning around: "ease of use is prioritized", where the speaker said that it comes third.
-- **The last pass made 69 lines out of 39.** It reads the whole Call again and adds many lines that say the same in other words. One step that joins doubles then took 5 away. This belongs to [issue 55](https://github.com/mia-cx/steno/issues/55).
+- The last pass goes over the lines and no longer reads the whole Call again. It took 65 seconds and left 32 lines of 43. Before, it took 170 seconds and left 64.
 - Two meetings in one conversation are harder than any real Call. A run of 80 seconds ended with 5 lines, and was done 18 seconds after the end.
 
 ## The transcript
