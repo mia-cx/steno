@@ -29,6 +29,7 @@ mod tools;
 
 pub use error::Error;
 pub use harness::{Harness, Task};
+pub use http::on_this_computer;
 pub use llama::{Llama, RUNNING};
 pub use model::{ANTHROPIC, Message, Model, Prompt, Request, Role};
 pub use reply::{Answer, Event, Question, Reply};

@@ -1,8 +1,8 @@
 //! Reading answers over HTTP.
 
-use std::time::Duration;
+use std::{net::IpAddr, time::Duration};
 
-use reqwest::{Client, Response};
+use reqwest::{Client, Response, Url, redirect::Policy};
 use serde_json::Value;
 use tokio::time::timeout;
 
@@ -15,15 +15,28 @@ pub fn remote() -> Result<Client, Error> {
     Ok(Client::builder().connect_timeout(CONNECT).build()?)
 }
 
-/// A client for servers on this computer or the owner's network, which a proxy can't reach.
+/// A client for servers on this computer or the owner's network, which a proxy can't reach. It stays with the address that
+/// it gets: a server that sends it somewhere else would send the text there too.
 pub fn local() -> Result<Client, Error> {
-    Ok(Client::builder().connect_timeout(CONNECT).no_proxy().build()?)
+    Ok(Client::builder().connect_timeout(CONNECT).no_proxy().redirect(Policy::none()).build()?)
+}
+
+/// This address when it can only be on this computer, and `None` for every other one. Text that goes there needs no
+/// redaction. A name could lead anywhere, so only `localhost` counts, as the number that it stands for.
+pub fn on_this_computer(address: &str) -> Option<String> {
+    let mut url = Url::parse(address).ok()?;
+    if url.host_str() == Some("localhost") {
+        url.set_host(Some("127.0.0.1")).ok()?;
+    }
+    let host = url.host_str()?.trim_matches(['[', ']']).parse::<IpAddr>().ok()?;
+    host.is_loopback().then(|| url.as_str().trim_end_matches('/').to_owned())
 }
 
 /// Passes on a good answer, and says what is wrong with any other.
 pub async fn check(response: Response) -> Result<Response, Error> {
     let status = response.status().as_u16();
-    if status < 400 {
+    // Nothing here follows a server that points somewhere else.
+    if status < 300 {
         return Ok(response);
     }
     let body = timeout(CONNECT, response.json::<Value>()).await;
@@ -72,6 +85,30 @@ impl Events {
                 Some(chunk) => self.buffer.extend_from_slice(&chunk),
                 None => return Ok(None),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_loopback_number_is_on_this_computer() {
+        for (address, here) in [
+            ("http://127.0.0.1:9931", Some("http://127.0.0.1:9931")),
+            ("http://localhost:8080/", Some("http://127.0.0.1:8080")),
+            ("http://[::1]:8080", Some("http://[::1]:8080")),
+            ("http://127.1:80/x", Some("http://127.0.0.1/x")),
+            ("http://192.168.1.20:8080", None),
+            ("http://localhost.example.com", None),
+            ("http://127.0.0.1.example.com", None),
+            ("http://127.0.0.1@example.com", None),
+            ("http://my-mac.local:8080", None),
+            ("http://0.0.0.0:8080", None),
+            ("localhost:8080", None),
+        ] {
+            assert_eq!(on_this_computer(address).as_deref(), here, "{address}");
         }
     }
 }
