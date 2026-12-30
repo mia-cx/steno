@@ -55,7 +55,9 @@ pub fn describe(drawing: &Drawing, thing: &Thing) -> String {
 impl BoardPane {
     /// The driver and the tests find things by these too.
     pub(super) fn spoken(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if !(window.is_a11y_active() || cfg!(any(test, feature = "driver"))) {
+        // A huge board is only there in tests to measure it, as it is for somebody who looks.
+        let is_tried = cfg!(any(test, feature = "driver")) && self.shown.things().count() < 1_000;
+        if !window.is_a11y_active() && !is_tried {
             return Vec::new();
         }
         let view = self.now();
@@ -89,6 +91,9 @@ impl BoardPane {
                 element.into_any_element()
             }
         };
-        self.shown.things().filter(|thing| thing.holder().is_none()).map(one).collect()
+        // The keyboard brings the next thing into sight, and VoiceOver follows it there.
+        let in_view = view.shows(self.room());
+        let is_in_sight = |thing: &&Thing| thing.holder().is_none() && thing.bounds().overlaps(in_view);
+        self.shown.things().filter(is_in_sight).map(one).collect()
     }
 }

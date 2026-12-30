@@ -106,6 +106,19 @@ fn sample(line: Line, weight: Weight, color: Hsla) -> impl IntoElement {
     canvas(|_, _, _| {}, draw).w(px(18.)).h(px(18.))
 }
 
+/// The lines of a hatched fill.
+fn hatched(color: Hsla) -> impl IntoElement {
+    let draw = move |Bounds { origin, size }: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        let mut path = PathBuilder::stroke(px(1.));
+        for part in [0.6, 1.15, 1.7] {
+            path.move_to(origin + point(size.width * (part - 1.), size.height));
+            path.line_to(origin + point(size.width * part, px(0.)));
+        }
+        path.build().into_iter().for_each(|path| window.paint_path(path, color));
+    };
+    canvas(|_, _, _| {}, draw).size_full()
+}
+
 impl BoardPane {
     pub(super) fn bars(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tools = Tool::ALL.map(|(tool, name, icon, keys)| {
@@ -161,7 +174,7 @@ impl BoardPane {
                 match fill {
                     Fill::None => square.into_any_element(),
                     Fill::Solid => square.bg(look.label.opacity(0.45)).into_any_element(),
-                    Fill::Lines => symbol("square.lefthalf.filled", 16., look.label).into_any_element(),
+                    Fill::Lines => square.overflow_hidden().child(hatched(look.label)).into_any_element(),
                 }
             };
             let all = [(Fill::None, "No Fill"), (Fill::Solid, "Fill"), (Fill::Lines, "Fill with Lines")];
@@ -203,10 +216,10 @@ impl BoardPane {
                 ]);
             }
             groups.push(vec![
-                act("Bring to Front", "square.3.layers.3d.top.filled", false, |drawing, ids| {
+                act("Bring to Front", "arrow.up.to.line", false, |drawing, ids| {
                     drawing.layer(ids, Layer::Front);
                 }),
-                act("Send to Back", "square.3.layers.3d.bottom.filled", false, |drawing, ids| {
+                act("Send to Back", "arrow.down.to.line", false, |drawing, ids| {
                     drawing.layer(ids, Layer::Back);
                 }),
             ]);

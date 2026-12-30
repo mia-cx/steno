@@ -87,7 +87,10 @@ impl Paint {
     pub fn stroke(&self, pieces: &[Piece], Stroke { width, dashes }: Stroke, color: Hsla, window: &mut Window) {
         // A line that is thinner than this only gets paler.
         let line_width = f32::from(self.length(width)).max(0.6);
-        let (line_cap, line_join) = (LineCap::Round, LineJoin::Round);
+        // Nobody sees round ends on a thin line, and on a board with thousands of them they take most of the time.
+        let is_thin = line_width < 1.;
+        let (line_cap, line_join) =
+            if is_thin { (LineCap::Butt, LineJoin::Bevel) } else { (LineCap::Round, LineJoin::Round) };
         let options = StrokeOptions { line_width, line_cap, line_join, ..StrokeOptions::default() };
         let path = PathBuilder::stroke(px(line_width)).with_style(PathStyle::Stroke(options));
         let path = match dashes {
@@ -123,10 +126,15 @@ impl Paint {
     fn thing(&self, drawing: &Drawing, thing: &Thing, clear: f32, images: &mut Images, window: &mut Window) {
         let opacity = thing.get("opacity").map_or(1., |_| thing.number_of("opacity") as f32 / 100.) * clear;
         let line = self.color(some(thing.text_of("strokeColor"), "#1e1e1e")).unwrap_or_default().opacity(opacity);
+        let width = thing.number_of("strokeWidth");
         let is_open = thing.kind().has_points() && !thing.outline().is_closed;
         let inside = self.color(thing.text_of("backgroundColor")).filter(|_| !is_open);
-        let inside = inside.map(|color| color.opacity(opacity));
-        let width = thing.number_of("strokeWidth");
+        let mut inside = inside.map(|color| color.opacity(opacity));
+        if let Some(lines) = thing.hatching() {
+            let pieces: Vec<_> = lines.iter().flat_map(|[from, to]| [Move(*from), Line(*to)]).collect();
+            let stroke = Stroke { width: width / 2., dashes: None };
+            inside.take().into_iter().for_each(|color| self.stroke(&pieces, stroke, color, window));
+        }
         let stroke = Stroke {
             width,
             dashes: match thing.text_of("strokeStyle") {
@@ -159,7 +167,7 @@ impl Paint {
                 if let Some(color) = inside {
                     self.fill(&straight(&thing.outline().points), color, window);
                 }
-                self.fill(&ink(thing.ink()), line, window);
+                self.fill(&ink(&thinned(thing.ink(), 1. / self.view.scale)), line, window);
             }
             Kind::Arrow | Kind::Line => {
                 let pieces = turned(way(thing), thing);
@@ -392,6 +400,17 @@ fn way(thing: &Thing) -> Vec<Piece> {
         return [Move(*first)].into_iter().chain(bends(points).map(|[_, a, b, to]| Curve(a, b, to))).collect();
     }
     straight(points)
+}
+
+/// Without the points that are nearer than this to the one before.
+fn thinned(points: &[Point], near: f64) -> Vec<Point> {
+    let mut kept: Vec<Point> = Vec::with_capacity(points.len());
+    for point in points {
+        if kept.last().is_none_or(|last| (last[0] - point[0]).hypot(last[1] - point[1]) >= near) {
+            kept.push(*point);
+        }
+    }
+    kept
 }
 
 pub fn ink(edge: &[Point]) -> Vec<Piece> {

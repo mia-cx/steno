@@ -131,8 +131,11 @@ struct Pull {
     last: Point<Pixels>,
     has_moved: bool,
     keys: Modifiers,
-    /// What it does so far, and the lines to show for that.
-    step: Step,
+    /// The same board with what the hand did so far, and the lines to show for that.
+    after: Drawing,
+    /// Somebody else changed the board since the press. Only then it takes a step to put this on top, because working that out
+    /// for thousands of things takes longer than moving them.
+    is_behind: bool,
     lines: Vec<[Spot; 2]>,
 }
 
@@ -228,14 +231,17 @@ impl BoardPane {
         self.on_the_way.drain(..self.on_the_way.len().saturating_sub(missing));
         self.on_the_way.iter().for_each(|step| step.apply(&mut drawing));
         self.drawing = drawing;
+        self.pull.iter_mut().for_each(|pull| pull.is_behind = true);
         self.redraw(cx);
     }
 
     /// Puts what the hand is doing on the board as it is now.
     fn redraw(&mut self, cx: &mut Context<Self>) {
         self.shown = self.drawing.clone();
-        if let Some(pull) = &self.pull {
-            pull.step.apply(&mut self.shown);
+        match &self.pull {
+            Some(pull) if pull.is_behind => Step::between(&pull.before, &pull.after).apply(&mut self.shown),
+            Some(pull) => self.shown = pull.after.clone(),
+            None => {}
         }
         self.selected.retain(|id| self.shown.thing(id).is_some());
         self.load_images(cx);
@@ -435,7 +441,8 @@ impl BoardPane {
             last: event.position,
             has_moved: false,
             keys: event.modifiers,
-            step: Step::default(),
+            after: self.drawing.clone(),
+            is_behind: false,
             lines: Vec::new(),
         });
         self.redraw(cx);
@@ -503,12 +510,13 @@ impl BoardPane {
             What::Pen(pen, _) => pen.pull(to, None),
             What::Eraser(eraser) => eraser.pull(before, to),
         }
-        pull.step = Step::between(before, &after);
+        pull.after = after;
     }
 
     fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pull) = self.pull.take() else { return };
-        let Pull { what, mut step, before, has_moved, from, keys, .. } = pull;
+        let Pull { what, before, after, has_moved, from, keys, .. } = pull;
+        let mut step = Step::between(&before, &after);
         let is_held = matches!(what, What::Things | What::Grip(_));
         let mut written = None;
         match what {

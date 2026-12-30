@@ -652,3 +652,121 @@ fn a_board_can_be_heard(cx: &mut TestAppContext) {
         assert!(labels.iter().any(|label| label == expected), "{expected}: {labels:#?}");
     }
 }
+
+/// The time of a frame on a board of 2,000 things that all show, with everything that Steno does for it. What the graphics chip
+/// does after that isn't in it. Run it with `--ignored --nocapture`.
+#[gpui_kit::test]
+#[ignore = "a measurement"]
+fn two_thousand_things_stay_smooth(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+    let mut drawing = Drawing::default();
+    for at in 0..1_000 {
+        let place = Rect::new([(at % 40) as f64 * 250., (at / 40) as f64 * 120.], [200., 60.]);
+        let kind = [Kind::Box, Kind::Ellipse, Kind::Diamond, Kind::Box][at % 4];
+        drawing.draw(&format!("t{at}"), kind, place);
+        drawing.write(&format!("t{at}"), &format!("Thing {at} on the board"));
+        if at % 2 == 1 {
+            drawing.connect(&format!("a{at}"), [&format!("t{}", at - 1), &format!("t{at}")]);
+        }
+        if at % 2 == 0 {
+            let start = [place.x, place.y + 80.];
+            let mut pen = Pen::new(Weight::Medium, start, None);
+            (1..20).for_each(|step| pen.pull([start[0] + step as f64 * 9., start[1] + (step as f64).sin() * 9.], None));
+            pen.lift(&mut drawing, &format!("s{at}"));
+        }
+    }
+    assert_eq!(drawing.things().filter(|thing| thing.holder().is_none()).count(), 2_000);
+    let table = table(drawing, cx);
+    // Where the time of the largest drag goes.
+    let (before, view) = table.see(cx, |pane| (pane.drawing.clone(), pane.now().shows(pane.room())));
+    let ids: Vec<String> = before.things().filter(|it| it.holder().is_none()).map(|it| it.id().to_owned()).collect();
+    let mut after = before.clone();
+    let mut time = |name: &str, act: &mut dyn FnMut()| {
+        let began = Instant::now();
+        act();
+        println!("  {name}: {:.1?}", began.elapsed());
+    };
+    time("together", &mut || drop(before.together(&ids)));
+    time("snap_shift", &mut || drop(before.snap_shift(&ids, [5., 5.], view, 6.)));
+    time("shift", &mut || after.shift(&ids, [5., 5.]));
+    let mut step = Step::default();
+    time("Step::between", &mut || step = Step::between(&before, &after));
+    let mut again = before.clone();
+    time("Step::apply", &mut || step.apply(&mut again));
+    time("bounds", &mut || drop(before.bounds(&ids)));
+    time("grips", &mut || drop(before.grips(&ids, 24.)));
+    let to = |x: f64, y: f64| point(px(x as f32), px(y as f32));
+    let scroll = |at: f64, modifiers: Modifiers| {
+        let delta = ScrollDelta::Pixels(to(0., if at < 30. { -9. } else { 9. }));
+        PlatformInput::Scroll(ScrollEvent { position: to(400., 300.), delta, modifiers, ..ScrollEvent::default() })
+    };
+    let pull = |at: f64| {
+        let (position, pressed_button) = (to(400. + at * 3., 300. + 20. * (at / 5.).sin()), Some(MouseButton::Left));
+        PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button, modifiers: Modifiers::none() })
+    };
+    let press = |cx: &mut TestAppContext| {
+        let down = MouseDownEvent { position: to(400., 300.), click_count: 1, ..MouseDownEvent::default() };
+        table.hands.step(cx, |window, cx| window.dispatch_event(PlatformInput::MouseDown(down), cx));
+    };
+    let mut slowest = Duration::ZERO;
+    let mut measure = |name: &str, event: &dyn Fn(f64) -> PlatformInput, count: u32, cx: &mut TestAppContext| {
+        let mut times = Vec::new();
+        for at in 1..=count {
+            table.hands.step(cx, |window, cx| {
+                let began = Instant::now();
+                window.dispatch_event(event(f64::from(at)), cx);
+                window.render_frame(cx);
+                times.push(began.elapsed());
+            });
+        }
+        times.sort_unstable();
+        println!(
+            "{name}: half take less than {:.1?}, and the longest {:.1?}",
+            times[times.len() / 2],
+            times[times.len() - 1]
+        );
+        // Dragging thousands at once takes what the crate needs for that.
+        slowest = slowest.max(if count < 60 { Duration::ZERO } else { times[times.len() / 2] });
+    };
+    for name in ["everything in sight", "at its real size"] {
+        table.pane.update(cx, |pane, _| {
+            let middle = pane.room().map(|side| side / 2.);
+            let all = View::all(pane.whole(), pane.room());
+            pane.looks = Looks::Here(if name == "at its real size" { all.zoomed(1. / all.scale, middle) } else { all });
+        });
+        println!("{name}");
+        measure("  moving the board", &|at| scroll(at, Modifiers::none()), 60, cx);
+        measure("  zooming", &|at| scroll(at, plain()), 60, cx);
+        // One thing, and then all of them.
+        for keys in [&["escape", "tab"][..], &["cmd-a"]] {
+            table.keys(keys, cx);
+            let before = table.see(cx, |pane| (pane.selected.clone(), pane.now()));
+            let from = before.1.to_board([400., 300.]);
+            table.pane.update(cx, |pane, _| {
+                pane.looks = Looks::Here(before.1);
+                pane.pull = Some(Pull {
+                    what: What::Things,
+                    before: pane.drawing.clone(),
+                    selected: before.0.clone(),
+                    from,
+                    to: from,
+                    start: to(400., 300.),
+                    last: to(400., 300.),
+                    has_moved: false,
+                    keys: Modifiers::none(),
+                    after: pane.drawing.clone(),
+                    is_behind: false,
+                    lines: Vec::new(),
+                });
+            });
+            measure(&format!("  dragging {}", before.0.len()), &pull, if before.0.len() > 1 { 6 } else { 60 }, cx);
+            table.keys(&["escape"], cx);
+        }
+        table.keys(&["p"], cx);
+        press(cx);
+        measure("  drawing a stroke", &pull, 60, cx);
+        table.let_go(table.see(cx, |pane| pane.now().to_board([580., 300.])), cx);
+        table.keys(&["cmd-z", "v"], cx);
+    }
+    assert!(slowest < Duration::from_millis(if cfg!(debug_assertions) { 100 } else { 8 }), "{slowest:?}");
+}
