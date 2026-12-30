@@ -295,8 +295,11 @@ fn an_hour_of_dictating_leaves_memory_flat() {
         studio.dictate(sound, false, || {});
         (dictated, count) = (dictated + sound.len(), count + 1);
     }
-    // It goes up and down with the length of what is said, so the end is compared with the most of the first 20 minutes.
-    let most = |part: &[(u64, u64)]| part.iter().fold((0, 0), |most, now| (most.0.max(now.0), most.1.max(now.1)));
-    let ((app, helper), (app_later, helper_later)) = (most(&seen[..5]), most(&seen[5..]));
-    assert!(app_later < app + 20 && helper_later < helper + 50, "{seen:?}");
+    // The helper goes up and down by 150 MB with what is said, so the two halves are compared, without the start.
+    let average = |part: &[(u64, u64)]| {
+        let (app, helper) = part.iter().fold((0, 0), |sum, now| (sum.0 + now.0, sum.1 + now.1));
+        (app / part.len() as u64, helper / part.len() as u64)
+    };
+    let ((app, helper), (app_later, helper_later)) = (average(&seen[1..7]), average(&seen[7..]));
+    assert!(app_later < app + 10 && helper_later < helper + 75, "{seen:?}");
 }

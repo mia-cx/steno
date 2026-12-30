@@ -59,7 +59,9 @@ The real speech helper and Apple's own model, with the sound played at its own s
 
 ## An hour of dictating
 
-382 dictations of about 10 seconds, played as fast as Steno finished them, in 21 minutes.
+About 400 dictations of 10 seconds, the same 5 minutes over and over, played as fast as Steno finished them.
 
-- The speech helper used between 172 and 288 MB, without a trend.
-- The app's side went from 133 to 158 MB, and 121 of that is the sound that the test itself holds. After 98 dictations macOS's `leaks` found nothing.
+- The speech helper used between 158 and 325 MB. Its average was 247 MB in the first half hour and 206 in the second.
+- The app's side used between 36 and 45 MB, and 20 of that is the sound that the test itself holds.
+- macOS's `leaks` found nothing in either of them.
+- With 200 different clips the helper reached 357 MB, and ended an hour at 239.
