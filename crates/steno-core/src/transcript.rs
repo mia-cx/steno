@@ -37,6 +37,15 @@ pub struct SpeakerId {
     pub number: u32,
 }
 
+impl SpeakerId {
+    /// The number of a Speaker who isn't known: several people can have said this, and nothing told them apart.
+    pub const OPEN: u32 = u32::MAX;
+
+    pub fn is_open(self) -> bool {
+        self.number == Self::OPEN
+    }
+}
+
 /// A turn, for the Cleaned Transcript and Notes to point to. It never changes, and says nothing about the turn's place in
 /// a list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

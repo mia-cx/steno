@@ -379,3 +379,25 @@ fn a_pause_counts_once_and_only_after_somebody_spoke() {
     let heard: Vec<usize> = (0..voices.len()).filter(|i| pauses.hear(voices[*i], 4096)).collect();
     assert_eq!(heard, [10, 15]);
 }
+
+/// Two people talk before the voices model is there. One Speaker for both would be a guess that stays.
+#[test]
+fn without_a_voices_model_it_stays_open_who_speaks() {
+    const TENTH: u64 = steno_core::SAMPLE_RATE as u64 / 10;
+    let source = SourceId(3);
+    let word = |text: &str, tenth: u64| Token { text: text.into(), start: tenth * TENTH, end: (tenth + 3) * TENTH };
+    let mut turns = Turns::new(source);
+    let mut transcript = Transcript::default();
+    turns.leave_open(true);
+    transcript.apply(turns.hear_words(&[word(" we", 1), word(" meet", 5)], 40 * TENTH));
+    transcript.apply(turns.hear_voices(&[], 40 * TENTH));
+    turns.leave_open(false);
+    transcript.apply(turns.hear_words(&[word(" on", 50), word(" friday", 55)], 90 * TENTH));
+    let voice = Activity { voice: 2, start: 48 * TENTH, end: 60 * TENTH, level: 1. };
+    transcript.apply(turns.hear_voices(&[voice], 90 * TENTH));
+    let mut again = Turns::new(source).resume(&transcript.turns, turns.hear_words(&[], 90 * TENTH).resume_from);
+    again.leave_open(true);
+    transcript.apply(again.hear_words(&[word(" at", 120), word(" ten", 125)], 160 * TENTH));
+    let said: Vec<_> = transcript.turns.iter().map(|turn| (turn.speaker.number, turn.text.as_str())).collect();
+    assert_eq!(said, [(SpeakerId::OPEN, "we meet"), (0, "on friday"), (SpeakerId::OPEN, "at ten")]);
+}
