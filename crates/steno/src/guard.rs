@@ -29,7 +29,7 @@ impl Guard {
         let program = std::env::current_exe()?;
         let Some(app) = bundle(&program) else { return Ok(None) };
         // `open` never starts a second Steno, and `-g` leaves the focus where it is.
-        Self::with(&program, again, &["/usr/bin/open".into(), "-g".into(), app.into(), "--args".into()]).map(Some)
+        Self::with(&program, again, &["/usr/bin/open".into(), "-g".into(), app, "--args".into()]).map(Some)
     }
 
     fn with(program: &Path, again: u32, command: &[PathBuf]) -> io::Result<Self> {
