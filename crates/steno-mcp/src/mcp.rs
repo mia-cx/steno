@@ -3,8 +3,9 @@ use crate::{Answer, Ask, INSTRUCTIONS, tools};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
-/// The versions that work the same for a server like this, the newest first.
-const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// The versions that work the same for a server like this, the newest first. 2025-03-26 is the only one that has more messages
+/// on one line.
+const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 const NOT_JSON: i64 = -32700;
 const NO_METHOD: i64 = -32601;
 const WRONG_FIELDS: i64 = -32602;

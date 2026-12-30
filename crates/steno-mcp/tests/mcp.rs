@@ -66,9 +66,11 @@ fn what_is_no_tool_is_refused() {
     let codes: Vec<_> = answers.iter().map(|answer| answer["error"]["code"].as_i64().unwrap()).collect();
     assert_eq!(codes, [-32602, -32602, -32602, -32601]);
     assert_eq!(asked, []);
-    // A version that nobody knows yet gets the newest one of these.
-    let (answers, _) = talk(&[message(1, "initialize", json!({ "protocolVersion": "2031-01-01" }))]);
-    assert_eq!(answers[0]["result"]["protocolVersion"], "2025-11-25");
+    // One that nobody knows yet gets the newest of these, and so does the one that puts more messages on a line.
+    for version in ["2031-01-01", "2025-03-26"] {
+        let (answers, _) = talk(&[message(1, "initialize", json!({ "protocolVersion": version }))]);
+        assert_eq!(answers[0]["result"]["protocolVersion"], "2025-11-25");
+    }
 }
 
 /// Starts the program as an agent does, and gives what it says when it is asked for the Calls.
