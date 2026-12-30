@@ -98,13 +98,10 @@ impl Drawing {
             let is_ink = thing.kind() == Kind::Stroke && edge.covers(rect.middle());
             edge.touches(rect) || is_ink || is_whole && thing.outline().holds(rect.middle())
         };
-        let touched = self.choices().filter(touches).map(|thing| thing.id().to_owned());
         let mut all = if shift { selected.to_vec() } else { Vec::new() };
-        for id in touched {
-            if !all.contains(&id) {
-                all.push(id);
-            }
-        }
+        let known: HashSet<_> = all.iter().cloned().collect();
+        let touched = self.choices().filter(touches).map(Thing::id).filter(|id| !known.contains(*id));
+        all.extend(touched.map(str::to_owned));
         self.mates(&all)
     }
 

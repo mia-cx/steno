@@ -9,7 +9,7 @@ mod common;
 use std::time::Instant;
 
 use common::{Random, ids};
-use steno_board::{Board, Drawing, Eraser, Fill, Kind, Look, Pen, Rect, Step, Weight};
+use steno_board::{Align, Board, Color, Drawing, Eraser, Fill, Grip, Keys, Kind, Layer, Look, Pen, Rect, Step, Weight};
 
 /// 800 boxes with a text and 400 arrows between them.
 fn big() -> Drawing {
@@ -28,8 +28,12 @@ fn big() -> Drawing {
     drawing
 }
 
-fn slowest(what: &str, most: f64, mut work: impl FnMut()) {
-    let mut times: Vec<_> = (0..200)
+fn slowest(what: &str, most: f64, work: impl FnMut()) {
+    slowest_of(200, what, most, work);
+}
+
+fn slowest_of(count: usize, what: &str, most: f64, mut work: impl FnMut()) {
+    let mut times: Vec<_> = (0..count)
         .map(|_| {
             let start = Instant::now();
             work();
@@ -37,8 +41,9 @@ fn slowest(what: &str, most: f64, mut work: impl FnMut()) {
         })
         .collect();
     times.sort_by(f64::total_cmp);
-    println!("{what}: {:.2} ms, and {:.2} ms at worst of 200", times[100], times[199]);
-    assert!(times[180] < most, "{what} takes {:.2} ms", times[180]);
+    println!("{what}: {:.2} ms, and {:.2} ms at worst of {count}", times[count / 2], times[count - 1]);
+    let late = times[count * 9 / 10];
+    assert!(late < most || most == 0., "{what} takes {late:.2} ms");
 }
 
 #[test]
@@ -148,4 +153,65 @@ fn hatched_shapes_answer_in_time() {
         new.shift(&one, [10., 10.]);
         assert!(paint(&new) > 5_000);
     });
+}
+
+/// The owner selects everything and does something with it. A drag gets less time than a click, because it comes again for every
+/// picture on the screen.
+#[test]
+#[ignore = "only a build for use is as fast"]
+fn everything_at_once_answers_in_time() {
+    let mut drawing = big();
+    for at in 0..20 {
+        let place = Rect::new([f64::from(at % 5) * 2_560. - 20., f64::from(at / 5) * 700. - 20.], [1_600., 500.]);
+        drawing.draw(&format!("frame-{at}"), Kind::Group, place);
+    }
+    let all: Vec<_> =
+        drawing.things().filter(|thing| thing.kind() != Kind::Text).map(|thing| thing.id().to_owned()).collect();
+    drawing.shift(&all, [1., 1.]);
+    drawing.shift(&ids(["box-1"]), [20., 0.]);
+    assert!(drawing.things().filter(|thing| thing.group().is_some()).count() > 300);
+    let view = Rect::new([0., 0.], [4_000., 2_000.]);
+    let on_all = |what: &str, most: f64, work: &dyn Fn(&mut Drawing)| {
+        slowest_of(20, what, most, || {
+            let mut new = drawing.clone();
+            work(&mut new);
+            assert!(new != drawing);
+        });
+    };
+    let corner = Grip::Size([1, 1]);
+    on_all("a move of everything", 8., &|new| new.shift(&all, [10., 10.]));
+    on_all("a size for everything", 24., &|new| new.pull(&all, corner, [[0., 0.], [900., 300.]], Keys::default()));
+    on_all("a turn of everything", 24., &|new| new.turn(&all, 0.3));
+    on_all("everything in one column", 32., &|new| new.align(&all, Align::Left));
+    on_all("everything apart", 16., &|new| new.spread(&all[..40], false));
+    on_all("a look for everything", 16., &|new| new.look(&all, Look { color: Some(Color::Red), ..Look::default() }));
+    on_all("most of it to the back", 16., &|new| new.layer(&all[300..], Layer::Back));
+    on_all("everything in one bundle", 16., &|new| new.bundle(&all, "all"));
+    on_all("everything twice", 16., &|new| drop(new.duplicate(&all, [40., 40.], "copy")));
+    on_all("everything away", 16., &|new| new.delete(&all));
+    slowest_of(20, "a press on everything", 2., || drop(drawing.press([100., 45.], 4., &all, false)));
+    slowest_of(20, "a box around everything", 8., || {
+        assert!(drawing.select([[-900., -900.], [90_000., 90_000.]], &[], false).len() > 1_000);
+    });
+    slowest_of(20, "where everything snaps", 8., || drop(drawing.snap_shift(&all, [5., 5.], view, 6.)));
+
+    let mut moved = drawing.clone();
+    moved.shift(&all, [10., 10.]);
+    slowest_of(20, "the step of everything", 16., || assert!(!Step::between(&drawing, &moved).is_empty()));
+    let step = Step::between(&drawing, &moved);
+    slowest_of(20, "that step on the board", 16., || {
+        let mut new = drawing.clone();
+        step.apply(&mut new);
+        assert!(new.thing("box-1") == moved.thing("box-1") || new.is_like(&moved));
+    });
+    let board = Board::with_owners(drawing.clone(), &[]);
+    slowest_of(20, "the board takes that over", 32., || board.clone().edit(&step));
+    let undone = step.clone().undone();
+    slowest_of(20, "the same step taken back", 16., || undone.apply(&mut moved.clone()));
+    let empty = Drawing::default();
+    slowest_of(20, "the step that takes everything away", 16., || drop(Step::between(&drawing, &empty)));
+    let away = Step::between(&drawing, &empty);
+    slowest_of(20, "that step on the board, too", 16., || away.apply(&mut drawing.clone()));
+    let back = Step::between(&empty, &drawing);
+    slowest_of(20, "everything new on the board", 32., || back.apply(&mut Drawing::default()));
 }

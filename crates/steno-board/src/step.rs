@@ -13,8 +13,9 @@ use serde_json::Value;
 use crate::{
     drawing::Drawing,
     image::File,
-    shape::Rect,
+    shape::{Point, Rect},
     thing::{Kind, Thing},
+    words::Font,
 };
 
 /// Fields that only keep the books. They say nothing about how somebody wants the board.
@@ -129,12 +130,15 @@ fn stands(thing: &Thing) -> (Rect, f64, Kind) {
     (thing.rect(), thing.angle(), thing.kind())
 }
 
+/// All that decides how high something has to be for its text.
+fn room<'a>(drawing: &'a Drawing, id: &str) -> Option<(Kind, Point, &'a str, Font, f64)> {
+    let (thing, label) = drawing.thing(id).zip(drawing.label(id))?;
+    Some((thing.kind(), thing.rect().size(), label.words(), label.font(), label.line()))
+}
+
 /// Whether two states of a thing differ in no field but these and the books.
 pub(crate) fn same_but(a: &Thing, b: &Thing, fields: &[&str]) -> bool {
-    let is_seen = |field: &str| !BOOKS.contains(&field) && !fields.contains(&field);
-    let has_all =
-        |a: &Thing, b: &Thing| a.fields().iter().all(|(field, value)| !is_seen(field) || b.get(field) == Some(value));
-    has_all(a, b) && has_all(b, a)
+    a.differing(b).all(|field| BOOKS.contains(&field) || fields.contains(&field))
 }
 
 /// Whether nobody decided anything else about it. Losing its group is nothing that somebody decided about it.
@@ -170,9 +174,10 @@ impl Step {
         let mut next: Vec<String> = pieces.iter().map(|piece| piece.id().to_owned()).collect();
         let mut seen: BTreeSet<String> = next.iter().cloned().collect();
         while let Some(id) = next.pop() {
+            let mut is_known = false;
             for drawing in [after, before] {
                 let Some(thing) = drawing.shared_thing(&id) else { continue };
-                if around.iter().all(|there| there.id() != id) {
+                if !std::mem::replace(&mut is_known, true) {
                     around.push(thing.clone());
                 }
                 let label = drawing.label(&id).map(Thing::id);
@@ -204,11 +209,11 @@ impl Step {
     pub fn apply(&self, drawing: &mut Drawing) {
         let start = drawing.clone();
         self.files.iter().for_each(|file| drawing.add_file(file.clone()));
-        let mut touched = BTreeSet::new();
+        let mut work = Work::new(self);
         let mut gone = Vec::new();
         for piece in &self.pieces {
             let id = piece.id();
-            touched.insert(id.to_owned());
+            work.touched.insert(id.to_owned());
             // Undo brings nothing back that somebody else took away since.
             if let Some(after) = piece.after.as_ref().filter(|_| !self.gives_way) {
                 let is_new = piece
@@ -216,7 +221,7 @@ impl Step {
                     .as_ref()
                     .is_none_or(|before| after.holder().is_some() && !means_the_same(before, after));
                 if is_new {
-                    after.needs().for_each(|id| self.bring(id, drawing, &mut touched));
+                    after.needs().for_each(|id| work.bring(id, drawing));
                 }
             }
             match (drawing.thing(id), &piece.before, &piece.after) {
@@ -224,7 +229,7 @@ impl Step {
                 (Some(there), before, None) => {
                     let is_mine = |before: &Arc<Thing>| {
                         // Somebody may have written in it since.
-                        means_the_same(before, there) && (is_led(there) || self.words(id) == drawing.words(id))
+                        means_the_same(before, there) && (is_led(there) || work.words(id) == drawing.words(id))
                     };
                     if !self.gives_way || before.as_ref().is_some_and(is_mine) {
                         gone.push(id.to_owned());
@@ -236,7 +241,7 @@ impl Step {
                         same_but(before, after, &["x", "y", "points", "frameId"]) || means_the_same(before, after)
                     });
                     if !only_moved && !(self.gives_way && before.is_some()) {
-                        self.bring(id, drawing, &mut touched);
+                        work.bring(id, drawing);
                     }
                 }
                 (Some(_), before, Some(after)) => {
@@ -246,17 +251,17 @@ impl Step {
                 }
             }
         }
+        drawing.stack(&work.brought);
         // A text goes and stays with what it is in, when both were made at once.
-        let is_new = |id: &str| self.pieces.iter().any(|piece| piece.id() == id && piece.after.is_none());
-        let stays = |id: &str| is_new(id) && !gone.iter().any(|gone| gone == id);
-        let lost: Vec<_> =
-            gone.iter().filter(|id| !drawing.thing(id).and_then(Thing::holder).is_some_and(stays)).collect();
-        let lost: Vec<_> = lost.into_iter().cloned().collect();
+        let going: HashSet<_> = gone.iter().map(String::as_str).collect();
+        let stays = |id: &str| work.piece(id).is_some_and(|piece| piece.after.is_none()) && !going.contains(id);
+        let is_lost = |id: &&String| !drawing.thing(id).and_then(Thing::holder).is_some_and(stays);
+        let lost: Vec<_> = gone.iter().filter(is_lost).cloned().collect();
         drawing.delete(&lost);
         // An arrow goes with its box, and a text with both.
         loop {
             let is_lost = |thing: &Thing| thing.needs().any(|need| drawing.thing(need).is_none());
-            let lost = touched.iter().filter(|id| drawing.thing(id).is_some_and(is_lost));
+            let lost = work.touched.iter().filter(|id| drawing.thing(id).is_some_and(is_lost));
             let lost: Vec<_> = lost.cloned().collect();
             if lost.is_empty() {
                 break;
@@ -264,7 +269,7 @@ impl Step {
             drawing.delete(&lost);
         }
         self.lay_over(drawing, &start);
-        self.tidy(drawing, &start, &touched);
+        work.tidy(drawing, &start);
     }
 
     /// Puts things over or under others, unless somebody did that since.
@@ -274,87 +279,134 @@ impl Step {
             |layered: &&Layered| start.has_id(&layered.id) && layered.nearest(start) != start.below(&layered.id);
         let newer: HashSet<_> =
             was.iter().filter(|_| self.gives_way).filter(is_newer).map(|layered| &layered.id).collect();
-        for layered in is.iter().filter(|layered| !newer.contains(&layered.id)) {
-            if let Some(below) = layered.nearest(drawing).map(str::to_owned) {
-                drawing.put_above(&layered.id, &below);
-            }
-        }
+        let moves = is.iter().filter(|layered| !newer.contains(&layered.id));
+        let moves = moves.filter_map(|layered| Some((layered.id.clone(), layered.nearest(drawing)?.to_owned())));
+        drawing.put_above(&moves.collect::<Vec<_>>());
     }
 
     /// The fields that are different, unless somebody changed them since.
     fn merge(&self, there: &mut Thing, before: &Thing, after: &Thing) {
-        for field in
-            before.fields().keys().chain(after.fields().keys()).filter(|field| !BOOKS.contains(&field.as_str()))
-        {
-            let is_newer = self.gives_way && there.get(field) != before.get(field);
+        for field in before.differing(after).filter(|field| !BOOKS.contains(field)) {
+            if self.gives_way && there.get(field) != before.get(field) {
+                continue;
+            }
             match after.get(field) {
-                now if is_newer || before.get(field) == now => {}
-                Some(now) => there.set(field, now.clone()),
-                None => drop(there.fields_mut().shift_remove(field)),
+                Some(now) => there.put(field.to_owned().into(), now.clone()),
+                None => there.remove(field),
             }
         }
+    }
+}
+
+/// A step while it is done on a board, with its pieces by the ids that they are looked up by.
+struct Work<'a> {
+    step: &'a Step,
+    pieces: HashMap<&'a str, &'a Piece>,
+    around: HashMap<&'a str, &'a Arc<Thing>>,
+    /// The texts among those, by what they are in.
+    labels: HashMap<&'a str, Vec<&'a Arc<Thing>>>,
+    /// The same as they were before.
+    old_labels: HashMap<&'a str, &'a Arc<Thing>>,
+    touched: BTreeSet<String>,
+    /// What came back, with what each of these lay right above.
+    brought: Vec<(String, String)>,
+}
+
+impl<'a> Work<'a> {
+    fn new(step: &'a Step) -> Self {
+        let mut labels: HashMap<_, Vec<_>> = HashMap::new();
+        for label in &step.around {
+            if let Some(holder) = label.holder() {
+                labels.entry(holder).or_default().push(label);
+            }
+        }
+        let mut old_labels = HashMap::new();
+        for label in step.pieces.iter().filter_map(|piece| piece.before.as_ref()) {
+            if let Some(holder) = label.holder() {
+                old_labels.entry(holder).or_insert(label);
+            }
+        }
+        Self {
+            step,
+            pieces: step.pieces.iter().map(|piece| (piece.id(), piece)).collect(),
+            around: step.around.iter().map(|thing| (thing.id(), thing)).collect(),
+            labels,
+            old_labels,
+            touched: BTreeSet::new(),
+            brought: Vec::new(),
+        }
+    }
+
+    fn piece(&self, id: &str) -> Option<&'a Piece> {
+        self.pieces.get(id).copied()
     }
 
     /// Puts something back that isn't there any more. A new arrow brings both of its boxes, and a text brings what it is in. An
     /// older arrow brings nothing, and neither does undo. Without its boxes it goes again in the end.
-    fn bring(&self, id: &str, drawing: &mut Drawing, touched: &mut BTreeSet<String>) {
-        let piece = self.pieces.iter().find(|piece| piece.id() == id);
-        let thing = piece.map_or_else(|| self.around(id), |piece| piece.after.as_ref());
-        let Some(thing) = thing.filter(|_| drawing.thing(id).is_none()) else { return };
+    fn bring(&mut self, id: &str, drawing: &mut Drawing) {
+        let piece = self.piece(id);
+        let Some(thing) = self.stood(id).filter(|_| drawing.thing(id).is_none()) else { return };
         let is_new = piece.is_some_and(|piece| piece.before.is_none());
-        if !self.gives_way && (is_new || thing.holder().is_some()) {
-            thing.needs().for_each(|id| self.bring(id, drawing, touched));
+        let gives_way = self.step.gives_way;
+        if !gives_way && (is_new || thing.holder().is_some()) {
+            thing.needs().for_each(|id| self.bring(id, drawing));
         }
-        let above = piece.and_then(|piece| piece.above[1].as_deref());
-        drawing.add(thing.clone(), above);
-        touched.insert(id.to_owned());
-        if !self.gives_way {
-            let labels = self.around.iter().filter(|label| label.holder() == Some(id));
-            labels.for_each(|label| self.bring(label.id(), drawing, touched));
+        drawing.add(thing.clone(), None);
+        if let Some(above) = piece.and_then(|piece| piece.above[1].clone()) {
+            self.brought.push((id.to_owned(), above));
         }
-    }
-
-    fn around(&self, id: &str) -> Option<&Arc<Thing>> {
-        self.around.iter().find(|thing| thing.id() == id)
+        self.touched.insert(id.to_owned());
+        if !gives_way {
+            for label in self.labels.get(id).cloned().unwrap_or_default() {
+                self.bring(label.id(), drawing);
+            }
+        }
     }
 
     /// How something was right after this step, for whoever made it.
-    fn stood(&self, id: &str) -> Option<&Arc<Thing>> {
-        let piece = self.pieces.iter().find(|piece| piece.id() == id);
-        piece.map_or_else(|| self.around(id), |piece| piece.after.as_ref())
+    fn stood(&self, id: &str) -> Option<&'a Arc<Thing>> {
+        self.piece(id).map_or_else(|| self.around.get(id).copied(), |piece| piece.after.as_ref())
     }
 
     /// The text that something had when this step began.
-    fn words(&self, id: &str) -> String {
-        let of = |thing: &Thing| thing.words().to_owned();
-        let label =
-            self.pieces.iter().filter_map(|piece| piece.before.as_ref()).find(|thing| thing.holder() == Some(id));
-        let is_new = |thing: &Thing| self.pieces.iter().any(|piece| piece.id() == thing.id());
-        let label = label.or_else(|| self.around.iter().find(|thing| thing.holder() == Some(id) && !is_new(thing)));
-        let itself = self.pieces.iter().find(|piece| piece.id() == id).and_then(|piece| piece.before.as_ref());
-        label.or(itself).map(|thing| of(thing)).unwrap_or_default()
+    fn words(&self, id: &str) -> &'a str {
+        let is_old = |label: &&&Arc<Thing>| self.piece(label.id()).is_none();
+        let label = self.old_labels.get(id).or_else(|| self.labels.get(id)?.iter().find(is_old)).copied();
+        let itself = || self.piece(id).and_then(|piece| piece.before.as_ref());
+        label.or_else(itself).map_or("", |thing| thing.words())
     }
 
     /// Everything knows its texts and arrows again, and these are where they belong.
-    fn tidy(&self, drawing: &mut Drawing, start: &Drawing, touched: &BTreeSet<String>) {
+    fn tidy(mut self, drawing: &mut Drawing, start: &Drawing) {
         let mut out_of_place = BTreeSet::new();
         // Two who changed a text and its box at once can leave too little room for it.
-        let mut touched = touched.clone();
-        let holders = touched.iter().filter_map(|id| drawing.thing(id)?.holder());
-        let boxes: Vec<_> = holders.chain(touched.iter().map(String::as_str)).map(str::to_owned).collect();
+        let holders = self.touched.iter().filter_map(|id| drawing.thing(id)?.holder());
+        let boxes: BTreeSet<_> = holders.chain(self.touched.iter().map(String::as_str)).map(str::to_owned).collect();
         for id in boxes {
             let Some(thing) = drawing.thing(&id).filter(|thing| thing.kind().is_shape()) else { continue };
+            // It is slow to break a text into lines, and most of the time nothing about that changed.
+            if room(start, &id).is_some_and(|room_then| room(drawing, &id) == Some(room_then)) {
+                continue;
+            }
             let (height, needed) = (thing.rect().size()[1], drawing.needed(&id));
             if needed > height + 1. {
                 drawing.grow(&id, needed);
-                touched.insert(id);
+                self.touched.insert(id);
             }
         }
-        let touched = &touched;
+        let touched = &self.touched;
+        // As long as nothing came, went or belongs to something else now, everything still knows its own.
+        let is_there = |id: &String| start.thing(id).is_some() && drawing.thing(id).is_some();
+        let mut is_known = touched.iter().all(is_there);
         for id in touched {
             let Some(thing) = drawing.thing(id) else { continue };
             let old = start.thing(id);
             if is_led(thing) || old.is_some_and(is_led) {
+                if is_known && old.is_some_and(|old| old.needs().eq(thing.needs())) {
+                    out_of_place.insert(id.clone());
+                    continue;
+                }
+                is_known = false;
                 let needs = |thing: &Thing| thing.needs().map(str::to_owned).collect::<Vec<_>>();
                 let (now, was) = (needs(thing), old.map(needs).unwrap_or_default());
                 was.iter().filter(|id| !now.contains(id)).for_each(|holder| drawing.unbind(id, holder));
@@ -363,7 +415,9 @@ impl Step {
             }
         }
         for id in touched {
-            drawing.drop_strangers(id);
+            if !is_known {
+                drawing.drop_strangers(id);
+            }
             // Its group can be gone by now.
             if drawing.thing(id).and_then(Thing::group).is_some_and(|group| drawing.thing(group).is_none()) {
                 drawing.change(id, |thing| thing.set("frameId", Value::Null));
@@ -380,15 +434,16 @@ impl Step {
                 let stood = self.stood(id).zip(drawing.thing(id));
                 stood.is_some_and(|(stood, now)| stands(stood) == stands(now))
             };
-            let made = self.pieces.iter().find(|piece| piece.id() == id).and_then(|piece| piece.after.as_ref());
+            let made = self.piece(id).and_then(|piece| piece.after.as_ref());
             let is_whole = made.zip(drawing.thing(id)).is_some_and(|(made, now)| same_but(made, now, &[]));
             is_whole && drawing.thing(id).is_some_and(|thing| thing.needs().all(is_as_made))
         };
         let wrong: Vec<_> = out_of_place.iter().filter(|id| !is_right(id)).cloned().collect();
         // Arrows first, because their texts lie on them.
-        let is_arrow = |id: &&String| drawing.thing(id).is_some_and(|thing| thing.kind() == Kind::Arrow);
-        let (arrows, others): (Vec<_>, Vec<_>) = wrong.iter().partition(is_arrow);
-        arrows.into_iter().chain(others).for_each(|id| drawing.lay(id));
+        let is_arrow = |id: &String| drawing.thing(id).is_some_and(|thing| thing.kind() == Kind::Arrow);
+        let (arrows, others): (Vec<_>, Vec<_>) = wrong.into_iter().partition(is_arrow);
+        drawing.lead_each(&arrows);
+        others.iter().for_each(|id| drawing.lay(id));
         for id in touched.union(&out_of_place) {
             drawing.change(id, |thing| {
                 let version = thing.number_of("version") as i64 + 1;
@@ -407,11 +462,7 @@ impl Drawing {
     }
 
     fn unbind(&mut self, id: &str, holder: &str) {
-        self.change(holder, |holder| {
-            if let Some(Value::Array(bound)) = holder.fields_mut().get_mut("boundElements") {
-                bound.retain(|bound| bound["id"] != id);
-            }
-        });
+        self.change(holder, |holder| holder.unbind(|other| other == id));
     }
 
     /// Lets something forget texts and arrows that are gone or belong to something else.

@@ -60,10 +60,19 @@ pub enum Weight {
 }
 
 impl Thing {
+    /// Forgets some of the texts and arrows that belong to it.
+    pub(crate) fn unbind(&mut self, is_gone: impl Fn(&str) -> bool) {
+        self.alter("boundElements", |bound| {
+            if let Value::Array(bound) = bound {
+                bound.retain(|bound| !bound["id"].as_str().is_some_and(&is_gone));
+            }
+        });
+    }
+
     /// From now on, this arrow keeps to where somebody put it.
     fn stop_aiming(&mut self) {
         if Drawing::aims(self) {
-            self.fields_mut()["customData"]["steno"]["aims"] = false.into();
+            self.alter("customData", |data| data["steno"]["aims"] = false.into());
         }
     }
 
@@ -78,16 +87,17 @@ impl Thing {
 
     /// Says in Excalidraw's way where the pieces are that somebody moved.
     pub(crate) fn keep_pieces(&mut self, points: &[Point]) {
-        let Some(Value::Array(pieces)) = self.fields_mut().get_mut("fixedSegments") else { return };
         let start = points.first().copied().unwrap_or_default();
         let own =
             |at: usize| points.get(at).map(|point| json!([number(point[0] - start[0]), number(point[1] - start[1])]));
-        for piece in pieces {
-            let at = piece["index"].as_u64().unwrap_or_default() as usize;
-            if let (Some(from), Some(to)) = (at.checked_sub(1).and_then(own), own(at)) {
-                (piece["start"], piece["end"]) = (from, to);
+        self.alter("fixedSegments", |pieces| {
+            for piece in pieces.as_array_mut().into_iter().flatten() {
+                let at = piece["index"].as_u64().unwrap_or_default() as usize;
+                if let (Some(from), Some(to)) = (at.checked_sub(1).and_then(own), own(at)) {
+                    (piece["start"], piece["end"]) = (from, to);
+                }
             }
-        }
+        });
     }
 }
 
@@ -275,15 +285,27 @@ impl Drawing {
 
     /// These, with everything that goes along: what is in a group, and what was grouped with one of them.
     pub fn together(&self, ids: &[String]) -> Vec<String> {
-        let is_in = |id: &str| ids.iter().any(|other| other == id);
-        let outer = |thing: &Thing| Some(thing.get("groupIds")?.as_array()?.last()?.clone());
-        let bundles: Vec<_> = ids.iter().filter_map(|id| outer(self.thing(id)?)).collect();
-        let goes_along = |thing: &&Thing| {
-            let is_member =
-                thing.group().is_some_and(is_in) || outer(thing).is_some_and(|outer| bundles.contains(&outer));
-            thing.holder().is_none() && (is_in(thing.id()) || is_member)
+        self.gathered([ids]).into_iter().map(|(id, _)| id.to_owned()).collect()
+    }
+
+    /// The same for several selections. Each thing comes once, with the place of the first one that it goes along with.
+    fn gathered<'a>(&'a self, units: impl IntoIterator<Item = &'a [String]>) -> Vec<(&'a str, usize)> {
+        let (mut chosen, mut bundles) = (HashMap::new(), HashMap::new());
+        for (at, unit) in units.into_iter().enumerate() {
+            for id in unit {
+                chosen.entry(id.as_str()).or_insert(at);
+                if let Some(bundle) = self.thing(id).and_then(|thing| thing.bundles().last()) {
+                    bundles.entry(bundle).or_insert(at);
+                }
+            }
+        }
+        let goes_along = |thing: &'a Thing| {
+            let by_frame = thing.group().and_then(|group| chosen.get(group));
+            let by_bundle = thing.bundles().last().and_then(|bundle| bundles.get(bundle));
+            let first = [chosen.get(thing.id()), by_frame, by_bundle].into_iter().flatten().min()?;
+            Some((thing.id(), *first))
         };
-        self.things().filter(goes_along).map(|thing| thing.id().to_owned()).collect()
+        self.things().filter(|thing| thing.holder().is_none()).filter_map(goes_along).collect()
     }
 
     /// Moves things. Their arrows stay attached, and only an arrow that is moved by itself comes loose.
@@ -293,22 +315,17 @@ impl Drawing {
 
     /// Moves several things at once, each by its own way and only once, whatever they come to lie in.
     pub(crate) fn shift_each(&mut self, moves: &[(Vec<String>, Point)]) {
-        let mut all: Vec<String> = Vec::new();
-        let mut ways: HashMap<String, Point> = HashMap::new();
-        for (ids, by) in moves {
-            for id in self.together(ids) {
-                if !ways.contains_key(&id) {
-                    ways.insert(id.clone(), *by);
-                    all.push(id);
-                }
-            }
-        }
+        // It is still what it was before, whatever changes here.
+        let start = self.clone();
+        let gathered = start.gathered(moves.iter().map(|(ids, _)| ids.as_slice()));
+        let all: Vec<&str> = gathered.iter().map(|(id, _)| *id).collect();
+        let ways: HashMap<&str, Point> = gathered.into_iter().map(|(id, at)| (id, moves[at].1)).collect();
         let is_alone = all.len() == 1;
         let (mut led, mut whole) = (Vec::new(), Vec::new());
         let mut seen = HashSet::new();
         for id in &all {
-            let Some(thing) = self.thing(id) else { continue };
-            for thing in [thing].into_iter().chain(self.arrows(id)).filter(|thing| seen.insert(thing.id())) {
+            let Some(thing) = start.thing(id) else { continue };
+            for thing in [thing].into_iter().chain(start.arrows(id)).filter(|thing| seen.insert(thing.id())) {
                 let own = ways.get(thing.id()).copied();
                 let ends = thing.ends();
                 let mut bound = ends.into_iter().flatten().map(|end| ways.get(end).copied().unwrap_or_default());
@@ -319,9 +336,9 @@ impl Drawing {
                 let is_loose = ends.contains(&None);
                 let is_whole = bound.all(|other| other == by) && own.is_none_or(|own| own == by || !is_loose);
                 if is_whole || is_alone && own.is_some() {
-                    whole.push((thing.id().to_owned(), by));
+                    whole.push((thing.id(), by));
                 } else {
-                    led.push((thing.id().to_owned(), own.unwrap_or_default()));
+                    led.push((thing.id(), own.unwrap_or_default()));
                 }
             }
         }
@@ -335,9 +352,11 @@ impl Drawing {
                     }
                 }
             });
-            self.let_go(id);
-            if let Some(label) = self.label(id).map(|label| label.id().to_owned()) {
-                self.change(&label, |label| label.shift(*by));
+            if is_alone {
+                self.let_go(id);
+            }
+            if let Some(label) = start.label(id) {
+                self.change(label.id(), |label| label.shift(*by));
             }
         }
         for (id, by) in &led {
@@ -351,23 +370,25 @@ impl Drawing {
                 }
                 arrow.set_points(&points);
             });
-            self.lead(id);
         }
-        for id in &all {
-            if self.thing(id).and_then(Thing::group).is_none_or(|group| ways.get(group) != ways.get(id)) {
-                self.join(id);
-            }
-        }
+        self.lead_each(&led.into_iter().map(|(id, _)| id).collect::<Vec<_>>());
+        let is_apart = |id: &&str| {
+            let group = start.thing(id).and_then(Thing::group);
+            group.is_none_or(|group| ways.get(group) != ways.get(id))
+        };
+        self.join_each(&all.into_iter().filter(is_apart).collect::<Vec<_>>());
     }
 
     /// The box around what goes one way. An arrow to something else doesn't count, because its other end stays.
     pub(crate) fn moving_bounds(&self, ids: &[String]) -> Option<Rect> {
-        let all = self.together(ids);
-        let is_rigid = |thing: &&Thing| {
-            all.len() == 1 || thing.ends().into_iter().flatten().all(|end| all.iter().any(|id| id == end))
-        };
-        let things = ids.iter().filter_map(|id| self.thing(id));
-        things.filter(is_rigid).map(Thing::bounds).reduce(Rect::with)
+        let things = || ids.iter().filter_map(|id| self.thing(id));
+        if things().all(|thing| thing.ends() == [None, None]) {
+            return self.bounds(ids);
+        }
+        let all: HashSet<_> = self.gathered([ids]).into_iter().map(|(id, _)| id).collect();
+        let is_rigid =
+            |thing: &&Thing| all.len() == 1 || thing.ends().into_iter().flatten().all(|end| all.contains(end));
+        things().filter(is_rigid).map(Thing::bounds).reduce(Rect::with)
     }
 
     /// Things forget an arrow that isn't attached to them any more.
@@ -376,25 +397,28 @@ impl Drawing {
         let has_let_go =
             |thing: &&Thing| thing.bound().any(|bound| bound == id) && !arrow.ends().contains(&Some(thing.id()));
         for holder in self.things().filter(has_let_go).map(|thing| thing.id().to_owned()).collect::<Vec<_>>() {
-            self.change(&holder, |holder| {
-                let bound = holder.fields_mut().get_mut("boundElements").and_then(Value::as_array_mut);
-                bound.expect("the arrow is in it").retain(|bound| bound["id"] != id);
-            });
+            self.change(&holder, |holder| holder.unbind(|other| other == id));
         }
     }
 
     /// The smallest group that something lies in takes it, and one that it left lets it go.
     pub(crate) fn join(&mut self, id: &str) {
-        let Some(thing) = self.thing(id).filter(|thing| thing.kind() != Kind::Group && thing.needs().next().is_none())
-        else {
-            return;
-        };
-        let middle = thing.bounds().middle();
-        let around = self.things().filter(|group| group.kind() == Kind::Group && group.rect().has(middle));
-        let size = |group: &Thing| group.rect().size().iter().product::<f64>();
-        let group = around.min_by(|a, b| size(a).total_cmp(&size(b))).map(|group| group.id().to_owned());
-        if thing.group() != group.as_deref() {
-            self.set_group(id, group.as_deref());
+        self.join_each(&[id]);
+    }
+
+    pub(crate) fn join_each(&mut self, ids: &[impl AsRef<str>]) {
+        let frames = self.things().filter(|thing| thing.kind() == Kind::Group);
+        let mut frames: Vec<_> = frames.map(|frame| (frame.id().to_owned(), frame.rect())).collect();
+        let size = |rect: Rect| rect.size().iter().product::<f64>();
+        frames.sort_by(|(_, a), (_, b)| size(*a).total_cmp(&size(*b)));
+        for id in ids.iter().map(AsRef::as_ref) {
+            let can_be_in_one = |thing: &&Thing| thing.kind() != Kind::Group && thing.needs().next().is_none();
+            let Some(thing) = self.thing(id).filter(can_be_in_one) else { continue };
+            let middle = thing.bounds().middle();
+            let group = frames.iter().find(|(_, rect)| rect.has(middle)).map(|(id, _)| id.as_str());
+            if thing.group() != group {
+                self.set_group(id, group);
+            }
         }
     }
 
@@ -434,7 +458,7 @@ impl Drawing {
                 // The frame of a group is only a frame. What is in it keeps its size.
                 let all = if is_group { ids.to_vec() } else { all };
                 all.iter().for_each(|id| self.scale(id, scale, anchor));
-                all.iter().for_each(|id| self.settle(id));
+                self.settle_each(&all);
             }
         }
     }
@@ -461,11 +485,11 @@ impl Drawing {
                     thing.set("fixedSegments", Value::Null);
                 }
             });
-            loose.extend(Some(id).filter(|id| self.thing(id).is_some_and(Thing::has_corners)));
+            loose.extend(Some(id).filter(|id| self.thing(id).is_some_and(Thing::has_corners)).cloned());
         }
-        ids.iter().for_each(|id| self.settle(id));
+        self.settle_each(ids);
         // Only now everything is where it has to go around.
-        loose.into_iter().for_each(|id| self.lead(id));
+        self.lead_each(&loose);
     }
 
     /// One thing gets another size along its own sides, also when it is turned. The other side stays where it is.
@@ -617,6 +641,7 @@ impl Drawing {
 
     /// Lets arrows go only straight across and down, or straight to where they point again.
     pub fn corner(&mut self, ids: &[String], has_corners: bool) {
+        let mut changed = Vec::new();
         for id in ids {
             let is_other = |thing: &&Thing| thing.kind() == Kind::Arrow && thing.has_corners() != has_corners;
             if self.thing(id).filter(is_other).is_none() {
@@ -635,12 +660,13 @@ impl Drawing {
                 } else {
                     arrow.set("roundness", json!({ "type": 2 }));
                     for field in ["fixedSegments", "startIsSpecial", "endIsSpecial"] {
-                        arrow.fields_mut().shift_remove(field);
+                        arrow.remove(field);
                     }
                 }
             });
-            self.lead(id);
+            changed.push(id.clone());
         }
+        self.lead_each(&changed);
     }
 
     /// The topmost thing that an arrow can attach to.
