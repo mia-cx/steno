@@ -90,23 +90,30 @@ impl Whiteboard {
         let raw = std::mem::take(&mut self.canvas);
         self.is_emptied = new.nodes.is_empty() && (self.is_emptied || !old.nodes.is_empty());
 
+        // A text that they left alone gets its stand-ins back, whatever else changed.
         for node in &mut new.nodes {
+            let Some(at) = old.nodes.iter().position(|old| old.id == node.id) else {
+                self.owned.insert(node.id.clone());
+                continue;
+            };
+            let raw = &raw.nodes[at];
+            if !node.words().is_empty() && node.words() == old.nodes[at].words() {
+                node.set_words(raw.words());
+            }
             // Somebody who only moves a box doesn't make it theirs. It stays there anyway.
-            let place = old.nodes.iter().position(|old| old.id == node.id && old.rest == node.rest);
-            match place {
-                Some(place) => {
-                    node.rest = raw.nodes[place].rest.clone();
-                    if *node != raw.nodes[place] {
-                        self.put.insert(node.id.clone());
-                    }
-                }
-                None => drop(self.owned.insert(node.id.clone())),
+            if node.rest != raw.rest {
+                self.owned.insert(node.id.clone());
+            } else if node != raw {
+                self.put.insert(node.id.clone());
             }
         }
         for edge in &mut new.edges {
-            match old.edges.iter().position(|old| old == edge) {
-                Some(place) => *edge = raw.edges[place].clone(),
-                None => drop(self.owned.insert(edge.id.clone())),
+            let place = old.edges.iter().position(|old| old.id == edge.id);
+            if let Some(at) = place.filter(|at| edge.words() == old.edges[*at].words() && !edge.words().is_empty()) {
+                edge.set_words(raw.edges[at].words());
+            }
+            if place.is_none_or(|at| *edge != raw.edges[at]) {
+                self.owned.insert(edge.id.clone());
             }
         }
         for (raw, old) in raw.nodes.iter().zip(&old.nodes) {
@@ -140,12 +147,13 @@ impl Whiteboard {
             return None;
         }
         let share = call.space() / SHARE;
-        let size = self.show(&(0..self.canvas.nodes.len()).collect::<Vec<_>>(), share).len();
+        let all: Vec<_> = (0..self.canvas.nodes.len()).collect();
+        let size = self.show(&all, usize::MAX).0.len().min(share);
         let (notes, part) = artifact::next(call, notes, &self.reader, DRAW.len() + self.asked.len() + size)?;
         let part_text = part.show();
         let texts = self.canvas.nodes.iter().map(|node| if node.is_box() { node.words() } else { "" });
         let boxes = artifact::about(&texts.collect::<Vec<_>>(), &part_text, share / 2);
-        let board = self.show(&boxes, share);
+        let (board, boxes) = self.show(&boxes, share);
         let text = artifact::changes("whiteboard", &self.asked, &board, &notes, &part_text, call.language());
         let string = json!({ "type": "string" });
         let schema = object(json!({
@@ -158,35 +166,38 @@ impl Whiteboard {
         Some(request)
     }
 
-    /// These boxes and the arrows between them, in at most this many bytes, for a model.
-    fn show(&self, boxes: &[usize], space: usize) -> String {
-        let number = |id: &str| boxes.iter().find(|at| self.canvas.nodes[**at].id == id).map(|at| at + 1);
-        let of_box = |at: &usize| {
-            let node = &self.canvas.nodes[*at];
-            let group = self.canvas.group_of(node).map(|group| format!(" (in {})", one_line(group.words())));
-            format!("{}| {}{}\n", at + 1, one_line(node.words()), group.unwrap_or_default())
-        };
-        let of_arrow = |edge: &Edge| {
-            let (from, to) = (number(&edge.from_node)?, number(&edge.to_node)?);
-            Some(format!("{from}>{to}| {}\n", one_line(edge.words())))
+    /// These boxes and the arrows between them, for a model, and which of the boxes fit in this many bytes. It only knows the
+    /// numbers of those.
+    fn show(&self, boxes: &[usize], space: usize) -> (String, Vec<usize>) {
+        let mut shown = String::new();
+        let mut add = |line: &str| {
+            let fits = shown.len() + line.len() <= space;
+            shown += if fits { line } else { "" };
+            fits
         };
         let removed = self.removed.iter().rev().scan(REMOVED, |left, [text, _]| {
             *left = left.checked_sub(text.len())?;
             Some(format!("- {}\n", one_line(text)))
         });
-        let mut removed: Vec<_> = removed.collect();
+        let removed: String = removed.collect();
         if !removed.is_empty() {
-            removed.insert(0, "The owner took these away. Never bring them back:\n".into());
+            add(&format!("The owner took these away. Never bring them back:\n{removed}"));
         }
-        let boxes = ["Boxes:\n".to_owned()].into_iter().chain(boxes.iter().map(of_box));
-        let arrows = ["Arrows:\n".to_owned()].into_iter().chain(self.canvas.edges.iter().filter_map(of_arrow));
-        let mut left = space;
-        let fits = |line: &String| {
-            let rest = left.checked_sub(line.len());
-            left = rest.unwrap_or(left);
-            rest.is_some()
-        };
-        removed.into_iter().chain(boxes).chain(arrows).filter(fits).collect()
+        add("Boxes:\n");
+        let mut boxes = boxes.to_vec();
+        boxes.retain(|at| {
+            let node = &self.canvas.nodes[*at];
+            let group = self.canvas.group_of(node).map(|group| format!(" (in {})", one_line(group.words())));
+            add(&format!("{}| {}{}\n", at + 1, one_line(node.words()), group.unwrap_or_default()))
+        });
+        add("Arrows:\n");
+        let number = |id: &str| boxes.iter().find(|at| self.canvas.nodes[**at].id == id).map(|at| at + 1);
+        for edge in &self.canvas.edges {
+            if let (Some(from), Some(to)) = (number(&edge.from_node), number(&edge.to_node)) {
+                add(&format!("{from}>{to}| {}\n", one_line(edge.words())));
+            }
+        }
+        (shown, boxes)
     }
 
     /// Takes the answer of a model. Nothing changes when it is broken or late. Give an empty one when the model said that
@@ -234,9 +245,13 @@ impl Whiteboard {
                 group.clear();
             }
             let is_same = |other: &str| words(other) == words(&text);
-            let there = self.canvas.nodes.iter().filter(|node| node.is_box()).map(|node| (&node.id, node.words()));
-            let mut there = there.chain(new.iter().map(|new| (&new.id, new.text.as_str())));
-            let twin = there.find(|(_, other)| is_same(other)).map(|(id, _)| id.clone());
+            // A box with this text that is there already, in this group if there is one. Models name a box again more often
+            // than they mean a second one. Two new ones are only two when they are in two groups.
+            let there = self.canvas.nodes.iter().filter(|node| node.is_box() && is_same(node.words()));
+            let there = there.min_by_key(|node| self.group_name(node) != words(&group)).map(|node| &node.id);
+            let is_in = |other: &str| words(other).is_empty() || group.is_empty() || words(other) == words(&group);
+            let twin = there.or(new.iter().find(|new| is_same(&new.text) && is_in(&new.group)).map(|new| &new.id));
+            let twin = twin.cloned();
             let is_refused = words(&text).is_empty() || self.is_removed(&text);
             let Some(known) = named.get(&id).or(twin.as_ref()).cloned() else {
                 if !is_refused {
@@ -256,9 +271,8 @@ impl Whiteboard {
                 self.canvas.grow(&known);
             }
             let node = self.canvas.node(&known).expect("it was there");
-            let old_group = self.canvas.group_of(node).map(|group| words(group.words())).unwrap_or_default();
             // People said that it belongs to another part, so it goes there.
-            if !words(&group).is_empty() && words(&group) != old_group && !self.put.contains(&known) {
+            if !words(&group).is_empty() && words(&group) != self.group_name(node) && !self.put.contains(&known) {
                 new.push(FoundBox { id: known.clone(), text: node.words().into(), group });
                 self.take_out(&known);
                 moved.push(known);
@@ -341,6 +355,11 @@ impl Whiteboard {
         if !self.canvas.nodes.iter().any(is_in) {
             self.canvas.nodes.retain(|node| node.id != group);
         }
+    }
+
+    /// The words in the name of the group that a box is in.
+    fn group_name(&self, node: &Node) -> Vec<String> {
+        self.canvas.group_of(node).map(|group| words(group.words())).unwrap_or_default()
     }
 
     fn is_removed(&self, text: &str) -> bool {

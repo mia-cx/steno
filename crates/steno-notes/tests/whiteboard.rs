@@ -290,6 +290,32 @@ fn an_arrow_that_the_owner_deleted_stays_away() {
     assert_eq!(arrows(&canvas(&board)), ["Shop > Stock list", "Mail server > Shop: receipt"]);
 }
 
+/// Each of two offices has a printer. One that is there already is only named again.
+#[test]
+fn two_new_boxes_with_one_text_in_two_groups_are_two_boxes() {
+    let (turns, notes) = (turns(&TALK), Notes::default());
+    let mut board = Whiteboard::new("the offices");
+    let request = board.next(&call(&turns[..1]), &notes).unwrap();
+    let boxes = ["a: Printer (East)", "b: Printer (West)", "c: printer", "d: Shop"];
+    board.take(&request, &answer(&boxes, &["d>a: one", "d>b: two"], &[])).unwrap();
+    let before = canvas(&board);
+    check(&before, &json!({ "nodes": [] }));
+    let holds = |canvas: &Value, group: &str| {
+        let is_printer = |node: &&Value| words(node) == "Printer" && is_inside(node, self::node(canvas, group));
+        all(canvas, "nodes").iter().filter(is_printer).map(|node| node["id"].clone()).collect::<Vec<_>>()
+    };
+    let [east, west] = ["East", "West"].map(|group| holds(&before, group));
+    assert_eq!((east.len(), west.len(), texts(&before).len()), (1, 1, 5));
+    let to: Vec<_> = all(&before, "edges").iter().map(|edge| edge["toNode"].clone()).collect();
+    assert_eq!(to, [east[0].clone(), west[0].clone()]);
+
+    let request = board.next(&call(&turns), &notes).unwrap();
+    board.take(&request, &answer(&["x: Printer (West)", "y: Printer", "z: Desk"], &["z>x:"], &[])).unwrap();
+    let after = canvas(&board);
+    assert_eq!((holds(&after, "East"), holds(&after, "West"), texts(&after).len()), (east, west.clone(), 6));
+    assert_eq!(all(&after, "edges")[2]["toNode"], west[0]);
+}
+
 #[test]
 fn a_group_that_the_owner_deleted_stays_away() {
     let (turns, notes) = (turns(&TALK), Notes::default());
@@ -367,6 +393,38 @@ fn hidden_details_stay_hidden_in_the_next_request() {
     assert_eq!(texts(&canvas(&board)), ["Boss [person 1]"]);
 }
 
+/// Another colour, size or side is no reason to send who somebody is.
+#[test]
+fn hidden_details_stay_hidden_when_only_the_looks_change() {
+    let (turns, notes) = (turns(&TALK), Notes::default());
+    let shown = |text: &str| text.replace("[person 1]", "Sam").replace("[person 2]", "Robin");
+    let mut board = Whiteboard::new("who asks whom");
+    let request = board.next(&call(&turns[..1]), &notes).unwrap();
+    let boxes = ["a: [person 1] (Team of [person 2])", "b: Desk of [person 2]", "c: Phone of [person 1]"];
+    board.take(&request, &answer(&boxes, &["a>b: for [person 1]", "b>c: by [person 2]"], &[])).unwrap();
+    let hidden = canvas(&board);
+    let mut file: Value = serde_json::from_str(&board.canvas(shown)).unwrap();
+    assert_eq!(texts(&file), ["Team of Robin", "Sam", "Desk of Robin", "Phone of Sam"]);
+    file["nodes"][0]["color"] = json!("1");
+    file["nodes"][1]["color"] = json!("2");
+    file["nodes"][2]["height"] = json!(200);
+    file["edges"][0]["color"] = json!("3");
+    file["edges"][1]["toSide"] = json!("left");
+    board.edit(&file.to_string(), shown).unwrap();
+    assert_eq!((texts(&canvas(&board)), arrows(&canvas(&board))), (texts(&hidden), arrows(&hidden)));
+    // The looks stay, and what they changed is theirs.
+    assert_eq!(serde_json::from_str::<Value>(&board.canvas(shown)).unwrap(), file);
+    let request = board.next(&call(&turns), &notes).unwrap();
+    assert!(!request.text.contains("Sam") && !request.text.contains("Robin"), "{}", request.text);
+    for line in ["2| [person 1] (in Team of [person 2])\n", "2>3| for [person 1]\n", "3>4| by [person 2]\n"] {
+        assert!(request.text.contains(line), "{line}");
+    }
+    board.take(&request, &answer(&["2: Boss", "3: Table"], &["2>3: to", "3>4: to"], &["2"])).unwrap();
+    let after = canvas(&board);
+    assert_eq!(texts(&after), ["Team of [person 2]", "[person 1]", "Table", "Phone of [person 1]"]);
+    assert_eq!(arrows(&after), ["[person 1] > Table: for [person 1]", "Table > Phone of [person 1]: by [person 2]"]);
+}
+
 #[test]
 fn a_broken_answer_changes_nothing_and_an_emptied_board_stays_empty() {
     let (turns, notes) = (turns(&TALK), Notes::default());
@@ -410,6 +468,34 @@ fn a_big_board_still_fits() {
     let [hidden, building] = [hidden, building].map(|at| (at + 1).to_string());
     board.take(&request, &answer(&[], &[], &[&hidden, &building])).unwrap();
     assert_eq!(all(&canvas(&board), "nodes").len(), 399);
+}
+
+/// The name of a group stands behind each of its boxes, so fewer of them fit than their texts alone say.
+#[test]
+fn a_box_that_was_not_shown_has_no_number() {
+    let (turns, notes) = (turns(&TALK), Notes::default());
+    let mut board = Whiteboard::new("everything");
+    let request = board.next(&call(&turns[..1]), &notes).unwrap();
+    let group = "a part with a long name ".repeat(5);
+    let boxes: Vec<_> = (0..40).map(|number| format!("n{number}: Part {number} ({group})")).collect();
+    let arrows: Vec<_> = (1..40).map(|number| format!("n0>n{number}:")).collect();
+    let [boxes, arrows] = [&boxes, &arrows].map(|lines| lines.iter().map(String::as_str).collect::<Vec<_>>());
+    board.take(&request, &answer(&boxes, &arrows, &[])).unwrap();
+    let before = canvas(&board);
+    let request = board.next(&call(&turns), &notes).unwrap();
+    let is_shown = |number: &str| request.text.contains(&format!("\n{number}| "));
+    let ends = request.text.lines().filter_map(|line| line.split_once('|')?.0.split_once('>'));
+    let ends: Vec<_> = ends.flat_map(|(from, to)| [from, to]).collect();
+    assert!(!ends.is_empty() && ends.iter().all(|end| is_shown(end)), "{}", request.text);
+    // The first one is the group.
+    let numbers: Vec<_> = (2..=41).map(|number| number.to_string()).collect();
+    let hidden: Vec<_> = numbers.iter().map(String::as_str).filter(|number| !is_shown(number)).collect();
+    assert!(!hidden.is_empty());
+    let change = format!("{}: Something else", hidden[0]);
+    board.take(&request, &answer(&[&change], &[], &hidden[1..])).unwrap();
+    let after = canvas(&board);
+    // It counts as a new box, and nothing that the model didn't see changed.
+    assert_eq!(texts(&after)[..41], texts(&before)[..]);
 }
 
 /// Whatever a model answers and the owner does in between, what the owner did stays, nothing jumps, and the file is right.
