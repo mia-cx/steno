@@ -1,6 +1,9 @@
 mod common;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, SystemTime},
+};
 
 use common::{Keys, SECOND, day, tone, turn};
 use steno_core::{
@@ -293,6 +296,46 @@ fn joined_speakers_share_a_name_and_the_turns_keep_their_own() {
     assert_eq!([0, 1, 2].map(|number| speakers.name(speaker(number))), [Some("Bob"), Some("Anna"), Some("Bob")]);
 }
 
+/// An open window changes its own copy, and shows the same as the next time that somebody opens the Call.
+#[test]
+fn names_and_people_change_the_same_with_and_without_a_store() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder);
+    let call = store.start_call("Plan", day(0)).unwrap();
+    let mic = store.add_source(call, common::steady("Mic")).unwrap();
+    let mut random = 1_u64;
+    let mut below = |most: u64| {
+        random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (random >> 33) % most
+    };
+    let mut speakers = store.speakers(call).unwrap();
+    let mut done = Vec::new();
+    for _ in 0..150 {
+        let [one, other] = [below(4), below(4)].map(|number| SpeakerId { source: mic, number: number as u32 });
+        speakers = match below(4) {
+            0 | 1 => {
+                let name = ["Anna", "Bob", "Kim", ""][below(4) as usize];
+                done.push(format!("{} is called {name:?}", one.number));
+                store.name_speaker(call, one, name).unwrap();
+                speakers.with_name(one, name)
+            }
+            2 => {
+                done.push(format!("{} is {}", one.number, other.number));
+                store.join_speakers(call, one, other).unwrap();
+                speakers.with_person(one, Some(other))
+            }
+            _ => {
+                done.push(format!("{} is on their own", one.number));
+                // Nobody can split somebody who isn't joined.
+                let _ = store.split_speaker(call, one);
+                speakers.with_person(one, None)
+            }
+        };
+        let last = &done[done.len().saturating_sub(6)..];
+        assert_eq!(speakers, store.speakers(call).unwrap(), "after {last:#?}");
+    }
+}
+
 #[test]
 fn search_finds_dictations_and_turns_by_words() {
     let folder = tempfile::tempdir().unwrap();
@@ -420,7 +463,8 @@ fn a_call_that_was_cut_off_knows_where_it_was() {
     assert_eq!(store.add_source(call, person("1")).unwrap(), sam, "he comes back as the same one");
     let uncleaned: Vec<_> = store.uncleaned(call).unwrap().into_iter().map(|turn| turn.text).collect();
     assert_eq!(uncleaned, ["hello"]);
-    let recorded = store.recorded(call).unwrap();
+    let (recorded, damaged) = store.recorded(call).unwrap();
+    assert_eq!(damaged, []);
     let sound: Vec<_> = recorded.iter().map(|recorded| recorded.sound.clone()).collect();
     let end = 11 * second;
     assert_eq!(sound, [vec![], vec![2 * second..3 * second, 9 * second..end, end..end], vec![]]);
@@ -471,7 +515,31 @@ fn what_does_not_exist_is_not_found() {
 fn the_owner_can_delete_something_tab_learned() {
     let folder = tempfile::tempdir().unwrap();
     let store = open(&folder);
-    let [first, second] = [("typed", 1), ("taken", 2)].map(|learned| store.add_learned(&learned).unwrap());
+    let [first, second] =
+        [("typed", 1), ("taken", 2)].map(|learned| store.add_learned(SystemTime::now(), &learned).unwrap());
     store.delete_learned(first).unwrap();
     assert_eq!(store.learned::<(String, u32)>().unwrap(), [(second, ("taken".into(), 2))]);
+}
+
+/// Only a state that is certain may open the microphone again after a crash.
+#[test]
+fn nobody_is_sure_of_a_call_whose_state_is_changing() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder);
+    let call = store.start_call("Plan", day(0)).unwrap();
+    let sure = store.sure();
+    assert!(!sure.is_sure(call));
+    sure.vouch(call, || true).unwrap();
+    assert!(open(&folder).sure().is_sure(call) && !sure.is_sure(CallId(call.0 + 1)));
+    sure.doubt().unwrap();
+    sure.doubt().unwrap();
+    assert!(!sure.is_sure(call));
+    // The owner clicked while it was written.
+    sure.vouch(call, || false).unwrap();
+    assert!(!sure.is_sure(call));
+    let doubts = || sure.doubt().map(|()| true).unwrap();
+    sure.vouch(call, doubts).unwrap();
+    assert!(!sure.is_sure(call), "it comes back after a doubt");
+    sure.vouch(call, || true).unwrap();
+    assert!(sure.is_sure(call));
 }

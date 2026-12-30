@@ -5,6 +5,7 @@
 //! Models that first need an adapter for a job are left out of that job.
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::LazyLock};
+use steno_speech::ModelFile;
 
 /// One kind of model work in a Mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -60,6 +61,70 @@ static CATALOG: LazyLock<(Vec<Mac>, Vec<Model>)> = LazyLock::new(|| {
     let macs: Macs = serde_json::from_str(first).expect("the line about Macs");
     (macs.macs, rest.lines().map(|line| serde_json::from_str(line).expect("a model")).collect())
 });
+
+/// The model that is part of macOS, so it needs no download.
+pub const BUILT_IN: &str = "Apple On-Device";
+
+/// A model that this version of Steno can download and use. The table has many more, and those come later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Package {
+    /// What Talk and a Call hear with.
+    Speech,
+    /// Tells people in a Call apart.
+    Speakers,
+    /// Makes the Notes of a Call.
+    Notes,
+}
+
+const MINISTRAL: ModelFile = ModelFile {
+    name: "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
+    url: "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF/resolve/eb599d408350ea2bb60452cb86be7c7b2fc28227/Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
+    bytes: 2_147_023_008,
+    sha256: "9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8",
+};
+
+impl Package {
+    pub const ALL: [Self; 3] = [Self::Speech, Self::Speakers, Self::Notes];
+
+    pub fn of(model: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|package| package.model() == model)
+    }
+
+    pub fn model(self) -> &'static str {
+        match self {
+            Self::Speech => "Nemotron Labs Unified 0.6B",
+            Self::Speakers => "Nemotron 3 Diarization",
+            Self::Notes => "Ministral 3 3B 2512",
+        }
+    }
+
+    /// What it is for.
+    pub fn purpose(self) -> &'static str {
+        match self {
+            Self::Speech => "Speech",
+            Self::Speakers => "Tells people in a call apart",
+            Self::Notes => "Notes of a call",
+        }
+    }
+
+    /// How much there is to download.
+    pub fn size(self) -> String {
+        let bytes: u64 = self.files().iter().map(|file| file.bytes).sum();
+        if bytes > 1_000_000_000 {
+            format!("{:.1} GB", bytes as f64 / 1e9)
+        } else {
+            format!("{} MB", bytes / 1_000_000)
+        }
+    }
+
+    pub fn files(self) -> &'static [ModelFile] {
+        match self {
+            Self::Speech => &[ModelFile::WORDS, ModelFile::VOICE],
+            Self::Speakers => &[ModelFile::SPEAKERS],
+            Self::Notes => &[MINISTRAL],
+        }
+    }
+}
 
 /// One model as the page shows it for a job on this Mac.
 pub struct Row {
@@ -206,5 +271,17 @@ mod tests {
     fn learning_needs_more_memory_than_running() {
         let learns = |memory| rows(Job::Tab, memory).into_iter().filter(|row| row.learns).count();
         assert!(learns(8) > 0 && learns(8) < learns(16));
+    }
+
+    #[test]
+    fn everything_to_download_is_in_the_table() {
+        let names: Vec<_> = CATALOG.1.iter().map(|model| model.name.as_str()).collect();
+        assert!(names.contains(&BUILT_IN));
+        for package in Package::ALL {
+            assert!(names.contains(&package.model()));
+            assert_eq!(Package::of(package.model()), Some(package));
+        }
+        assert_eq!(pick(16)[&Job::CallNotes], Package::Notes.model());
+        assert_eq!(Package::of("Breeze ASR 25"), None);
     }
 }

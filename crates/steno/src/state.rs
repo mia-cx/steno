@@ -1,17 +1,22 @@
 //! What the app shows, and everything the owner can ask for.
 //!
 //! Views draw from `State` and send an `Action`. They never learn who answers: made-up data now, the Engine later.
-use crate::models::{self, Job};
-use gpui_kit::{App, Entity};
+use crate::{
+    calls::{self, Wish},
+    models::{self, Job, Package},
+};
+use gpui_kit::{App, Entity, base::dock::PanelState};
 use jiff::ZonedDateTime;
+use objc2_foundation::NSLocale;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 pub use steno_core::talk::{Bar, Notice, Why};
+use steno_store::CallId;
 
 #[derive(Clone, Default)]
 pub struct State {
@@ -24,8 +29,6 @@ pub struct State {
     /// The app in front, by the ID it has in `apps`.
     pub front: Option<String>,
     pub apps: Vec<AppRule>,
-    /// The models that this version can use. `None` for all of them.
-    pub usable: Option<BTreeSet<String>>,
     /// Newest first. Shared, because the whole state is copied to the window at every change.
     pub history: Arc<Vec<Entry>>,
     pub dictionary: BTreeSet<String>,
@@ -35,11 +38,11 @@ pub struct State {
     /// This Mac's memory in GB.
     pub memory: u64,
     pub chosen: BTreeMap<Job, String>,
-    pub downloaded: BTreeSet<String>,
+    pub downloaded: BTreeSet<Package>,
     /// How far each running download is, from 0 to 1.
-    pub downloading: BTreeMap<String, f32>,
+    pub downloading: BTreeMap<Package, f32>,
     /// Downloads that stopped by themselves.
-    pub download_failed: BTreeSet<String>,
+    pub download_failed: BTreeSet<Package>,
     /// What keeps the clean-up model from working.
     pub model_trouble: Option<ModelTrouble>,
     pub trouble: Option<Trouble>,
@@ -50,6 +53,16 @@ pub struct State {
     /// How the owner describes themself to Tab.
     pub about_me: String,
     pub call_folder: Option<PathBuf>,
+    /// The Call that records now.
+    pub call: Option<calls::Now>,
+    /// Open apps that a Call can hear, the likeliest first.
+    pub call_apps: Vec<CallApp>,
+    /// The owner's own words to tell people about the recording. `None` takes Steno's.
+    pub sentence: Option<String>,
+    /// Where the panes of the Call window are. `None` until the owner moves one.
+    pub call_panes: Option<PanelState>,
+    /// What writes the drafts. A model on this Mac isn't good enough at it yet.
+    pub drafts: Option<Service>,
     pub keep: BTreeMap<Kept, u16>,
     pub stored_bytes: u64,
 }
@@ -62,6 +75,23 @@ pub struct Shown {
     pub level: f32,
     /// The app that got the last text.
     pub written_in: String,
+}
+
+/// An app that a Call can hear.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallApp {
+    /// Its bundle ID.
+    pub id: String,
+    pub name: String,
+    /// It plays sound and uses the microphone.
+    pub is_in_call: bool,
+}
+
+/// The owner's own coding agent, which Steno can ask for a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Service {
+    ClaudeCode,
+    Codex,
 }
 
 /// How the last export went.
@@ -197,6 +227,7 @@ pub enum Kind {
         inserted: bool,
     },
     Call {
+        id: CallId,
         title: String,
         minutes: u32,
         speakers: Vec<String>,
@@ -239,8 +270,11 @@ pub enum Kept {
 pub enum Action {
     Set(Switch, bool),
     SetApp(String, AppSwitch, bool),
-    StartCall,
-    EndCall,
+    Call(Wish),
+    KeepPanes(PanelState),
+    /// Empty brings Steno's own words back.
+    SetSentence(String),
+    SetDrafts(Option<Service>),
     AddWord(String),
     DeleteWord(String),
     /// Saves a pair. The second value is the text that an edited pair had before.
@@ -253,8 +287,8 @@ pub enum Action {
     Forget,
     UseModel(Job, String),
     PickModels,
-    Download(String),
-    StopDownload(String),
+    Download(Package),
+    StopDownload(Package),
     SetServer(Server),
     SetAboutMe(String),
     SetCallFolder(Option<PathBuf>),
@@ -269,6 +303,15 @@ pub enum Action {
     DeleteEverything,
     Allow(Permission),
     CloseBar,
+}
+
+impl Service {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
 }
 
 impl Mode {
@@ -291,7 +334,34 @@ impl Mode {
     }
 }
 
+/// What the owner can paste into the chat of a call, in the first language of this Mac that Steno knows.
+fn first_sentence() -> &'static str {
+    static SENTENCE: LazyLock<&str> = LazyLock::new(|| {
+        let languages = NSLocale::preferredLanguages();
+        languages.iter().find_map(|language| sentence_in(&language.to_string())).unwrap_or(ENGLISH)
+    });
+    &SENTENCE
+}
+
+const ENGLISH: &str =
+    "I'm using Steno to write down what we say, so I don't have to take notes. Is that okay with everyone?";
+const DUTCH: &str =
+    "Ik laat Steno meeschrijven met wat we zeggen, zodat ik geen notities hoef te maken. Vindt iedereen dat goed?";
+
+fn sentence_in(language: &str) -> Option<&'static str> {
+    match language.split('-').next()? {
+        "en" => Some(ENGLISH),
+        "nl" => Some(DUTCH),
+        _ => None,
+    }
+}
+
 impl State {
+    /// How the owner tells people that a Call is written down.
+    pub fn sentence(&self) -> &str {
+        self.sentence.as_deref().unwrap_or_else(|| first_sentence())
+    }
+
     pub fn is_on(&self, switch: Switch) -> bool {
         self.on.contains(&switch)
     }
@@ -319,7 +389,14 @@ impl State {
     }
 
     pub fn in_call(&self) -> bool {
-        self.modes.get(&Mode::Call) == Some(&Now::Busy)
+        self.call.is_some()
+    }
+
+    /// Whether everything is there for a Call, and none runs.
+    pub fn can_start_call(&self) -> bool {
+        // Home says what is wrong with the store.
+        let can_keep = self.trouble.is_none_or(|trouble| trouble == Trouble::DiskFull);
+        can_keep && self.status(Mode::Call) == "Not Recording"
     }
 
     /// What a Mode is doing, in the words of the menu and the Settings page.
@@ -327,6 +404,7 @@ impl State {
         let now = self.modes.get(&mode).copied().unwrap_or_default();
         match (mode, now) {
             _ if self.later.contains(&mode) => "Comes Later",
+            _ if mode == Mode::Call && self.in_call() => "Recording",
             _ if !self.is_on(Switch::Mode(mode)) => "Turned Off",
             _ if self.mode_lacks_permission(mode) => "Needs Permission",
             (_, Now::Loading) => "Loading Model",
@@ -334,8 +412,7 @@ impl State {
             (_, Now::NoModel) => "Needs Speech Model",
             (Mode::Talk, Now::Ready) => "Ready, Hold ⌥Space",
             (Mode::Talk, Now::Busy) => "Listening",
-            (Mode::Call, Now::Ready) => "Not Recording",
-            (Mode::Call, Now::Busy) => "Recording",
+            (Mode::Call, _) => "Not Recording",
             (Mode::Tab, Now::Ready) => "Ready",
             (Mode::Tab, Now::Busy) => "Suggesting",
         }
@@ -351,8 +428,9 @@ impl State {
                     app.set.insert(switch, on);
                 }
             }
-            Action::StartCall => drop(self.modes.insert(Mode::Call, Now::Busy)),
-            Action::EndCall => drop(self.modes.insert(Mode::Call, Now::Ready)),
+            Action::SetSentence(text) => self.sentence = Some(text).filter(|text| !text.is_empty()),
+            Action::KeepPanes(panes) => self.call_panes = Some(panes),
+            Action::SetDrafts(service) => self.drafts = service,
             Action::AddWord(word) => drop(self.dictionary.insert(word)),
             Action::DeleteWord(word) => {
                 self.dictionary.remove(&word);
@@ -387,11 +465,11 @@ impl State {
             Action::Forget => self.deleted = None,
             Action::UseModel(job, model) => drop(self.chosen.insert(job, model)),
             Action::PickModels => self.chosen = models::pick(self.memory),
-            Action::Download(model) => {
-                self.download_failed.remove(&model);
-                self.downloading.insert(model, 0.);
+            Action::Download(package) => {
+                self.download_failed.remove(&package);
+                self.downloading.insert(package, 0.);
             }
-            Action::StopDownload(model) => drop(self.downloading.remove(&model)),
+            Action::StopDownload(package) => drop(self.downloading.remove(&package)),
             Action::SetServer(server) => self.server = server,
             Action::SetAboutMe(text) => self.about_me = text,
             Action::SetCallFolder(folder) => self.call_folder = folder,
@@ -402,7 +480,12 @@ impl State {
                 self.stored_bytes = 0;
             }
             // Only the Engine can do these.
-            Action::CloseBar | Action::Correct(_) | Action::Export(..) | Action::Allow(_) | Action::TryAgain => {}
+            Action::Call(_)
+            | Action::CloseBar
+            | Action::Correct(_)
+            | Action::Export(..)
+            | Action::Allow(_)
+            | Action::TryAgain => {}
         }
     }
 
@@ -488,10 +571,24 @@ mod tests {
     }
 
     #[test]
+    fn the_sentence_is_in_a_language_of_this_mac_until_the_owner_has_their_own() {
+        assert_eq!(sentence_in("nl-BE"), Some(DUTCH));
+        assert_eq!(sentence_in("en-NL"), Some(ENGLISH));
+        assert_eq!(sentence_in("fr-FR"), None);
+        let mut state = demo::state();
+        let first = state.sentence().to_owned();
+        state.apply(Action::SetSentence("Steno is listening.".into()));
+        assert_eq!(state.sentence(), "Steno is listening.");
+        state.apply(Action::SetSentence(String::new()));
+        assert_eq!(state.sentence(), first);
+    }
+
+    #[test]
     fn a_mode_says_what_is_true() {
         let mut state = demo::state();
         assert_eq!(state.status(Mode::Talk), "Ready, Hold ⌥Space");
-        state.apply(Action::StartCall);
+        assert_eq!(state.status(Mode::Call), "Not Recording");
+        state.call = Some(demo::call_now());
         assert_eq!(state.status(Mode::Call), "Recording");
         state.granted.remove(&Permission::Microphone);
         assert_eq!(state.status(Mode::Talk), "Needs Permission");

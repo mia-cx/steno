@@ -23,6 +23,10 @@ pub struct Call {
     pub state: CallState,
     /// Whose mute was on last.
     pub muted_by: Option<MutedBy>,
+    /// Some of its sound couldn't become text. The next start tries that again.
+    pub misses_words: bool,
+    /// Its Notes aren't done, also when everything else is.
+    pub wants_notes: bool,
     pub sources: Vec<Source>,
 }
 
@@ -38,6 +42,8 @@ pub enum CallState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     pub id: SourceId,
+    /// See [`NewSource`].
+    pub key: String,
     pub name: String,
     /// See [`Recorded`] for both.
     pub is_owner: bool,
@@ -99,9 +105,11 @@ impl Store {
 
     /// Keeps whose mute is on, so that a crash doesn't end it.
     pub fn set_muted_by(&self, call: CallId, muted_by: Option<MutedBy>) -> Result<()> {
-        let number = muted_by.map(|by| match by {
-            MutedBy::App => 1,
-            MutedBy::Steno => 2,
+        let number = muted_by.and_then(|by| match by {
+            MutedBy::App => Some(1),
+            MutedBy::Steno => Some(2),
+            // A crash ends that as well.
+            MutedBy::Dictation => None,
         });
         found(self.db.execute("UPDATE calls SET muted_by = ?2 WHERE id = ?1", params![call.0, number])?)
     }
@@ -122,13 +130,21 @@ impl Store {
     }
 
     /// The Sources of a Call that goes on, with the sound that isn't in the transcript yet, for
-    /// [`Plan`](steno_core::call::Plan). A damaged piece of sound is left out.
-    pub fn recorded(&self, call: CallId) -> Result<Vec<Recorded>> {
+    /// [`Plan`](steno_core::call::Plan). A damaged piece of sound is left out, and is one of the gaps.
+    pub fn recorded(&self, call: CallId) -> Result<(Vec<Recorded>, Vec<Gap>)> {
+        let mut damaged = Vec::new();
         let recorded = |source: Source| {
             let heard_until = source.resume_from.moment;
             let mut sound: Vec<Range<u64>> = Vec::new();
             if let Some(mut listener) = self.listen(Audio::Call(call, source.id))? {
-                for piece in listener.pieces_from(heard_until).flatten() {
+                for piece in listener.sound_from(heard_until) {
+                    let piece = match piece {
+                        Ok(piece) => piece,
+                        Err(gap) => {
+                            damaged.push(Gap { source: Some(source.id), gap });
+                            continue;
+                        }
+                    };
                     match sound.last_mut().filter(|last| last.end == piece.start) {
                         Some(last) => last.end = piece.end(),
                         None => sound.push(piece.start..piece.end()),
@@ -140,7 +156,8 @@ impl Store {
             let Source { id, is_owner, is_steady, .. } = source;
             Ok(Recorded { source: id, is_owner, is_steady, sound, heard_until })
         };
-        self.call(call)?.sources.into_iter().map(recorded).collect()
+        let recorded = self.call(call)?.sources.into_iter().map(recorded).collect::<Result<_>>()?;
+        Ok((recorded, damaged))
     }
 
     /// The Calls whose transcript isn't complete: the one that a crash cut off, and stopped ones that still have to catch up.
@@ -165,12 +182,28 @@ impl Store {
     /// [`Turns::finish`](steno_core::turns::Turns::finish) was saved.
     pub fn complete_call(&self, call: CallId) -> Result<()> {
         self.lock_recording()?;
-        let sql = "UPDATE calls SET is_complete = 1 WHERE id = ?1 AND stopped_at IS NOT NULL";
+        let sql = "UPDATE calls SET is_complete = 1, misses_words = 0 WHERE id = ?1 AND stopped_at IS NOT NULL";
         found(self.db.execute(sql, [call.0])?)
+    }
+
+    /// Keeps that some of its sound couldn't become text. It isn't complete then, and
+    /// [`resume_calls`](Self::resume_calls) gives it again.
+    pub fn set_misses_words(&self, call: CallId) -> Result<()> {
+        found(self.db.execute("UPDATE calls SET misses_words = 1 WHERE id = ?1", [call.0])?)
     }
 
     pub fn rename_call(&self, call: CallId, title: &str) -> Result<()> {
         found(self.db.execute("UPDATE calls SET title = ?2 WHERE id = ?1", params![call.0, title])?)
+    }
+
+    /// Keeps that the Notes are done.
+    pub fn set_has_notes(&self, call: CallId) -> Result<()> {
+        found(self.db.execute("UPDATE calls SET wants_notes = 0 WHERE id = ?1", [call.0])?)
+    }
+
+    /// The complete Calls whose Notes still have to be made, the newest first.
+    pub fn calls_without_notes(&self) -> Result<Vec<CallId>> {
+        Ok(self.calls_where("is_complete AND wants_notes")?.into_iter().map(|call| call.id).collect())
     }
 
     /// The newest ones first.
@@ -184,7 +217,8 @@ impl Store {
 
     fn calls_where(&self, condition: &str) -> Result<Vec<Call>> {
         let mut calls = self.db.prepare(&format!(
-            "SELECT id, title, started_at, stopped_at, is_complete, muted_by FROM calls
+            "SELECT id, title, started_at, stopped_at, is_complete, muted_by, misses_words, wants_notes
+                FROM calls
                 WHERE {condition} ORDER BY started_at DESC, id DESC"
         ))?;
         let mut sources = self.db.prepare("SELECT * FROM sources WHERE call = ?1 ORDER BY number")?;
@@ -193,6 +227,7 @@ impl Store {
             let sources = sources.query_map([id.0], |row| {
                 Ok(Source {
                     id: SourceId(row.get("number")?),
+                    key: row.get("key")?,
                     name: row.get("name")?,
                     is_owner: row.get("is_owner")?,
                     is_steady: row.get("is_steady")?,
@@ -214,6 +249,8 @@ impl Store {
                     // When in doubt, it is the mute that only the owner ends.
                     Some::<i64>(_) => Some(MutedBy::Steno),
                 },
+                misses_words: row.get(6)?,
+                wants_notes: row.get(7)?,
                 sources: sources.collect::<rusqlite::Result<_>>()?,
             })
         })?;
@@ -325,7 +362,51 @@ impl Store {
     }
 }
 
+impl Source {
+    /// Whether everything in it is one person: the owner beside an app, or somebody with sound of their own.
+    pub fn is_alone(&self, sources: &[Source]) -> bool {
+        !self.is_steady || self.is_owner && sources.len() > 1
+    }
+}
+
 impl Speakers {
+    /// What somebody is called, in the window, the Notes and the files: the name that the owner gave, or else "You" or
+    /// something like "Speaker 2". A number belongs to one person for ever, also when others turn out to be the same one.
+    pub fn shown(&self, speaker: SpeakerId, sources: &[Source]) -> String {
+        if speaker.is_open() {
+            return "Someone".into();
+        }
+        if let Some(name) = self.name(speaker) {
+            return name.into();
+        }
+        let person = self.person(speaker);
+        let source = sources.iter().find(|source| source.id == person.source);
+        match source.filter(|source| source.is_alone(sources)) {
+            Some(source) if source.is_owner => return "You".into(),
+            Some(source) => return source.name.clone(),
+            None => {}
+        }
+        let is_only = sources.iter().filter(|source| !source.is_alone(sources)).count() < 2;
+        let place = source.filter(|_| !is_only).map_or(String::new(), |source| format!(" ({})", source.name));
+        format!("Speaker {}{place}", person.number + 1)
+    }
+
+    /// The same as [`Store::name_speaker`], without a store. An empty name takes the last one away.
+    pub fn with_name(mut self, speaker: SpeakerId, name: &str) -> Self {
+        self.names.insert(self.person(speaker), name.to_owned());
+        self
+    }
+
+    /// The same as [`Store::join_speakers`], or without a person as [`Store::split_speaker`], without a store.
+    pub fn with_person(mut self, speaker: SpeakerId, person: Option<SpeakerId>) -> Self {
+        match person.map(|person| self.person(person)) {
+            Some(person) if person == speaker => {}
+            Some(person) => drop(self.people.insert(speaker, person)),
+            None => drop(self.people.remove(&speaker)),
+        }
+        self
+    }
+
     /// The one Speaker that stands for this person.
     pub fn person(&self, mut speaker: SpeakerId) -> SpeakerId {
         // This ends, because `join_speakers` never makes a circle.
@@ -339,7 +420,7 @@ impl Speakers {
     pub fn name(&self, speaker: SpeakerId) -> Option<&str> {
         let person = self.person(speaker);
         let of_another = || self.names.iter().find(|(named, _)| self.person(**named) == person).map(|(_, name)| name);
-        self.names.get(&person).or_else(of_another).map(String::as_str)
+        self.names.get(&person).or_else(of_another).map(String::as_str).filter(|name| !name.is_empty())
     }
 }
 

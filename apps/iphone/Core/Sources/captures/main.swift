@@ -190,7 +190,9 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
         ("lock-screen", AnyView(banners)),
         ("locked", AnyView(LaunchProblem(problem: .KeyMissing(message: "")) {})),
     ]
-    if variant == "toolbars" { screens.removeAll { !["home", "memo", "call"].contains($0.0) } }
+    // A question is all glass, so only the look of iOS 18 can show it.
+    let inOldLook = ["home", "home-obsidian-question", "memo", "call"]
+    screens.removeAll { variant == "toolbars" ? !inOldLook.contains($0.0) : $0.0 == "home-obsidian-question" }
     let size: UIContentSizeCategory = variant == "largest" ? .accessibilityExtraExtraExtraLarge : .large
     for (name, screen) in screens {
         for (look, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
@@ -214,6 +216,24 @@ func memo(_ id: String, _ at: Date, _ raw: String, _ cleaned: String, _ delivery
     precondition(macWindows() == 0, "Nothing may show on this Mac.")
     window.layoutIfNeeded()
     try await Task.sleep(for: .milliseconds(100))
+    // Without a screen UIKit opens a question and never puts it on top, so this does.
+    if let question = window.rootViewController?.presentedViewController?.view {
+        let shade = UIView(frame: frame)
+        shade.backgroundColor = .black.withAlphaComponent(0.2)
+        let size = question.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        // Its own background is glass or blurred, and those can't be drawn here.
+        question.backgroundColor = .secondarySystemBackground
+        question.layer.cornerRadius = 28
+        question.clipsToBounds = true
+        window.addSubview(shade)
+        window.addSubview(question)
+        question.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            question.centerXAnchor.constraint(equalTo: window.centerXAnchor), question.centerYAnchor.constraint(equalTo: window.centerYAnchor),
+            question.widthAnchor.constraint(equalToConstant: size.width), question.heightAnchor.constraint(equalToConstant: size.height),
+        ])
+    }
+    precondition(macWindows() == 0, "Nothing may show on this Mac.")
     window.layoutIfNeeded()
     let format = UIGraphicsImageRendererFormat()
     format.scale = 2

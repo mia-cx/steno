@@ -1,64 +1,14 @@
 //! Drives the Engine with a microphone, models, fields and a clock that this file plays, and with a real store.
 //!
-//! Every word is a tone of its own. So the words that a model "hears" prove which sound it got, also after a crash, when
-//! the sound comes from the encrypted recording.
+//! The words are tones, see `made_up`.
 mod real;
 
 use super::{noticing, *};
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use crate::made_up::{Disk, Keys, SECOND, hear, say, text};
+use std::{fs, path::PathBuf};
 use steno_core::talk::Bar;
 use steno_mac::microphone::Chunk;
 use tempfile::TempDir;
-
-const SECOND: usize = SAMPLE_RATE as usize;
-/// A word takes 0.3 seconds, and 0.1 seconds of silence follow.
-const WORD: usize = SECOND * 3 / 10;
-const PAUSE: usize = SECOND / 10;
-#[rustfmt::skip]
-const WORDS: [&str; 20] = [
-    "uh", "we", "meet", "on", "friday", "at", "ten", "with", "the", "textile", "team", "and", "then", "have", "lunch",
-    "aisle", "my", "address", "again", "text",
-];
-
-/// "..." is a second of silence.
-fn say(text: &str) -> Vec<f32> {
-    let mut sound = Vec::new();
-    for word in text.split(' ') {
-        if word == "..." {
-            sound.extend([0.; SECOND]);
-            continue;
-        }
-        let half = 5 + WORDS.iter().position(|known| *known == word).expect("a word from the list");
-        sound.extend((0..WORD).map(|at| if at / half % 2 == 0 { 0.1 } else { -0.1 }));
-        sound.extend([0.; PAUSE]);
-    }
-    sound
-}
-
-/// The words in this sound, and where each of them starts and ends.
-fn hear(sound: &[f32]) -> Vec<(&'static str, usize, usize)> {
-    let mut words = Vec::new();
-    let mut at = 0;
-    for tone in sound.chunk_by(|a, b| (a.abs() > 0.01) == (b.abs() > 0.01)) {
-        let turns = tone.windows(2).filter(|pair| pair[0] * pair[1] < 0.).count();
-        // Less than a third of a word can't be understood.
-        if turns > 0 && tone.len() > WORD / 3 {
-            let half = tone.len() as f32 / (turns as f32 + 0.5);
-            words.push((WORDS[half.round() as usize - 5], at, at + tone.len()));
-        }
-        at += tone.len();
-    }
-    words
-}
-
-fn text(words: &[(&'static str, usize, usize)]) -> String {
-    words.iter().map(|(word, ..)| *word).collect::<Vec<_>>().join(" ")
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
@@ -97,8 +47,21 @@ struct Fake {
     landed: Vec<(String, String)>,
     prompts: Vec<String>,
     is_watching: bool,
-    downloads: usize,
+    /// The number of every download that was asked for.
+    downloads: Vec<(u64, Package)>,
     asked_for: Vec<Permission>,
+    /// What the Engine of Calls was told, and began with.
+    calls: Vec<calls::Input>,
+    calls_settings: Option<calls::Settings>,
+    /// The disk doesn't take the last of this Call, and the question about that.
+    unsaved: Option<CallId>,
+    /// They don't answer, because they wait for the disk themselves.
+    is_calls_stuck: bool,
+    asks: Option<CallId>,
+    /// How often it was said what the key to talk meant, and whether a dictation was recorded by then.
+    known_keys: Vec<bool>,
+    /// Steno would open again after a crash.
+    is_guarded: bool,
     state: State,
     bars: Vec<Option<Bar>>,
     keys: (bool, bool),
@@ -127,6 +90,10 @@ impl World for Fake {
         self.microphone.take().map_or(Ok(()), Err)?;
         (self.recording, self.recorded) = (Some(id), 0);
         Ok(())
+    }
+
+    fn key_is_known(&mut self) {
+        self.known_keys.push(self.recording.is_some());
     }
 
     fn stop_recording(&mut self) {
@@ -238,13 +205,34 @@ impl World for Fake {
         self.is_watching = false;
     }
 
-    fn download(&mut self, _: &'static [ModelFile], _: PathBuf, _: String) {
-        self.downloads += 1;
+    fn download(&mut self, number: u64, package: Package, _: PathBuf) {
+        self.downloads.push((number, package));
     }
 
-    fn stop_download(&mut self) {
-        self.answers
-            .push_back(Input::Download { model: SPEECH_MODEL.into(), progress: Progress::Failed("stopped".into()) });
+    fn stop_download(&mut self) {}
+
+    fn start_calls(&mut self, _: Store, settings: calls::Settings, _: Vec<String>) {
+        self.calls_settings = Some(settings);
+    }
+
+    fn tell_calls(&mut self, input: calls::Input) {
+        if let calls::Input::Quit { loses } = input
+            && !self.is_calls_stuck
+        {
+            self.answers.push_back(match self.unsaved.filter(|_| !loses) {
+                Some(call) => Input::CallUnsaved(call),
+                None => Input::CallsLeft,
+            });
+        }
+        self.calls.push(input);
+    }
+
+    fn guard(&mut self, is_on: bool) {
+        self.is_guarded = is_on;
+    }
+
+    fn countries(&self) -> Vec<String> {
+        Vec::new()
     }
 
     fn ask_for(&mut self, permission: Permission) {
@@ -265,25 +253,9 @@ impl World for Fake {
             Update::Bar(bar, _) => self.bars.push(bar),
             Update::Level(level) => assert!((0. ..=1.).contains(&level)),
             Update::Keys { talk, escape } => self.keys = (talk, escape),
-            Update::Left => {}
+            Update::Unsaved(call) => self.asks = Some(call),
+            Update::Call(..) | Update::NoCall(_) | Update::Left => {}
         }
-    }
-}
-
-/// Keeps the key as a file, and can lock it away.
-struct Keys(PathBuf, AtomicBool);
-
-impl KeyStore for Keys {
-    fn read(&self, name: &str) -> steno_store::Result<Vec<u8>> {
-        if self.1.load(Ordering::Relaxed) {
-            return Err(Error::KeyLocked("locked".into()));
-        }
-        fs::read(self.0.join(name)).map_err(|_| Error::KeyMissing)
-    }
-
-    fn write(&self, name: &str, key: &[u8]) -> steno_store::Result<()> {
-        fs::create_dir_all(&self.0)?;
-        Ok(fs::write(self.0.join(name), key)?)
     }
 }
 
@@ -301,7 +273,7 @@ struct Desk {
 impl Desk {
     fn empty() -> Self {
         let folder = tempfile::tempdir().unwrap();
-        let keys = Arc::new(Keys(folder.path().join("keys"), AtomicBool::new(false)));
+        let keys = Arc::new(Keys::new(folder.path().join("keys")));
         let store = folder.path().join("store");
         Self { engine: None, now: Duration::from_secs(1), folder, store, keys, dies_after: None }
     }
@@ -315,9 +287,13 @@ impl Desk {
     }
 
     fn get_models(&self) {
+        [Package::Speech, Package::Speakers].iter().for_each(|package| self.get(*package));
+    }
+
+    fn get(&self, package: Package) {
         let models = self.folder.path().join("models");
         fs::create_dir_all(&models).unwrap();
-        SPEECH_FILES.iter().for_each(|file| fs::write(models.join(file.name), []).unwrap());
+        package.files().iter().for_each(|file| fs::write(models.join(file.name), []).unwrap());
     }
 
     fn start(&mut self) {
@@ -342,8 +318,15 @@ impl Desk {
             landed: Vec::new(),
             prompts: Vec::new(),
             is_watching: false,
-            downloads: 0,
+            downloads: Vec::new(),
             asked_for: Vec::new(),
+            calls: Vec::new(),
+            calls_settings: None,
+            unsaved: None,
+            is_calls_stuck: false,
+            asks: None,
+            known_keys: Vec::new(),
+            is_guarded: false,
             state: State::default(),
             bars: Vec::new(),
             keys: (false, false),
@@ -448,6 +431,12 @@ impl Desk {
         self.press();
         self.talk(text);
         self.release();
+    }
+
+    /// The last download gets this far.
+    fn downloads(&mut self, progress: Progress) {
+        let (number, package) = *self.world().downloads.last().expect("a download");
+        self.send(Input::Download { number, package, progress });
     }
 
     fn act(&mut self, action: Action) {
@@ -690,7 +679,7 @@ fn without_the_key_talk_works_and_the_text_is_kept_later() {
     let mut desk = Desk::new();
     desk.dictate("we meet");
     desk.engine = None;
-    desk.keys.1.store(true, Ordering::Relaxed);
+    desk.keys.lock(true);
     desk.start();
     assert_eq!((desk.state().trouble, desk.home().len()), (Some(Trouble::KeyLocked), 0));
     desk.dictate("on friday");
@@ -698,52 +687,11 @@ fn without_the_key_talk_works_and_the_text_is_kept_later() {
     assert_eq!(desk.bar(), Some(&Bar::Notice(Notice::NothingKept)));
     assert_eq!(desk.home(), [("on friday", true)]);
 
-    desk.keys.1.store(false, Ordering::Relaxed);
+    desk.keys.lock(false);
     desk.act(Action::TryAgain);
     assert_eq!(desk.state().trouble, None);
     assert_eq!(desk.home(), [("on friday", true), ("we meet", true)]);
     assert_eq!(desk.stored().len(), 2);
-}
-
-/// A disk of a few megabytes, which macOS shows nowhere.
-struct Disk(TempDir);
-
-impl Disk {
-    fn new() -> Self {
-        let folder = tempfile::tempdir().unwrap();
-        let (image, disk) = (folder.path().join("disk.dmg"), folder.path().join("disk"));
-        fs::create_dir(&disk).unwrap();
-        let run = |arguments: &[&str]| {
-            let output = Command::new("hdiutil").args(arguments).output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        };
-        let (image, disk) = (image.to_str().unwrap(), disk.to_str().unwrap());
-        run(&["create", "-size", "8m", "-fs", "HFS+", "-volname", "Steno test", image]);
-        run(&["attach", "-nobrowse", "-noautoopen", "-mountpoint", disk, image]);
-        Self(folder)
-    }
-
-    fn path(&self) -> PathBuf {
-        self.0.path().join("disk")
-    }
-
-    fn fill(&self) {
-        use std::io::Write;
-        let mut ballast = fs::File::create(self.path().join("ballast")).unwrap();
-        for size in [1 << 16, 1 << 12, 1] {
-            while ballast.write_all(&vec![1; size]).and_then(|()| ballast.sync_all()).is_ok() {}
-        }
-    }
-
-    fn make_room(&self) {
-        fs::remove_file(self.path().join("ballast")).unwrap();
-    }
-}
-
-impl Drop for Disk {
-    fn drop(&mut self) {
-        let _ = Command::new("hdiutil").args(["detach", "-force"]).arg(self.path()).output();
-    }
 }
 
 #[test]
@@ -770,6 +718,35 @@ fn a_full_disk_costs_no_text() {
     assert_eq!((desk.bar(), desk.home()[0]), (Some(&Bar::Done), ("on friday", true)));
     desk.restart();
     assert_eq!(desk.home(), [("on friday", true), (whole, true)]);
+}
+
+#[test]
+fn a_full_disk_costs_no_sound() {
+    let whole = "we meet on friday at ten with the textile team and then we have lunch";
+    for helper in [Part::Fails, Part::Works] {
+        let disk = Disk::new();
+        let mut desk = Desk::empty();
+        desk.store = disk.path().join("store");
+        desk.get_models();
+        desk.start();
+        desk.play().helper = helper;
+        desk.press();
+        desk.talk("we meet");
+        disk.fill();
+        desk.talk("on friday ... at ten ... with the textile team ... and then we have lunch");
+        desk.release();
+        desk.play().helper = Part::Works;
+        // Nobody listens to half of it while the disk is still full.
+        desk.wait(61_000);
+        let texts = |desk: &Desk| desk.home().iter().map(|(text, _)| text.to_string()).collect::<Vec<_>>();
+        assert_eq!(texts(&desk).len(), usize::from(helper == Part::Works));
+        disk.make_room();
+        desk.wait(61_000);
+        assert_eq!(texts(&desk), [whole]);
+        let store = Store::open(&desk.store, &*desk.keys).unwrap();
+        let sound = store.listen(Audio::Dictation(store.dictations(1).unwrap()[0].id)).unwrap().unwrap();
+        assert_eq!(sound.end(), desk.world().recorded, "the end of the sound is lost");
+    }
 }
 
 #[test]
@@ -829,29 +806,37 @@ fn the_same_change_twice_makes_the_bar_ask() {
 #[test]
 fn a_new_installation_gets_its_model_and_then_talk_works() {
     let mut desk = Desk::empty();
+    desk.get(Package::Speakers);
     desk.start();
-    assert_eq!((desk.world().downloads, desk.state().modes[&Mode::Talk]), (1, Now::NoModel));
+    assert_eq!((desk.world().downloads.len(), desk.state().modes[&Mode::Talk]), (1, Now::NoModel));
     assert!(desk.state().needs_setup());
     for state in [desk.state(), &new_installation(16)] {
-        assert_eq!(state.chosen[&models::Job::TalkSpeech], SPEECH_MODEL);
+        assert_eq!(state.chosen[&models::Job::TalkSpeech], Package::Speech.model());
     }
     desk.press();
     assert_eq!(desk.bar(), Some(&Bar::Notice(Notice::ModelNotThere)));
-    let half = SPEECH_FILES.iter().map(|file| file.bytes).sum::<u64>() / 2;
-    desk.send(Input::Download { model: SPEECH_MODEL.into(), progress: Progress::Bytes(half) });
-    assert!((desk.state().downloading[SPEECH_MODEL] - 0.5).abs() < 0.01);
+    let half = Package::Speech.files().iter().map(|file| file.bytes).sum::<u64>() / 2;
+    desk.downloads(Progress::Bytes(half));
+    assert!((desk.state().downloading[&Package::Speech] - 0.5).abs() < 0.01);
 
     // Who stops it isn't told that it failed, and can go on later.
-    desk.act(Action::StopDownload(SPEECH_MODEL.into()));
+    let (first, _) = desk.world().downloads[0];
+    let from_first = |progress| Input::Download { number: first, package: Package::Speech, progress };
+    desk.act(Action::StopDownload(Package::Speech));
     assert!(desk.state().downloading.is_empty() && desk.state().download_failed.is_empty());
-    desk.act(Action::Download(SPEECH_MODEL.into()));
-    desk.send(Input::Download { model: SPEECH_MODEL.into(), progress: Progress::Failed("no network".into()) });
-    assert!(desk.state().download_failed.contains(SPEECH_MODEL));
-    desk.act(Action::Download(SPEECH_MODEL.into()));
-    assert_eq!(desk.world().downloads, 3);
+    desk.act(Action::Download(Package::Speech));
+    // The one that was stopped only ends now, and that says nothing about the new one.
+    desk.send(from_first(Progress::Bytes(half)));
+    desk.send(from_first(Progress::Failed("the download was stopped".into())));
+    assert_eq!(desk.state().downloading[&Package::Speech], 0.);
+    assert!(desk.state().download_failed.is_empty());
+    desk.downloads(Progress::Failed("no network".into()));
+    assert!(desk.state().download_failed.contains(&Package::Speech));
+    desk.act(Action::Download(Package::Speech));
+    assert_eq!(desk.world().downloads.len(), 3);
 
     desk.get_models();
-    desk.send(Input::Download { model: SPEECH_MODEL.into(), progress: Progress::Done });
+    desk.downloads(Progress::Done);
     assert_eq!(desk.state().modes[&Mode::Talk], Now::Ready);
     // Steno may not control other apps yet, and still the text can be copied.
     desk.play().place = Some(Err(Why::NoPermission));
@@ -1192,7 +1177,7 @@ fn quitting_keeps_the_last_words_and_a_text_on_its_way_lands() {
     desk.press();
     desk.talk("we meet");
     let id = desk.world().recording.unwrap();
-    desk.send(Input::Quit);
+    desk.send(Input::Quit { loses: false });
     assert!(!desk.engine.as_ref().unwrap().has_left(desk.now), "the last sound still comes");
     desk.send(Input::Sound(id, microphone::Event::Audio(Chunk { at: 12_800, samples: say("again") })));
     desk.send(Input::Stopped(id));
@@ -1203,7 +1188,7 @@ fn quitting_keeps_the_last_words_and_a_text_on_its_way_lands() {
 
     desk.play().writes = None;
     desk.dictate("at ten");
-    desk.send(Input::Quit);
+    desk.send(Input::Quit { loses: false });
     assert!(!desk.engine.as_ref().unwrap().has_left(desk.now), "the clipboard isn't back yet");
     desk.comes_up(Ok(()));
     assert!(desk.engine.as_ref().unwrap().has_left(desk.now));
@@ -1212,7 +1197,7 @@ fn quitting_keeps_the_last_words_and_a_text_on_its_way_lands() {
     let mut desk = Desk::new();
     desk.play().writes = None;
     desk.dictate("at ten");
-    desk.send(Input::Quit);
+    desk.send(Input::Quit { loses: false });
     assert!(desk.engine.as_ref().unwrap().has_left(desk.now + LEAVING));
 }
 
@@ -1257,7 +1242,7 @@ fn another_try_never_takes_words_away() {
     let save = |desk: &Desk, raw: &str| {
         let store = Store::open(&desk.store, &*desk.keys).unwrap();
         store.save_dictation(id, raw, raw).unwrap();
-        store.set_setting(INCOMPLETE, &BTreeSet::from([id.0])).unwrap();
+        store.set_setting(INCOMPLETE, &BTreeMap::from([(id.0, count_words(raw))])).unwrap();
     };
     let longer = "we meet at ten on friday with the team";
     save(&desk, longer);
@@ -1277,4 +1262,215 @@ fn another_try_never_takes_words_away() {
     let stored = desk.stored().remove(0);
     assert_eq!(stored.raw, "we");
     assert!(stored.cleaned.starts_with("we meet") && desk.home()[0].0 == stored.cleaned, "{}", stored.cleaned);
+}
+
+#[test]
+fn a_long_text_replacement_doesnt_beat_more_words() {
+    let mut desk = Desk::new();
+    let address = "Voorbeeldstraat 12, 1234 AB Utrecht, the Netherlands";
+    desk.act(Action::SavePair(Pairs::Replacements, None, "my address".into(), address.into()));
+    desk.press();
+    desk.talk("my address ...");
+    desk.play().helper = Part::Fails;
+    desk.talk("on friday at ten");
+    desk.release();
+    assert_eq!(desk.home(), [(address, false)]);
+    desk.restart();
+    assert_eq!(desk.home(), [(&format!("{address} on friday at ten")[..], false)]);
+
+    // A fuller text that went beside the old one isn't lost to a shorter one either.
+    let mut desk = Desk::new();
+    desk.dictate("we meet on friday");
+    let id = desk.stored()[0].id;
+    let store = Store::open(&desk.store, &*desk.keys).unwrap();
+    store.save_dictation(id, "we", "we meet at ten on friday with the team").unwrap();
+    store.set_setting(INCOMPLETE, &BTreeMap::from([(id.0, 9)])).unwrap();
+    drop(store);
+    desk.restart();
+    assert_eq!(desk.stored()[0].cleaned, "we meet at ten on friday with the team");
+}
+
+fn call_entry(desk: &Desk, title: &str) -> (steno_store::CallId, Option<Entry>) {
+    let store = desk.engine.as_ref().unwrap().store.as_ref().unwrap();
+    let call = store.start_call(title, SystemTime::now()).unwrap();
+    let running = calls::entry(store, call).unwrap();
+    assert!(running.is_none(), "a Call that runs has another place on Home");
+    store.stop_call(call, SystemTime::now()).unwrap();
+    store.complete_call(call).unwrap();
+    (call, calls::entry(store, call).unwrap())
+}
+
+#[test]
+fn calls_are_on_home_and_can_be_deleted_and_brought_back() {
+    let mut desk = Desk::new();
+    desk.dictate("we meet");
+    let (call, entry) = call_entry(&desk, "Garden plans");
+    let id = entry.unwrap().id;
+    desk.send(Input::CallSaved(call));
+    let titles = |desk: &Desk| {
+        let calls = desk.state().history.iter().filter_map(|entry| match &entry.kind {
+            Kind::Call { title, .. } => Some(title.clone()),
+            Kind::Dictated { .. } => None,
+        });
+        calls.collect::<Vec<_>>()
+    };
+    assert_eq!((titles(&desk), desk.state().history.len()), (vec!["Garden plans".to_owned()], 2));
+    desk.act(Action::DeleteEntry(id));
+    assert!(titles(&desk).is_empty());
+    // Something changed in it meanwhile, but the owner deleted it.
+    desk.send(Input::CallSaved(call));
+    assert!(titles(&desk).is_empty());
+    desk.act(Action::Undo);
+    assert_eq!(titles(&desk).len(), 1);
+
+    // Once Undo is over it is really gone, and nobody works on it any more.
+    desk.act(Action::DeleteEntry(id));
+    desk.act(Action::Forget);
+    assert!(desk.world().calls.iter().any(|input| matches!(input, calls::Input::Deleted(gone) if *gone == [call])));
+    desk.restart();
+    assert!(titles(&desk).is_empty() && desk.state().history.len() == 1);
+    // Quitting is the end of Undo too.
+    let (_, entry) = call_entry(&desk, "Rehearsal");
+    desk.restart();
+    desk.act(Action::DeleteEntry(entry.unwrap().id));
+    desk.engine.take().unwrap().quit();
+    desk.start();
+    assert!(titles(&desk).is_empty());
+}
+
+#[test]
+fn the_engine_of_calls_hears_what_changes_for_it() {
+    let mut desk = Desk::new();
+    let told = |desk: &Desk| {
+        let settings =
+            |input: &calls::Input| if let calls::Input::Settings(new) = input { Some(new.clone()) } else { None };
+        desk.world().calls.iter().filter_map(settings).collect::<Vec<_>>()
+    };
+    desk.dictate("we meet");
+    assert!(told(&desk).is_empty(), "nothing changed for a Call");
+    desk.act(Action::SetDrafts(Some(Service::Codex)));
+    desk.act(Action::Set(Switch::Hide(Detail::Names), true));
+    let all = told(&desk);
+    assert_eq!((all.len(), &all[0].drafts), (2, &Some(calls::TextModel::Codex)));
+    assert!(all[1].hides.contains(&Hidden::Name) && all[1].hides.contains(&Hidden::Key));
+    desk.act(Action::Call(calls::Wish::Stop));
+    assert!(matches!(desk.world().calls.last(), Some(calls::Input::Wish(calls::Wish::Stop))));
+
+    // Only a Call brings Steno back after a crash.
+    assert!(!desk.world().is_guarded);
+    desk.send(Input::Call(Some(crate::demo::call_now())));
+    assert!(desk.world().is_guarded);
+    desk.send(Input::Call(None));
+    assert!(!desk.world().is_guarded);
+
+    // Steno waits for its Calls when it quits, also when they can't even say why it takes so long.
+    let has_left = |desk: &Desk, later: u32| desk.engine.as_ref().unwrap().has_left(desk.now + LEAVING * later);
+    desk.play().is_calls_stuck = true;
+    desk.send(Input::Quit { loses: false });
+    desk.wait(2 * LEAVING.as_millis() as u64);
+    assert!(!has_left(&desk, 0), "it goes without its Calls");
+    // Not when the owner gave up what isn't saved.
+    desk.send(Input::Quit { loses: true });
+    assert!(!has_left(&desk, 0) && has_left(&desk, 1));
+    desk.play().is_calls_stuck = false;
+
+    // Steno waits for the last sound of a Call when it quits. When the disk doesn't take it, the owner says what happens.
+    desk.play().unsaved = Some(CallId(1));
+    desk.send(Input::Quit { loses: false });
+    assert!(!desk.engine.as_ref().unwrap().has_left(desk.now + LEAVING * 9), "it throws the sound away");
+    assert_eq!(desk.world().asks, Some(CallId(1)));
+    desk.send(Input::Quit { loses: true });
+    assert!(desk.engine.as_ref().unwrap().has_left(desk.now));
+}
+
+#[test]
+fn downloads_go_one_after_another() {
+    let mut desk = Desk::empty();
+    desk.start();
+    // What Talk needs comes first.
+    assert_eq!(desk.world().downloads, [(1, Package::Speech)]);
+    desk.act(Action::Download(Package::Notes));
+    assert_eq!(desk.world().downloads.len(), 1);
+    desk.get(Package::Speech);
+    desk.send(Input::Download { number: 1, package: Package::Speech, progress: Progress::Done });
+    assert_eq!(desk.world().downloads.last(), Some(&(2, Package::Speakers)));
+    assert_eq!(desk.state().modes[&Mode::Talk], Now::Ready);
+    // One that waits can be taken out, and the one that runs goes on.
+    desk.act(Action::StopDownload(Package::Notes));
+    assert_eq!(desk.world().downloads.len(), 2);
+    desk.act(Action::Download(Package::Notes));
+    let failed = Progress::Failed("no network".into());
+    desk.send(Input::Download { number: 2, package: Package::Speakers, progress: failed });
+    assert_eq!(desk.world().downloads.last(), Some(&(3, Package::Notes)));
+    assert!(desk.state().download_failed.contains(&Package::Speakers));
+}
+
+#[test]
+fn an_older_version_gets_calls_turned_on() {
+    let mut desk = Desk::new();
+    desk.act(Action::Set(Switch::CleanUp, false));
+    {
+        let store = Store::open(&desk.store, &*desk.keys).unwrap();
+        let mut saved: serde_json::Value = store.setting("app").unwrap().unwrap();
+        saved.as_object_mut().unwrap().remove("knows_calls");
+        saved["on"].as_array_mut().unwrap().retain(|switch| switch["Mode"] != "Call");
+        store.set_setting("app", &saved).unwrap();
+    }
+    desk.restart();
+    assert!(desk.state().is_on(Switch::Mode(Mode::Call)) && !desk.state().is_on(Switch::CleanUp));
+    // The owner's own no stays.
+    desk.act(Action::Set(Switch::Mode(Mode::Call), false));
+    desk.restart();
+    assert!(!desk.state().is_on(Switch::Mode(Mode::Call)));
+}
+
+/// The last pass over the Notes goes on right after a start, so their model has to be known by then.
+#[test]
+fn a_call_that_goes_on_after_a_start_has_its_models() {
+    let mut desk = Desk::empty();
+    desk.get_models();
+    desk.get(Package::Notes);
+    desk.start();
+    let settings = desk.world().calls_settings.as_ref().expect("Calls run");
+    assert!(settings.notes.is_some());
+}
+
+/// `version_7` is a store that `4166440` made, the version that the owner has. Of its three dictations, the second misses a
+/// part of its text and the third died before it had any.
+#[test]
+fn the_store_of_an_earlier_version_goes_on_without_a_loss() {
+    let mut desk = Desk::empty();
+    desk.get_models();
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine/tests/version_7");
+    let recordings = desk.store.join("store/recordings");
+    fs::create_dir_all(&recordings).unwrap();
+    fs::create_dir_all(desk.folder.path().join("keys")).unwrap();
+    fs::copy(old.join("key"), desk.folder.path().join("keys/2e7f16c898ea7db68ad4ee800c50eefd")).unwrap();
+    fs::copy(old.join("steno.db"), desk.store.join("store/steno.db")).unwrap();
+    for sound in fs::read_dir(old.join("recordings")).unwrap() {
+        let sound = sound.unwrap();
+        fs::copy(sound.path(), recordings.join(sound.file_name())).unwrap();
+    }
+    desk.start();
+    desk.wait(5_000);
+    let texts = |desk: &Desk| desk.world().state.history.iter().map(|entry| entry.raw.clone()).collect::<BTreeSet<_>>();
+    let expected = BTreeSet::from(["we meet on friday".to_owned(), "at ten".to_owned()]);
+    assert_eq!((texts(&desk), desk.world().state.history.len()), (expected.clone(), 3));
+    let store = Store::open(&desk.store, &*desk.keys).unwrap();
+    assert_eq!(store.setting::<BTreeMap<i64, usize>>(INCOMPLETE).unwrap(), Some(BTreeMap::new()));
+    assert_eq!(store.setting::<BTreeSet<i64>>(INCOMPLETE_ONCE).unwrap(), Some(BTreeSet::new()));
+    desk.restart();
+    assert_eq!(texts(&desk), expected);
+}
+
+#[test]
+fn whatever_the_key_meant_is_said_at_once() {
+    let mut desk = Desk::new();
+    desk.press();
+    desk.talk("we meet");
+    desk.release();
+    desk.wait(5_000);
+    desk.engine.as_mut().unwrap().world.microphone = Some(steno_mac::Error::NoMicrophonePermission);
+    desk.press();
+    assert_eq!(desk.world().known_keys, [true, false]);
 }

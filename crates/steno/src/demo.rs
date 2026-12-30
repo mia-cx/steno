@@ -1,12 +1,19 @@
 //! Made-up data and answers, to look at the app without its Engine. Nothing here touches the Mac.
+pub mod calls;
+
 use crate::{
-    engine::{SPEECH_MODEL, new_installation},
-    models,
+    engine::new_installation,
+    models::{self, Package},
     state::*,
 };
 use gpui_kit::{App, Entity};
 use jiff::{ToSpan, ZonedDateTime, civil::time};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+use steno_core::call::Phase;
+use steno_store::CallId;
 
 pub fn state() -> State {
     use Switch::*;
@@ -17,7 +24,8 @@ pub fn state() -> State {
         set: set.iter().copied().collect(),
     };
     let dictated = |app: &str, inserted| Kind::Dictated { app: app.into(), inserted };
-    let call = |title: &str, minutes, speakers: &[&str]| Kind::Call {
+    let call = |id, title: &str, minutes, speakers: &[&str]| Kind::Call {
+        id: CallId(id),
         title: title.into(),
         minutes,
         speakers: speakers.iter().map(|name| name.to_string()).collect(),
@@ -43,7 +51,7 @@ pub fn state() -> State {
             0,
             11,
             0,
-            call("Garden plans", 42, &["Noor", "Sam", "You"]),
+            call(1, "Garden plans", 42, &["Noor", "Sam", "You"]),
             "Noor: so if we uh if we put the beds along the wall we keep the path free\nSam: yeah and the and the compost goes behind the shed\nYou: then I'll order wood for three beds",
             Some(
                 "Noor: If we put the beds along the wall, we keep the path free.\nSam: And the compost goes behind the shed.\nYou: Then I'll order wood for three beds.",
@@ -72,7 +80,7 @@ pub fn state() -> State {
             6,
             13,
             30,
-            call("Rehearsal", 7, &["Speaker 1", "Speaker 2"]),
+            call(2, "Rehearsal", 7, &["Speaker 1", "Speaker 2"]),
             "Speaker 1: again from the bridge\nSpeaker 2: okay but uh slower this time",
             Some("Speaker 1: Again from the bridge.\nSpeaker 2: Okay, but slower this time."),
         ),
@@ -128,23 +136,37 @@ pub fn state() -> State {
         ].into(),
         deleted: None,
         memory: 16,
-        downloaded: chosen.values().cloned().collect(),
-        downloading: [("Cohere Transcribe 2.0 Nano".to_string(), 0.42)].into(),
+        downloaded: Package::ALL.into(),
         chosen,
         server: Server::Automatic,
         about_me: "I write short messages, in Dutch with friends and in English at work.".into(),
         call_folder: None,
+        call_apps: [("com.microsoft.teams2", "Teams", true), ("com.apple.Safari", "Safari", false)]
+            .map(|(id, name, is_in_call)| CallApp { id: id.into(), name: name.into(), is_in_call })
+            .into(),
+        drafts: Some(Service::ClaudeCode),
         keep: [(Kept::DictatedText, 90), (Kept::DictatedSound, 7), (Kept::CallSound, 30), (Kept::Writing, 90)].into(),
         stored_bytes: 48_300_000,
         ..State::default()
     }
 }
 
-/// A new installation: nothing allowed, said or saved yet.
-/// While the speech model comes in.
+/// A Call that has recorded for some minutes.
+pub fn call_now() -> crate::calls::Now {
+    crate::calls::Now {
+        id: CallId(3),
+        title: "Teams".into(),
+        started_at: SystemTime::now() - Duration::from_secs(12 * 60 + 41),
+        phase: Phase::Recording,
+        muted_by: None,
+        offers_mute: true,
+    }
+}
+
+/// A new installation, while the speech model comes in.
 pub fn first_start() -> State {
     let mut state = new_installation(24);
-    state.downloading.insert(SPEECH_MODEL.into(), 0.4);
+    state.downloading.insert(Package::Speech, 0.4);
     state
 }
 
@@ -167,6 +189,9 @@ pub fn bar(name: &str) -> Option<Bar> {
 
 /// Answers an action the way the Engine would, without doing anything.
 pub fn answer(state: &Entity<State>, shown: &Entity<Shown>, action: Action, cx: &mut App) {
+    if let Action::Call(wish) = action {
+        return calls::answer(state, wish, cx);
+    }
     if matches!(action, Action::CloseBar | Action::Correct(_)) {
         shown.update(cx, |shown, cx| {
             shown.bar = None;
@@ -180,20 +205,20 @@ pub fn answer(state: &Entity<State>, shown: &Entity<Shown>, action: Action, cx: 
         state.apply(action.clone());
         cx.notify();
     });
-    if let Action::Download(model) = action {
+    if let Action::Download(package) = action {
         let state = state.downgrade();
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
                 let running = state.update(cx, |state, cx| {
                     cx.notify();
-                    let Some(done) = state.downloading.get_mut(&model) else { return false };
+                    let Some(done) = state.downloading.get_mut(&package) else { return false };
                     *done += 0.04;
                     if *done < 1. {
                         return true;
                     }
-                    state.downloading.remove(&model);
-                    state.downloaded.insert(model.clone());
+                    state.downloading.remove(&package);
+                    state.downloaded.insert(package);
                     false
                 });
                 if !running.unwrap_or(false) {

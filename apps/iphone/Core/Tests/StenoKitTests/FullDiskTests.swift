@@ -20,6 +20,32 @@ private func disk(isFull: Bool) {
     }
 }
 
+/// Proves that a Memo that is deleted before its last sound could be written doesn't hold up the next one.
+@Test func aDeletedMemoHoldsNothingUp() async {
+    await #expect(processExitsWith: .success) { try await deleteAfterAFailedStop() }
+}
+
+@MainActor private func deleteAfterAFailedStop() async throws {
+    let world = World(MadeUpSpeech(Room(words: [(" one", 0.5, 0.9)])))
+    // Long enough to delete it in between.
+    world.retry = .seconds(1)
+    let desk = try await world.start()
+    try await desk.startMemo(id: "a1", to: .otherApp)
+    world.microphone.hear(0, 1.5)
+    try await Task.sleep(for: .milliseconds(200))
+    disk(isFull: true)
+    await desk.stop()
+    disk(isFull: false)
+    precondition(desk.problem != nil, "the stop failed")
+    await desk.delete(try #require(desk.entries.first))
+
+    try await desk.startMemo(id: "a2", to: .otherApp)
+    world.microphone.hear(0, 1.5)
+    await desk.stop()
+    await eventually("the next Memo is finished") { desk.memos.first?.isFinished == true }
+    #expect(desk.memos.map(\.id) == ["a2"] && desk.memos.first?.raw == "one")
+}
+
 private enum Moment: CaseIterable {
     case start, sound, phoneCall, stop, words, cleaning, delivery
 }

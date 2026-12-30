@@ -2,7 +2,7 @@
 use super::Main;
 use crate::{
     look::{app_icon, choice, field, push, symbol, toggle},
-    state::{Action, AppRule, AppSwitch, Mode, ModelTrouble, Server, Switch},
+    state::{Action, AppRule, AppSwitch, Mode, ModelTrouble, Server, Service, Switch},
 };
 use gpui_kit::*;
 
@@ -34,13 +34,32 @@ impl Main {
         let (has_call, has_tab) = (!state.later.contains(&Mode::Call), !state.later.contains(&Mode::Tab));
         if has_call {
             let remind = self.switch("Remind me to tell people about the recording", "", Switch::RemindInCall, cx);
-            sections.push(look.section("Call", [remind, self.call_folder(cx)]));
+            sections.push(look.section("Call", [remind, self.sentence(), self.drafts(cx), self.call_folder(cx)]));
         }
         if has_call || has_tab {
             sections.push(look.section("Text Models", [self.server(cx)]));
         }
         sections.push(self.apps(cx));
         self.sections(sections)
+    }
+
+    fn sentence(&self) -> AnyElement {
+        let field = field(&self.sentence, "What I tell people");
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(self.look.headline("What I tell people"))
+            .child(field)
+            .into_any_element()
+    }
+
+    fn drafts(&self, cx: &App) -> AnyElement {
+        let name = |service: Option<Service>| service.map_or("Nothing", Service::name);
+        let options = [None, Some(Service::ClaudeCode), Some(Service::Codex)]
+            .map(|service| (name(service).to_string(), Action::SetDrafts(service)));
+        let choice = choice("Write drafts with", name(self.state(cx).drafts), &self.steno, options.into());
+        self.look.row("Write drafts with", "", [choice]).into_any_element()
     }
 
     fn call_folder(&self, cx: &mut Context<Self>) -> AnyElement {

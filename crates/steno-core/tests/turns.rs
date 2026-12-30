@@ -186,6 +186,17 @@ fn words_that_a_crashed_model_gives_again_come_once() {
 }
 
 #[test]
+fn a_new_word_isnt_a_repeat_when_a_crash_took_the_sound_of_the_old_one() {
+    // "two" was stored, but the crash took the last second of the sound before it was on the disk.
+    let stored = [turn(0, 0, 1.0, 1.8, "One two")];
+    let mut turns = Turns::one_person(MIC).resume(&stored, Checkpoint { moment: 0, words: 2 });
+    let mut after = Transcript::default();
+    after.apply(turns.hear_words(&[token("▁One", 1.0, 1.4), token("▁three", 9.0, 9.4)], at(12.0)));
+    after.apply(turns.finish());
+    assert_eq!(after.turns, [turn(1, 0, 9.0, 9.4, "three")]);
+}
+
+#[test]
 fn after_a_crash_a_word_that_overlaps_a_stored_turn_keeps_its_own_speaker() {
     // Bob begins while Ann's last word still sounds, and his first word waits for its Speaker when the app crashes.
     let voices = [voice(0, 0.85, 3.85), voice(0, 7.85, 8.07), voice(1, 8.07, 8.3)];
@@ -367,4 +378,77 @@ fn a_pause_counts_once_and_only_after_somebody_spoke() {
     let voices = [0.1, 0.1, 0.1, 0.1, 0.9, 0.1, 0.1, 0.4, 0.1, 0.1, 0.1, 0.1, 0.9, 0.1, 0.1, 0.1];
     let heard: Vec<usize> = (0..voices.len()).filter(|i| pauses.hear(voices[*i], 4096)).collect();
     assert_eq!(heard, [10, 15]);
+}
+
+/// Two people talk before the voices model is there. One Speaker for both would be a guess that stays.
+#[test]
+fn after_a_pause_the_next_voice_is_heard_from_its_first_moment() {
+    let mut turns = Turns::new(MIC);
+    let mut all = Transcript::default();
+    let mut apply = |update| all.apply(update);
+    apply(turns.hear_voices(&[voice(0, 0.4, 1.4)], at(1.5)));
+    apply(turns.hear_words(&[token("▁We", 0.5, 0.8), token("▁meet", 0.9, 1.3)], at(1.5)));
+    apply(turns.finish());
+    // Half a second later, somebody else begins at once.
+    apply(turns.restart_words(at(2.0)));
+    turns.restart_voices(at(2.0));
+    apply(turns.hear_voices(&[voice(0, 2.0, 4.0)], at(5.0)));
+    apply(turns.hear_words(&[token("▁At", 2.1, 2.4), token("▁ten", 2.5, 2.9)], at(5.0)));
+    let said: Vec<_> = all.turns.iter().map(|turn| (turn.speaker.number, turn.text.as_str())).collect();
+    assert_eq!(said, [(0, "We meet"), (1, "At ten")]);
+}
+
+/// A crash took the sound of a word that is in a turn already. What comes after a pause is no repeat of it.
+#[test]
+fn after_a_pause_no_word_is_a_repeat() {
+    let known = [turn(0, 0, 0.5, 1.3, "We meet")];
+    let mut turns = Turns::one_person(MIC).resume(&known, Checkpoint { moment: 0, words: 2 });
+    let mut words = Vec::new();
+    let mut take = |update: Update| {
+        words.extend(update.changes.into_iter().filter_map(|change| match change {
+            TurnChange::Started(turn) => Some(turn.text),
+            _ => None,
+        }));
+    };
+    take(turns.restart_words(0));
+    take(turns.hear_words(&[token("▁We", 0.5, 0.8)], at(1.0)));
+    take(turns.finish());
+    take(turns.restart_words(at(1.5)));
+    take(turns.hear_words(&[token("▁At", 1.6, 1.9)], at(4.0)));
+    assert_eq!(words, ["At"]);
+}
+
+#[test]
+fn a_model_that_breaks_off_leaves_only_words_that_are_certain() {
+    let mut turns = Turns::new(MIC);
+    let mut all = Transcript::default();
+    all.apply(turns.hear_voices(&[voice(0, 0.4, 1.4)], at(1.5)));
+    all.apply(turns.hear_words(&[token("▁We", 0.5, 0.8), token("▁meet", 0.9, 1.3), token("▁on", 1.4, 1.5)], at(1.5)));
+    all.apply(turns.hear_words(&[token("▁fri", 1.5, 1.6)], at(1.6)));
+    let update = turns.break_off();
+    assert_eq!((update.pending.as_str(), update.resume_from), ("", Checkpoint { moment: 0, words: 3 }));
+    all.apply(update);
+    assert_eq!(all.turns.iter().map(|turn| turn.text.as_str()).collect::<Vec<_>>(), ["We meet on"]);
+    assert!(all.growing.is_none());
+}
+
+#[test]
+fn without_a_voices_model_it_stays_open_who_speaks() {
+    const TENTH: u64 = steno_core::SAMPLE_RATE as u64 / 10;
+    let source = SourceId(3);
+    let word = |text: &str, tenth: u64| Token { text: text.into(), start: tenth * TENTH, end: (tenth + 3) * TENTH };
+    let mut turns = Turns::new(source);
+    let mut transcript = Transcript::default();
+    turns.leave_open(true);
+    transcript.apply(turns.hear_words(&[word(" we", 1), word(" meet", 5)], 40 * TENTH));
+    transcript.apply(turns.hear_voices(&[], 40 * TENTH));
+    turns.leave_open(false);
+    transcript.apply(turns.hear_words(&[word(" on", 50), word(" friday", 55)], 90 * TENTH));
+    let voice = Activity { voice: 2, start: 48 * TENTH, end: 60 * TENTH, level: 1. };
+    transcript.apply(turns.hear_voices(&[voice], 90 * TENTH));
+    let mut again = Turns::new(source).resume(&transcript.turns, turns.hear_words(&[], 90 * TENTH).resume_from);
+    again.leave_open(true);
+    transcript.apply(again.hear_words(&[word(" at", 120), word(" ten", 125)], 160 * TENTH));
+    let said: Vec<_> = transcript.turns.iter().map(|turn| (turn.speaker.number, turn.text.as_str())).collect();
+    assert_eq!(said, [(SpeakerId::OPEN, "we meet"), (0, "on friday"), (SpeakerId::OPEN, "at ten")]);
 }

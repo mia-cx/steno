@@ -9,6 +9,9 @@ use crate::{
     voices::{NotHeardYet, Person, Voices},
 };
 
+/// Stands for everybody while nobody is told apart.
+const ANYBODY: Person = SpeakerId::OPEN;
+
 const SECOND: u64 = SAMPLE_RATE as u64;
 /// A word ends where the next one starts, also after a silence, so a longer one says nothing about who spoke.
 const LONGEST_WORD: u64 = SECOND * 6 / 10;
@@ -28,6 +31,8 @@ const SILENCE: u64 = SECOND * 3 / 2;
 pub struct Turns {
     source: SourceId,
     is_one_person: bool,
+    /// No voices model listens, so it stays open who says something.
+    is_open_who: bool,
     /// Words that aren't in a turn yet.
     waiting: VecDeque<Word>,
     /// Whether the last waiting word can still get more tokens.
@@ -46,6 +51,8 @@ pub struct Turns {
     words_in_turns: u64,
     /// How many of the next words are in a turn already, because their audio is heard once more.
     repeats: u64,
+    /// Where the last word in a turn ends. A repeat isn't later than that.
+    last_end: u64,
     /// The turn that can still grow, and when its last word ended.
     turn: Option<(TurnId, u64)>,
     turn_count: u32,
@@ -72,6 +79,7 @@ impl Turns {
         Self {
             source,
             is_one_person: false,
+            is_open_who: false,
             waiting: VecDeque::new(),
             is_open: false,
             words_heard: 0,
@@ -81,6 +89,7 @@ impl Turns {
             starts: VecDeque::from([Start { moment: 0, first_word: 0 }]),
             words_in_turns: 0,
             repeats: 0,
+            last_end: 0,
             turn: None,
             turn_count: 0,
         }
@@ -89,6 +98,12 @@ impl Turns {
     /// For a Source with one person. It gives them every word, without a voices model.
     pub fn one_person(source: SourceId) -> Self {
         Self { is_one_person: true, ..Self::new(source) }
+    }
+
+    /// While this is on, there is no voices model, and the new turns have an [open](SpeakerId::OPEN) Speaker. One name for
+    /// several people would be a guess, and it would stay.
+    pub fn leave_open(&mut self, is_open: bool) {
+        self.is_open_who = is_open && !self.is_one_person;
     }
 
     /// Goes on with a recording after the app itself stopped. `turns` are the stored ones of this Source, with the Speakers
@@ -103,7 +118,8 @@ impl Turns {
     /// after a few words only or when they talked through somebody else, becomes a new Speaker.
     pub fn resume(mut self, turns: &[Turn], resume_from: Checkpoint) -> Self {
         // Every stored Speaker is the person with the same number.
-        let speaker_count = turns.iter().map(|turn| turn.speaker.number + 1).max().unwrap_or(0);
+        let known = turns.iter().filter(|turn| !turn.speaker.is_open());
+        let speaker_count = known.clone().map(|turn| turn.speaker.number + 1).max().unwrap_or(0);
         self.speakers = (0..speaker_count).collect();
         if let Some(last) = turns.iter().max_by_key(|turn| turn.id.number) {
             self.turn_count = last.id.number + 1;
@@ -111,14 +127,13 @@ impl Turns {
         }
         let Checkpoint { moment, words } = resume_from;
         let last_end = turns.iter().map(|turn| turn.end).max().unwrap_or(0);
-        let talked = turns
-            .iter()
+        let talked = known
             .map(|turn| (turn.speaker.number, turn.start.saturating_sub(LATENESS), turn.end.saturating_sub(LATENESS)));
         self.voices = Voices::resume(talked, speaker_count, moment.max(last_end.saturating_sub(LATENESS)));
         self.voices.restart(moment);
         self.words_heard = moment;
         self.starts = VecDeque::from([Start { moment, first_word: 0 }]);
-        (self.words_in_turns, self.repeats) = (words, words);
+        (self.words_in_turns, self.repeats, self.last_end) = (words, words, last_end);
         self
     }
 
@@ -183,12 +198,25 @@ impl Turns {
         self.voices.restart(from);
     }
 
-    /// Finishes the last turn, when both models have heard everything.
-    pub fn finish(mut self) -> Update {
+    /// Finishes the last turn, when both models have heard everything until now. They can start afresh after it.
+    pub fn finish(&mut self) -> Update {
         self.is_open = false;
         let mut update = self.settle(true);
-        update.changes.extend(self.turn.map(|(id, _)| TurnChange::Finished(id)));
+        update.changes.extend(self.turn.take().map(|(id, _)| TurnChange::Finished(id)));
+        self.repeats = 0;
         update
+    }
+
+    /// Finishes the last turn when the models broke off. The words that wait could still change, or get another Speaker, so
+    /// they stay out. They come again from the last checkpoint.
+    pub fn break_off(self) -> Update {
+        let changes = self.turn.iter().map(|(id, _)| TurnChange::Finished(*id)).collect();
+        Update { changes, pending: String::new(), resume_from: self.checkpoint() }
+    }
+
+    fn checkpoint(&self) -> Checkpoint {
+        let Start { moment, first_word } = self.starts[0];
+        Checkpoint { moment, words: self.words_in_turns - first_word }
     }
 
     /// Moves the words whose Speaker is known into turns, and forgets the voices that no word needs any more.
@@ -200,6 +228,10 @@ impl Turns {
         while let Some(word) = self.waiting.front() {
             let start = word.start;
             let is_open = self.is_open && self.waiting.len() == 1;
+            if start >= self.last_end + SILENCE {
+                // The sound of the other repeats is gone. A crash can take the last second of it, with words from there.
+                self.repeats = 0;
+            }
             if !is_open && self.repeats > 0 {
                 self.waiting.pop_front();
                 self.repeats -= 1;
@@ -227,11 +259,9 @@ impl Turns {
         while self.starts.get(1).is_some_and(is_reached) {
             self.starts.pop_front();
         }
-        let Start { moment, first_word } = self.starts[0];
-        let resume_from = Checkpoint { moment, words: self.words_in_turns - first_word };
         let pending = self.waiting.iter().skip(self.repeats as usize).filter(|word| !word.text.is_empty());
         let pending: Vec<&str> = pending.map(|word| word.text.as_str()).collect();
-        Update { changes, pending: pending.join(" "), resume_from }
+        Update { changes, pending: pending.join(" "), resume_from: self.checkpoint() }
     }
 
     /// Finishes the turn when the next word can't come before this moment, and that is too long after the last one.
@@ -245,6 +275,7 @@ impl Turns {
         if text.is_empty() {
             return;
         }
+        self.last_end = end;
         let is_same_person = std::mem::replace(&mut self.last_person, person) == person;
         if let Some((id, last_end)) = &mut self.turn {
             if is_same_person {
@@ -254,11 +285,15 @@ impl Turns {
             }
             changes.push(TurnChange::Finished(*id));
         }
-        let number = self.speakers.iter().position(|known| *known == person).unwrap_or_else(|| {
+        let known = self.speakers.iter().position(|known| *known == person);
+        let number = known.map(|number| number as u32).unwrap_or_else(|| {
+            if person == ANYBODY {
+                return SpeakerId::OPEN;
+            }
             self.speakers.push(person);
-            self.speakers.len() - 1
+            self.speakers.len() as u32 - 1
         });
-        let speaker = SpeakerId { source: self.source, number: number as u32 };
+        let speaker = SpeakerId { source: self.source, number };
         let id = TurnId { source: self.source, number: self.turn_count };
         changes.push(TurnChange::Started(Turn { id, speaker, start, end, text }));
         self.turn = Some((id, end));
@@ -267,6 +302,9 @@ impl Turns {
 
     /// Who talks most during a word, or else the nearest voice around it, or else whoever spoke last.
     fn person_of(&self, word: &Word, is_final: bool) -> Result<Person, NotHeardYet> {
+        if self.is_open_who {
+            return Ok(ANYBODY);
+        }
         if !self.is_one_person {
             let end = word.end.min(word.start + LONGEST_WORD);
             for margin in (0..=SEARCH).step_by(SEARCH_STEP) {

@@ -17,6 +17,7 @@
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
+    ops::Range,
     sync::{Arc, PoisonError},
 };
 
@@ -58,6 +59,14 @@ pub struct Piece {
 }
 
 impl Piece {
+    /// What it holds from this moment on.
+    fn after(mut self, moment: u64) -> Option<Self> {
+        let before = moment.saturating_sub(self.start).min(self.samples.len() as u64);
+        self.samples.drain(..before as usize);
+        self.start += before;
+        (!self.samples.is_empty()).then_some(self)
+    }
+
     pub(crate) fn end(&self) -> u64 {
         self.start + self.samples.len() as u64
     }
@@ -265,17 +274,34 @@ impl Listener {
 
     /// Everything from this moment on. A damaged piece gives an error, and those after it still come.
     pub fn pieces_from(&mut self, moment: u64) -> impl Iterator<Item = Result<Piece>> {
-        (self.piece_at(moment)..self.saved.count).map(|index| self.pieces.read(index)).filter_map(move |piece| {
-            match piece {
-                Ok(mut piece) => {
-                    let before = moment.saturating_sub(piece.start).min(piece.samples.len() as u64);
-                    piece.samples.drain(..before as usize);
-                    piece.start += before;
-                    (!piece.samples.is_empty()).then_some(Ok(piece))
+        let pieces = (self.piece_at(moment)..self.saved.count).map(|index| self.pieces.read(index));
+        pieces.filter_map(move |piece| piece.map(|piece| piece.after(moment)).transpose())
+    }
+
+    /// The same, with the place of what is damaged instead of the error. A damaged piece doesn't say where it was. One alone
+    /// follows on the good one before it. Several can have a gap between them, so they are all that lies between good ones.
+    pub fn sound_from(&mut self, moment: u64) -> impl Iterator<Item = std::result::Result<Piece, Range<u64>>> {
+        let (end, mut known, mut count) = (self.saved.end, 0, 0);
+        let pieces = (self.piece_at(moment)..self.saved.count).map(|index| self.pieces.read(index).ok());
+        let parts = pieces.map(Some).chain([None]).flat_map(move |piece| {
+            let piece = match piece {
+                Some(None) => {
+                    count += 1;
+                    return [None, None];
                 }
-                damaged => Some(damaged),
-            }
-        })
+                piece => piece.flatten(),
+            };
+            let next = piece.as_ref().map_or(end, |piece| piece.start);
+            let next = match std::mem::take(&mut count) {
+                0 => known,
+                1 => next.min(known + LONGEST as u64),
+                _ => next,
+            };
+            let damaged = known.max(moment)..next;
+            known = piece.as_ref().map_or(end, Piece::end);
+            [(!damaged.is_empty()).then_some(Err(damaged)), piece.and_then(|piece| piece.after(moment)).map(Ok)]
+        });
+        parts.flatten()
     }
 
     /// The last good piece that starts at this moment or before it, or the first one.

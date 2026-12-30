@@ -59,10 +59,26 @@ fn things_go_when_their_time_is_over() {
 }
 
 #[test]
+fn what_tab_learned_goes_by_time_and_all_at_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap();
+    store.add_all_learned([(day(0), "zebra"), (day(10), "giraffe"), (day(20), "penguin")]).unwrap();
+    let words =
+        |store: &Store| store.learned::<String>().unwrap().into_iter().map(|(_, word)| word).collect::<Vec<_>>();
+    store.clear(day(95)).unwrap();
+    assert_eq!(words(&store), ["giraffe", "penguin"]);
+    store.set_keep(&Keep { learned: None, ..Keep::default() }).unwrap();
+    store.clear(day(9_000)).unwrap();
+    assert_eq!(words(&store).len(), 2);
+    store.delete_all_learned().unwrap();
+    assert!(words(&store).is_empty());
+}
+
+#[test]
 fn the_owner_can_keep_everything() {
     let folder = tempfile::tempdir().unwrap();
     let mut store = Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap();
-    let keep = Keep { dictations: None, dictation_audio: None, calls: None, call_audio: None };
+    let keep = Keep { dictations: None, dictation_audio: None, calls: None, call_audio: None, learned: None };
     store.set_keep(&keep).unwrap();
     assert_eq!(store.keep().unwrap(), keep);
     let audio = [dictate(&store, 0, "zebra"), call(&mut store, 0, "penguin").1];

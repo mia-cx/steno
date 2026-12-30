@@ -1,7 +1,10 @@
 //! What was said, newest first: dictated texts and Calls in one list per day.
 use super::Main;
 use crate::{
-    look::{app_icon, push, symbol},
+    call_window::running,
+    calls::Wish,
+    look::{BODY, app_icon, push, symbol},
+    menu::start,
     state::{Action, AppRule, Entry, Kind, Trouble},
 };
 use gpui_kit::{
@@ -28,7 +31,7 @@ impl Main {
         let trouble = state.trouble.map(|trouble| self.trouble(trouble));
         if state.history.is_empty() {
             let nothing = self.nothing("waveform", "Nothing Said Yet", "Hold ⌥Space in any app and talk.");
-            return self.sections(trouble.into_iter().chain([nothing]).collect());
+            return self.sections(trouble.into_iter().chain(self.call(cx)).chain([nothing]).collect());
         }
         let mut shown = 0;
         let mut days: Vec<(Date, Vec<AnyElement>)> = vec![];
@@ -61,7 +64,58 @@ impl Main {
             div().flex().justify_center().child(more)
         });
         let search = div().child(self.search_field());
-        self.sections(trouble.into_iter().chain([search]).chain(sections).chain(nothing).chain(more).collect())
+        self.sections(
+            trouble
+                .into_iter()
+                .chain(self.call(cx))
+                .chain([search])
+                .chain(sections)
+                .chain(nothing)
+                .chain(more)
+                .collect(),
+        )
+    }
+
+    /// The Call that runs, or the way to start one. The likely choice takes one click.
+    fn call(&self, cx: &App) -> Option<Div> {
+        let state = self.state(cx);
+        if let Some(call) = &state.call {
+            let open = push("open call", "Open").on_click(self.sends(Action::Call(Wish::Open(call.id))));
+            let end = push("end call", "End Call").on_click(self.sends(Action::Call(Wish::Stop)));
+            let time = running(call.started_at.elapsed().unwrap_or_default());
+            let time = if call.muted_by.is_some() {
+                format!("Recording, {time}, muted")
+            } else {
+                format!("Recording, {time}")
+            };
+            return Some(self.look.row(call.title.clone(), time, [open, end].map(IntoElement::into_any_element)));
+        }
+        if !state.can_start_call() {
+            return None;
+        }
+        let likely = state.call_apps.first().filter(|app| app.is_in_call);
+        let (steno, apps) = (self.steno.clone(), state.call_apps.clone());
+        let menu =
+            move |menu: component::menu::PopupMenu, _: &mut Window, _: &mut Context<component::menu::PopupMenu>| {
+                let item = |label: String, action: Action| {
+                    let steno = steno.clone();
+                    PopupMenuItem::new(label).on_click(move |_, _, cx| steno.send(action.clone(), cx))
+                };
+                let menu = apps.iter().fold(menu, |menu, app| menu.item(item(app.name.clone(), start(Some(app)))));
+                let menu = if apps.is_empty() { menu } else { menu.separator() };
+                menu.item(item("Only the Microphone".into(), start(None)))
+            };
+        let buttons = div().flex().items_center().gap(px(8.));
+        Some(match likely {
+            Some(app) => buttons
+                .child(
+                    push("start", format!("Start Call with {}", app.name))
+                        .primary()
+                        .on_click(self.sends(start(Some(app)))),
+                )
+                .child(push("other", "Other Call").dropdown_caret(true).dropdown_menu(menu)),
+            None => buttons.child(push("start", "Start Call").dropdown_caret(true).dropdown_menu(menu)),
+        })
     }
 
     fn trouble(&self, trouble: Trouble) -> Div {
@@ -94,9 +148,9 @@ impl Main {
                     app.map_or_else(|| symbol("app.dashed", 28., look.secondary), |app| app_icon(&app.path, 28.));
                 (icon, None, if *inserted { name.into() } else { "Not inserted".to_string() })
             }
-            Kind::Call { title, minutes, speakers } => (
+            Kind::Call { id, title, minutes, speakers } => (
                 symbol("phone.fill", 22., look.secondary),
-                Some(title.clone()),
+                Some((*id, title.clone())),
                 format!("{minutes} min, {}", speakers.join(", ")),
             ),
         };
@@ -150,7 +204,13 @@ impl Main {
                     .flex_1()
                     .min_w_0()
                     .gap(px(3.))
-                    .children(title.map(|title| look.headline(title)))
+                    .children(title.map(|(call, title)| {
+                        let open =
+                            Button::new(("open", id)).text().px_0().h(px(18.)).justify_start().label(title.clone());
+                        let open = open.accessibility_label(format!("Open {title}, {time}")).text_size(px(BODY));
+                        let open = open.font_weight(FontWeight::BOLD).text_color(look.label);
+                        div().flex().child(open.on_click(self.sends(Action::Call(Wish::Open(call)))))
+                    }))
                     .child(div().when(!open, |text| text.line_clamp(3).text_ellipsis()).child(text.clone()))
                     .child(
                         div()
@@ -213,7 +273,7 @@ fn text_of(entry: &Entry, app: Option<&AppRule>) -> String {
     format!("{about} {} {}", entry.raw, entry.cleaned.as_deref().unwrap_or_default()).to_lowercase()
 }
 
-fn day_name(day: Date, today: Date) -> String {
+pub fn day_name(day: Date, today: Date) -> String {
     match day {
         _ if day == today => "Today".into(),
         _ if day == today.saturating_sub(1.day()) => "Yesterday".into(),

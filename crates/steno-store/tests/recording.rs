@@ -1,6 +1,6 @@
 mod common;
 
-use std::fs;
+use std::{fs, ops::Range};
 
 use common::{Keys, SECOND, day, recordings, tone};
 use cpu_time::ThreadTime;
@@ -193,6 +193,15 @@ fn a_moment_is_found_whichever_pieces_are_damaged() {
                 expected.into_iter().filter(|(start, end)| start < end).collect::<Vec<_>>(),
                 "{damaged:06b} from {moment}"
             );
+            // Whatever is neither good nor damaged was never recorded.
+            let place = |piece: &Piece| piece.start..piece.start + piece.samples.len() as u64;
+            let all = listener.sound_from(moment).map(|part| part.map_or_else(|gap| gap, |piece| place(&piece)));
+            let places: Vec<Range<u64>> = all.collect();
+            assert!(places.windows(2).all(|two| two[0].end <= two[1].start), "{places:?}");
+            let is_told = |at: &u64| places.iter().any(|place| place.contains(at));
+            let mut said =
+                sound.iter().flat_map(|(start, end)| (*start..*end).step_by(1_000)).filter(|at| *at >= moment);
+            assert!(said.all(|at| is_told(&at)), "{damaged:06b} from {moment}: {places:?}");
         }
     }
 }

@@ -407,7 +407,7 @@ fn introduced(text: &str) -> Vec<Span> {
 }
 
 /// The names that were found before, to find them again without the rest of the name or without capitals.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct People {
     /// Each part of a name, and whether it can be one without its capital.
     parts: HashMap<String, bool>,

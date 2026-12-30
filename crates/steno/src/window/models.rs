@@ -2,7 +2,7 @@
 use super::Main;
 use crate::{
     look::{CAPTION, TOP, push, symbol},
-    models::{self, Job, Row},
+    models::{self, BUILT_IN, Job, Package, Row},
     state::{Action, Mode, State},
 };
 use gpui_kit::{
@@ -192,12 +192,13 @@ impl Main {
                 .on_click(self.sends(action))
                 .into_any_element()
         };
-        let is_later = state.later.contains(&self.job.mode());
-        if is_later || state.usable.as_ref().is_some_and(|usable| !usable.contains(name)) {
+        let package = Package::of(name);
+        let is_there = package.map_or(name == BUILT_IN, |package| state.downloaded.contains(&package));
+        if state.later.contains(&self.job.mode()) || package.is_none() && !is_there {
             look.caption("Comes later").into_any_element()
-        } else if let Some(done) = state.downloading.get(name) {
-            self.downloading(name, *done).into_any_element()
-        } else if state.chosen.get(&self.job) == Some(name) && state.downloaded.contains(name) {
+        } else if let Some((package, done)) = package.and_then(|it| Some((it, *state.downloading.get(&it)?))) {
+            self.downloading(package, done).into_any_element()
+        } else if state.chosen.get(&self.job) == Some(name) && is_there {
             div()
                 .flex()
                 .items_center()
@@ -209,14 +210,15 @@ impl Main {
             look.caption("Not supported yet").into_any_element()
         } else if !usable {
             look.caption("Too big for this Mac").into_any_element()
-        } else if row.model.url.is_none() || state.downloaded.contains(name) {
-            button("Use", Action::UseModel(self.job, name.clone()))
+        } else if let Some(package) = package.filter(|_| !is_there) {
+            button("Download", Action::Download(package))
         } else {
-            button("Download", Action::Download(name.clone()))
+            button("Use", Action::UseModel(self.job, name.clone()))
         }
     }
 
-    pub(super) fn downloading(&self, name: &str, done: f32) -> Div {
+    pub(super) fn downloading(&self, package: Package, done: f32) -> Div {
+        let name = package.model();
         div()
             .flex()
             .items_center()
@@ -235,7 +237,7 @@ impl Main {
                     .xsmall()
                     .icon(IconName::Close)
                     .accessibility_label(format!("Stop downloading {name}"))
-                    .on_click(self.sends(Action::StopDownload(name.to_owned()))),
+                    .on_click(self.sends(Action::StopDownload(package))),
             )
     }
 }

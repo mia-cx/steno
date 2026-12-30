@@ -10,7 +10,8 @@ use super::{super::mac::Mac, *};
 use crate::engine::world::World;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use std::{
-    env, process,
+    env,
+    process::{self, Command},
     sync::mpsc::{Sender, channel},
     thread,
 };
@@ -41,6 +42,8 @@ impl World for Real {
         self.recording = Some(id);
         Ok(())
     }
+
+    fn key_is_known(&mut self) {}
 
     fn stop_recording(&mut self) {
         (self.released, self.steps) = (Instant::now(), Vec::new());
@@ -84,6 +87,16 @@ impl World for Real {
         self.mac.speech(event)
     }
 
+    fn start_calls(&mut self, _: Store, _: calls::Settings, _: Vec<String>) {}
+
+    fn tell_calls(&mut self, _: calls::Input) {}
+
+    fn guard(&mut self, _: bool) {}
+
+    fn countries(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     fn language(&mut self, text: &str) -> Option<String> {
         self.mac.language(text)
     }
@@ -121,7 +134,7 @@ impl World for Real {
 
     fn stop_watching(&mut self) {}
 
-    fn download(&mut self, _: &'static [ModelFile], _: PathBuf, _: String) {
+    fn download(&mut self, _: u64, _: Package, _: PathBuf) {
         panic!("this test needs the models in STENO_MODELS");
     }
 
@@ -160,9 +173,9 @@ impl Studio {
         let (answers, helper, models) = (inbox.clone(), path("STENO_HELPER"), path("STENO_MODELS"));
         let store = folder.path().join("store");
         let folders = Folders { store, models: models.clone(), log: Log::to(folder.path().join("steno.log")) };
-        let keys = Arc::new(Keys(folder.path().join("keys"), AtomicBool::new(false)));
+        let keys = Arc::new(Keys::new(folder.path().join("keys")));
         let engine = thread::spawn(move || {
-            let mac = Mac::new(helper, models, answers.clone(), window);
+            let mac = Mac::new(helper, models, PathBuf::from("/dev/null"), 0, Arc::default(), answers.clone(), window);
             let world = Real {
                 mac,
                 inbox: answers,
@@ -218,7 +231,7 @@ impl Studio {
 
 impl Drop for Studio {
     fn drop(&mut self) {
-        let _ = self.inbox.send(Input::Quit);
+        let _ = self.inbox.send(Input::Quit { loses: false });
         let _ = self.engine.take().map(thread::JoinHandle::join);
     }
 }

@@ -1,0 +1,1162 @@
+//! Drives whole Calls with made-up people and models, and with a real store.
+use super::{made_up::*, *};
+use crate::made_up::Disk;
+use core::prelude::v1::test;
+use std::fs;
+use steno_core::{
+    call::{Lost, MutedBy, Trouble},
+    transcript::SourceId,
+};
+use steno_store::{Audio, Gap};
+
+fn seconds(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+fn who(name: &str, text: &str) -> (String, String) {
+    (name.into(), text.into())
+}
+
+#[test]
+fn a_call_goes_from_the_first_word_to_its_file() {
+    let mut room = Room::new();
+    let folder = tempfile::tempdir().unwrap();
+    room.settings.folder = Some(folder.path().into());
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    assert_eq!(room.fake().app.as_deref(), Some("com.microsoft.teams2"));
+    let status = room.seen.as_ref().unwrap().status.clone().unwrap();
+    assert!(status.reminds && status.offers_mute && status.trouble == [Trouble::MuteUnknown]);
+    room.wish(Wish::Reminded);
+    assert!(!room.seen.as_ref().unwrap().status.as_ref().unwrap().reminds);
+
+    room.talk("uh we meet on", "", "");
+    let seen = room.seen.as_ref().unwrap();
+    assert!(seen.transcripts[&SourceId(0)].growing.is_some(), "the window shows words while somebody talks");
+    room.talk("friday ... ... ...", "... with the team", "and then lunch");
+    room.talk("... ... ...", "... ... ...", "");
+    let whole =
+        [who("You", "we meet on friday"), who("Speaker 1", "with the team"), who("Speaker 2", "and then lunch")];
+    assert_eq!(said(room.seen.as_ref().unwrap()), whole);
+    assert_eq!(room.fake().now.as_ref().unwrap().title, "Teams");
+
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert!(!room.fake().is_recording && room.fake().now.is_none());
+    let seen = room.seen.clone().unwrap();
+    assert_eq!((said(&seen), &seen.status, &seen.title[..]), (whole.to_vec(), &None, "The next meeting"));
+    let notes: Vec<_> = seen.notes.lines().iter().map(|line| line.to_string()).collect();
+    assert_eq!(notes, ["Meet on friday", "Who has lunch?"]);
+    assert_eq!(seen.notes.summary, "They meet on friday.");
+    // The same from the store.
+    let stored = room.page(call);
+    assert_eq!((stored.notes, stored.title, stored.cleaned), (seen.notes, seen.title, seen.cleaned));
+    assert!(matches!(room.last().state, CallState::Complete(_)));
+    let file = fs::read_dir(folder.path()).unwrap().next().expect("a file").unwrap();
+    let text = fs::read_to_string(file.path()).unwrap();
+    assert!(text.contains("# The next meeting") && text.contains("we meet on friday"), "{text}");
+    // Both sides can be heard again.
+    let store = Store::open(&room.store, &*room.keys).unwrap();
+    for source in [0, 1] {
+        assert!(store.listen(Audio::Call(call, SourceId(source))).unwrap().unwrap().end() > 0);
+    }
+}
+
+#[test]
+fn everybody_in_a_room_is_told_apart() {
+    let mut room = Room::new();
+    room.wish(Wish::Start(None));
+    room.talk("we meet on friday ... ... ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let call = room.last();
+    assert_eq!(room.said(call.id), [who("Speaker 1", "we meet on friday")]);
+    assert_eq!(call.sources.len(), 1);
+}
+
+/// What was said while Steno was muted is nowhere, whatever happens.
+#[test]
+fn muted_words_stay_nowhere() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("we meet ... ...", "", "");
+    room.wish(Wish::Mute(true));
+    assert_eq!(room.fake().now.as_ref().unwrap().muted_by, Some(MutedBy::Steno), "the button answers at once");
+    room.talk("my address ... ...", "on friday", "");
+    // A crash doesn't end a mute.
+    room.restart();
+    assert_eq!(room.fake().now.as_ref().unwrap().muted_by, Some(MutedBy::Steno));
+    room.talk("my address again ...", "at ten", "");
+    room.wish(Wish::Mute(false));
+    room.talk("with lunch ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let said = room.said(call);
+    let own: Vec<_> = said.iter().filter(|(name, _)| name == "You").map(|(_, text)| text.as_str()).collect();
+    assert_eq!(own, ["we meet", "with lunch"]);
+    assert!(words(&said).contains(&"ten"), "the others are still heard");
+    // Not in the sound either.
+    let store = Store::open(&room.store, &*room.keys).unwrap();
+    let mut sound = store.listen(Audio::Call(call, SourceId(0))).unwrap().unwrap();
+    let heard: Vec<f32> = sound.pieces_from(0).flat_map(|piece| piece.unwrap().samples).collect();
+    let heard: Vec<_> = crate::made_up::hear(&heard).iter().map(|(word, ..)| *word).collect();
+    assert_eq!(heard, ["we", "meet", "with", "lunch"]);
+}
+
+#[test]
+fn sound_that_comes_late_belongs_to_its_own_side_of_a_mute() {
+    let mut room = Room::new();
+    room.wish(Wish::Start(None));
+    room.talk("we meet", "", "");
+    // The owner says "address", mutes, says "my", and unmutes. All of it arrives afterwards.
+    let sound = crate::made_up::say("address my on");
+    room.now += seconds(0) + Duration::from_millis(400);
+    room.wish(Wish::Mute(true));
+    room.now += Duration::from_millis(400);
+    room.wish(Wish::Mute(false));
+    room.now += Duration::from_millis(400);
+    let chunk = steno_mac::microphone::Chunk { at: 12_800, samples: sound };
+    let audio = steno_mac::microphone::Event::Audio(chunk.clone());
+    let call = room.fake().recording.0;
+    room.send(Input::Sound { call, event: steno_mac::call::Event::Microphone(audio) });
+    room.send(Input::Sound { call, event: steno_mac::call::Event::Voice(chunk) });
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let said = room.said(room.last().id);
+    assert_eq!(words(&said), ["we", "meet", "address", "on"]);
+}
+
+#[test]
+fn whenever_the_app_dies_the_call_goes_on() {
+    // Every crash takes a while to try, so this takes every fifth step, and six of them at a time.
+    std::thread::scope(|threads| {
+        for first in 1..=6 {
+            threads.spawn(move || (first * 5..).step_by(30).find(|step| !goes_on_after(*step)));
+        }
+    });
+}
+
+/// Plays a whole Call that dies at this step. Says whether it came that far.
+fn goes_on_after(step: usize) -> bool {
+    let spoken = ["we", "meet", "on", "friday", "with", "the", "team", "at", "ten", "and", "then", "have", "lunch"];
+    // Steno is back after some seconds.
+    let comes_back = |room: &mut Room| {
+        let has_died = room.calls.is_none();
+        if has_died {
+            room.now += seconds(8);
+            room.restart();
+        }
+        has_died
+    };
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.dies_after = Some(step);
+    room.talk("we meet ... ... ...", "... ... on friday", "");
+    room.wish(Wish::Name(call, SpeakerId { source: SourceId(1), number: 0 }, "Noor".into()));
+    room.wish(Wish::AddNote(call, steno_notes::Kind::ToDo, "Call Sam".into()));
+    room.wish(Wish::Mute(true));
+    room.talk("my address again ...", "with the team", "");
+    room.wish(Wish::Mute(false));
+    let died_early = comes_back(&mut room);
+    if died_early {
+        assert!(room.fake().is_recording, "it records again after {step}");
+        room.wish(Wish::Mute(false));
+    }
+    room.talk("at ten ... ... ...", "... ... and then have lunch", "");
+    let mut has_died = comes_back(&mut room) || died_early;
+    room.wish(Wish::Stop);
+    room.wait(seconds(20));
+    if comes_back(&mut room) {
+        has_died = true;
+        // The crash can have been before the end was stored.
+        room.wish(Wish::Stop);
+        room.wait(seconds(20));
+    }
+
+    let (stored, said) = (room.page(call), room.said(call));
+    let heard = words(&said);
+    let after = format!("{heard:?} after a crash at {step}");
+    assert!(matches!(room.last().state, CallState::Complete(_)), "{after}");
+    assert!(stored.turns().iter().all(|turn| stored.cleaned.contains_key(&turn.id)), "{after}");
+    // The last second before a crash can be missing. Nothing is there twice, and nothing that was muted.
+    let mut once = heard.clone();
+    once.sort_unstable();
+    once.dedup();
+    assert_eq!(once.len(), heard.len(), "{after}");
+    assert!(heard.iter().all(|word| spoken.contains(word)), "{after}");
+    if died_early {
+        for word in ["at", "ten", "and", "then", "have", "lunch"] {
+            assert!(heard.contains(&word), "{word} is missing: {after}");
+        }
+        assert!(stored.gaps.iter().any(|gap| gap.source.is_none()) || step < 40, "{after}");
+    }
+    if !has_died {
+        assert_eq!(heard.len(), spoken.len());
+        assert_eq!(stored.gaps, []);
+        assert!(said.contains(&who("Noor", "on friday with the team")), "{said:?}");
+        assert!(stored.notes.lines().iter().any(|line| line.text == "Call Sam" && line.is_from_owner));
+    }
+    has_died
+}
+
+#[test]
+fn what_the_owner_did_is_there_after_a_crash() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("", "we meet ... ...", "on friday ... ...");
+    let [one, two] = [0, 1].map(|number| SpeakerId { source: SourceId(1), number });
+    room.wish(Wish::Name(call, one, "Noor".into()));
+    room.wish(Wish::Join(call, two, one));
+    room.wish(Wish::Title(call, "Plans".into()));
+    room.wish(Wish::AddNote(call, steno_notes::Kind::ToDo, "Call Sam".into()));
+    room.restart();
+    room.wish(Wish::Open(call));
+    let seen = room.seen.as_ref().unwrap();
+    assert_eq!(said(seen), [who("Noor", "we meet"), who("Noor", "on friday")]);
+    assert_eq!(seen.notes.lines().last().map(|line| line.text.as_str()), Some("Call Sam"));
+    room.wish(Wish::Split(call, two));
+    assert_eq!(said(room.seen.as_ref().unwrap())[1].0, "Speaker 2");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert_eq!(room.last().title, "Plans", "the Notes don't change a title of the owner's");
+    // Notes that the owner changed stay, and the ones that they removed don't come back.
+    let notes = room.page(call).notes;
+    let mut line = notes.lines().iter().find(|line| line.text == "Meet on friday").expect("a decision").clone();
+    line.text = "Meet on friday at ten".into();
+    room.wish(Wish::EditNote(call, Box::new(line)));
+    let sam = notes.lines().iter().find(|line| line.text == "Call Sam").unwrap().id;
+    room.wish(Wish::RemoveNote(call, sam));
+    let notes = room.page(call).notes;
+    assert_eq!(notes.lines().iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["Meet on friday at ten"]);
+}
+
+#[test]
+fn a_small_mac_makes_the_notes_after_the_call() {
+    let mut room = Room::new();
+    room.settings.memory = 8;
+    room.restart();
+    room.wish(teams());
+    room.talk("we meet on friday ... ... ...", "", "");
+    room.wait(seconds(3));
+    assert!(room.fake().asked.is_empty());
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert_eq!(room.page(room.last().id).notes.lines().len(), 1);
+
+    // The same when macOS runs out of memory.
+    let mut room = Room::new();
+    room.wish(teams());
+    room.fake().pressure = Pressure::Some;
+    room.wait(seconds(3));
+    room.talk("we meet on friday ... ... ...", "", "");
+    assert!(room.fake().asked.is_empty());
+    room.fake().pressure = Pressure::None;
+    room.wait(seconds(60));
+    room.talk("and then lunch with the team ... ...", "", "");
+    assert!(!room.fake().asked.is_empty());
+}
+
+#[test]
+fn speech_that_falls_behind_catches_up_from_the_disk() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.fake().is_slow = true;
+    room.talk("we meet ... ...", "", "");
+    for _ in 0..9 {
+        room.talk("", "... ... ... ... ... ... ... ... ... ...", "");
+    }
+    // It hears nothing for longer than the sound stays in memory. Then it dies, and the rest comes from the disk.
+    room.talk("on friday ... ...", "", "");
+    room.restart();
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert_eq!(words(&room.said(call)), ["we", "meet", "on", "friday"]);
+}
+
+#[test]
+fn trouble_shows_and_goes() {
+    let mut room = Room::new();
+    room.fake().is_forbidden = true;
+    room.wish(Wish::Start(None));
+    room.wish(Wish::Open(room.last().id));
+    let trouble = |room: &Room| room.seen.as_ref().unwrap().status.as_ref().unwrap().trouble.clone();
+    assert_eq!(trouble(&room), [Trouble::Lost(SourceId(0), Lost::NoPermission)]);
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert!(matches!(room.last().state, CallState::Complete(_)));
+
+    let mut room = Room::new();
+    room.wish(teams());
+    room.wish(Wish::Open(room.last().id));
+    room.talk("we", "meet", "");
+    room.fake().is_app_open = false;
+    let app = |name: Option<&str>| {
+        let device = steno_mac::microphone::Event::Device(name.map(str::to_owned));
+        Input::Sound { call: 1, event: steno_mac::call::Event::App(device) }
+    };
+    room.send(app(None));
+    assert!(trouble(&room).contains(&Trouble::Lost(SourceId(1), Lost::AppQuit)));
+    room.send(app(Some("Teams")));
+    assert_eq!(trouble(&room), [Trouble::MuteUnknown]);
+}
+
+#[test]
+fn a_full_disk_shows_and_loses_no_words() {
+    let disk = Disk::new();
+    let mut room = Room::new();
+    room.store = disk.path().join("store");
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("we meet ... ...", "", "");
+    disk.fill();
+    room.talk("on friday ... ...", "with the team ... ...", "");
+    let has_trouble =
+        |room: &Room| room.seen.as_ref().unwrap().status.as_ref().unwrap().trouble.contains(&Trouble::DiskFull);
+    assert!(has_trouble(&room));
+    disk.make_room();
+    room.talk("at ten ... ...", "", "");
+    assert!(!has_trouble(&room));
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let said = room.said(call);
+    let mut heard = words(&said);
+    heard.sort_unstable();
+    assert_eq!(heard, ["at", "friday", "meet", "on", "team", "ten", "the", "we", "with"]);
+}
+
+#[test]
+fn a_document_hides_names_from_a_service_and_keeps_what_the_owner_wrote() {
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.settings.hides = vec![steno_redact::Kind::Name];
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Name(call, SpeakerId { source: SourceId(1), number: 0 }, "Pieter Jansen".into()));
+    room.fake().asked.clear();
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    let asked = room.fake().asked.last().unwrap().clone();
+    assert!(!asked.contains("Pieter") && asked.contains("[person 1]") && asked.contains("friday"), "{asked}");
+    let paper = |room: &Room| room.seen.as_ref().unwrap().papers[0].clone();
+    assert_eq!((paper(&room).name.as_str(), paper(&room).work), ("a mail to Sam.md", Work::Done));
+    assert!(paper(&room).draft.text().contains("Pieter Jansen"), "{}", paper(&room).draft.text());
+
+    room.wish(Wish::EditDraft(call, "a mail to Sam.md".into(), "Hello Sam,\n\nWe meet.".into()));
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert_eq!(room.page(call).papers[0].draft.text(), "Hello Sam,\n\nWe meet.\n");
+    // The same words again give another document.
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    assert_eq!(room.page(call).papers.len(), 2);
+}
+
+#[test]
+fn a_new_call_goes_before_the_rest_of_the_last_one() {
+    let mut room = Room::new();
+    room.fake().thinks = false;
+    room.wish(teams());
+    let first = room.last().id;
+    room.talk("we meet on friday ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(3));
+    assert!(matches!(room.last().state, CallState::Stopped(_)), "its Notes aren't there yet");
+    room.now += seconds(60);
+    room.wish(Wish::Start(None));
+    assert!(room.fake().is_recording && room.last().id != first);
+    room.fake().thinks = true;
+    room.talk("at ten ... ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(30));
+    for call in [first, room.last().id] {
+        let store = Store::open(&room.store, &*room.keys).unwrap();
+        assert!(matches!(store.call(call).unwrap().state, CallState::Complete(_)));
+        assert_eq!(store.call(call).unwrap().title, "The next meeting");
+    }
+}
+
+#[test]
+fn a_call_from_yesterday_is_over() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("we meet on friday ...", "", "");
+    room.calls = None;
+    room.now += seconds(3_600);
+    room.start();
+    room.wait(seconds(10));
+    assert!(!room.fake().is_recording);
+    assert_eq!(words(&room.said(call)), ["we", "meet", "on", "friday"]);
+    let CallState::Complete(at) = room.last().state else { panic!("it isn't complete") };
+    assert!(at.duration_since(room.last().started_at).unwrap() < seconds(10), "it ended with its last sound");
+    assert_eq!(room.page(call).gaps, [] as [Gap; 0]);
+}
+
+#[test]
+fn quitting_ends_the_call_and_the_next_start_does_the_rest() {
+    let mut room = Room::new();
+    room.fake().thinks = false;
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("we meet on friday", "", "");
+    room.send(Input::Quit { loses: false });
+    assert!(room.has_left && room.asks.is_none());
+    let calls = room.calls.take().unwrap();
+    calls.quit();
+    assert!(matches!(room.last().state, CallState::Stopped(_)));
+    room.start();
+    room.wait(seconds(10));
+    assert!(!room.fake().is_recording);
+    assert_eq!(words(&room.said(call)), ["we", "meet", "on", "friday"]);
+    assert!(matches!(room.last().state, CallState::Complete(_)));
+}
+
+/// Whatever happens after that question, the owner knows.
+#[test]
+fn quitting_waits_for_the_last_sound_or_asks_whether_it_may_go() {
+    for (ends_first, gives_up) in [(true, false), (false, false), (true, true)] {
+        let (disk, mut room, call) = on_a_small_disk();
+        room.talk("we meet ...", "", "");
+        disk.fill();
+        room.talk("on friday at ten", "", "");
+        if ends_first {
+            room.wish(Wish::Stop);
+            room.wait(seconds(1));
+        }
+        room.send(Input::Quit { loses: false });
+        assert!(!room.has_left, "the last sound is only in memory");
+        room.wait(seconds(30));
+        assert_eq!((room.has_left, room.asks), (false, Some(call)));
+        // Not another one meanwhile.
+        room.wish(teams());
+        assert!(!room.fake().is_recording);
+        if gives_up {
+            room.send(Input::Quit { loses: true });
+            assert!(room.has_left);
+            continue;
+        }
+        disk.make_room();
+        room.wait(seconds(2));
+        assert!(room.has_left);
+        room.calls.take().unwrap().quit();
+        let words: Vec<_> = room.kept(call, 0).into_iter().map(|(word, _)| word).collect();
+        assert_eq!(words, ["we", "meet", "on", "friday", "at", "ten"]);
+    }
+}
+
+/// The Markdown files can be on another disk. A Call is whole without them.
+#[test]
+fn a_full_disk_with_the_files_holds_up_neither_quitting_nor_a_change() {
+    let mut room = Room::new();
+    let disk = Disk::new();
+    room.settings.folder = Some(disk.path());
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("we meet on friday ... ...", "", "");
+    disk.fill();
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert!(matches!(room.last().state, CallState::Complete(_)));
+    room.wish(Wish::Open(call));
+    room.wish(Wish::Title(call, "Plans".into()));
+    room.wait(seconds(2));
+    assert_eq!(room.page(call).title, "Plans", "it waits behind the file");
+    room.send(Input::Quit { loses: false });
+    assert!(room.has_left && room.asks.is_none());
+}
+
+#[test]
+fn a_recording_that_never_ends_doesnt_hold_steno_up() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.fake().is_late = true;
+    room.talk("we meet on friday", "", "");
+    room.send(Input::Quit { loses: false });
+    assert!(!room.has_left, "its last sound can still come");
+    room.wait(seconds(3));
+    assert!(room.has_left && room.asks.is_none());
+    room.calls.take().unwrap().quit();
+    assert_eq!(room.kept(call, 0).len(), 4);
+}
+
+#[test]
+fn a_deleted_call_is_let_go() {
+    let mut room = Room::new();
+    room.fake().thinks = false;
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("we meet on friday ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(3));
+    Store::open(&room.store, &*room.keys).unwrap().delete_call(call).unwrap();
+    room.send(Input::Deleted(vec![call]));
+    room.wait(seconds(10));
+    assert!(room.calls.as_ref().unwrap().live.is_none());
+}
+
+#[test]
+fn notes_that_cant_be_made_are_said_and_the_call_is_done() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("we meet on friday ... ... ...", "", "");
+    room.fake().fails = true;
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let status = room.seen.as_ref().unwrap().status.clone().expect("something to say");
+    assert_eq!((status.phase, status.trouble), (Phase::Complete, vec![Trouble::NotesUnfinished]));
+    assert!(matches!(room.last().state, CallState::Complete(_)));
+    assert_eq!(words(&room.said(call)), ["we", "meet", "on", "friday"]);
+}
+
+#[test]
+fn a_call_that_cant_be_kept_doesnt_start_and_the_next_one_can() {
+    let disk = Disk::new();
+    let mut room = Room::new();
+    room.store = disk.path().join("store");
+    room.restart();
+    disk.fill();
+    room.wish(teams());
+    assert!(!room.fake().is_recording && room.has_failed && room.fake().now.is_none());
+    disk.make_room();
+    room.wish(teams());
+    assert!(room.fake().is_recording);
+}
+
+#[test]
+fn a_draft_that_ends_after_its_window_closed_leaves_the_call_alone() {
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::Codex);
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.fake().thinks = false;
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    room.wish(Wish::Close(call));
+    room.think();
+    room.talk("at ten ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert_eq!(words(&room.said(call)), ["we", "meet", "on", "friday", "at", "ten"]);
+    assert!(room.page(call).papers[0].draft.text().contains("friday"));
+}
+
+/// "Will" is a name here, and nothing else in the text says so.
+#[test]
+fn a_later_version_of_a_document_shows_no_more_than_the_first() {
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.settings.hides = vec![steno_redact::Kind::Name];
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Name(call, SpeakerId { source: SourceId(1), number: 0 }, "Will".into()));
+    room.fake().asked.clear();
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    room.talk("", "and then lunch on friday with the team ... ... ...", "");
+    room.wait(seconds(60));
+    room.talk("at ten on friday ... ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let asked: Vec<_> = room.fake().asked.iter().filter(|text| text.contains("a mail to")).cloned().collect();
+    assert!(asked.len() > 1, "it was read again");
+    assert!(asked.iter().all(|text| !text.contains("Will")), "{asked:#?}");
+    assert!(room.page(call).papers[0].draft.text().contains("Will"));
+}
+
+/// A model may write any letter of its JSON as a number. Whatever comes back into the document that way is hidden again in
+/// the next question, also when it is an ordinary word or no word at all, and nothing else says any more what it is.
+#[test]
+fn a_detail_behind_escaped_letters_is_hidden_from_the_next_question() {
+    for (secret, stand_in) in [("Will", "person 1"), ("welkom", "password 1"), ("@#$%@#", "password 1")] {
+        let mut room = Room::new();
+        room.settings.drafts = Some(TextModel::ClaudeCode);
+        room.settings.hides = vec![steno_redact::Kind::Name, steno_redact::Kind::Password];
+        room.restart();
+        room.wish(teams());
+        let call = room.last().id;
+        room.wish(Wish::Open(call));
+        room.fake().says = Some(|question| {
+            let is_first = question.schema.is_none();
+            let stand_in = if question.text.contains("[person 1]") { "person 1" } else { "password 1" };
+            let change = format!(
+                r#"{{"changes": [{{"how": "add", "line": 3, "text": "\u005b{stand_in}\u005d is for lunch on friday"}}]}}"#
+            );
+            // The first question is about the whole document.
+            let answer = if is_first { "# Mail\n\nAbout friday".into() } else { change };
+            question.text.contains("a mail to").then_some(answer)
+        });
+        room.talk("", "we meet on friday ... ... ...", "");
+        let speaker = SpeakerId { source: SourceId(1), number: 0 };
+        let note = room.seen.as_ref().unwrap().notes.lines().len();
+        if stand_in == "person 1" {
+            room.wish(Wish::Name(call, speaker, secret.into()));
+        } else {
+            room.wish(Wish::AddNote(call, steno_notes::Kind::ToDo, format!("wachtwoord: {secret}")));
+        }
+        room.wish(Wish::Draft(call, "a mail to the team".into()));
+        let questions = |room: &mut Room| -> Vec<String> {
+            room.fake().asked.iter().filter(|text| text.contains("a mail to")).cloned().collect()
+        };
+        assert!(questions(&mut room).iter().all(|text| !text.contains(secret)));
+        room.talk("", "and then lunch on friday with the team ... ... ...", "");
+        room.wait(seconds(60));
+        room.talk("at ten on friday ... ... ...", "", "");
+        let document = room.page(call).papers[0].draft.text();
+        assert!(document.contains(&format!("{secret} is for lunch")), "{document}");
+
+        // Nothing but the document says it now, and a new start only knows what was stored.
+        room.wish(Wish::Name(call, speaker, "Noor".into()));
+        let line = room.seen.as_ref().unwrap().notes.lines().get(note).map(|line| line.id);
+        line.into_iter().for_each(|line| room.wish(Wish::RemoveNote(call, line)));
+        room.restart();
+        room.talk("", "we have lunch at ten with the team ... ... ...", "");
+        room.wish(Wish::Stop);
+        room.wait(seconds(20));
+        let asked = questions(&mut room);
+        assert!(asked.iter().any(|text| text.contains(&format!("[{stand_in}] is for lunch"))), "{asked:#?}");
+        assert!(asked.iter().all(|text| !text.contains(secret)), "{asked:#?}");
+    }
+}
+
+/// The owner sees every private detail in the document, whatever they set while a model wrote it.
+#[test]
+fn a_setting_that_changes_during_an_answer_loses_no_detail() {
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.settings.hides = vec![steno_redact::Kind::Name];
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Name(call, SpeakerId { source: SourceId(1), number: 0 }, "Pieter Jansen".into()));
+    for change in [|settings: &mut Settings| settings.reminds = false, |settings: &mut Settings| settings.drafts = None]
+    {
+        room.fake().thinks = false;
+        room.wish(Wish::Draft(call, "a mail to Sam".into()));
+        change(&mut room.settings);
+        let settings = room.settings.clone();
+        room.send(Input::Settings(Box::new(settings)));
+        room.think();
+    }
+    for paper in room.page(call).papers {
+        assert!(paper.draft.text().contains("Pieter Jansen"), "{}", paper.draft.text());
+    }
+}
+
+#[test]
+fn a_call_that_had_to_wait_in_the_middle_of_a_word_still_ends() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let first = room.last().id;
+    room.talk("", "we meet on friday", "");
+    room.fake().is_stuck = true;
+    room.wish(Wish::Stop);
+    room.wait(seconds(1));
+    room.now += seconds(60);
+    room.wish(Wish::Start(None));
+    room.fake().is_stuck = false;
+    room.talk("at ten ... ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(30));
+    let calls = Store::open(&room.store, &*room.keys).unwrap().calls().unwrap();
+    assert!(calls.iter().all(|call| matches!(call.state, CallState::Complete(_))), "{calls:?}");
+    let said = room.said(first);
+    assert_eq!(words(&said), ["we", "meet", "on", "friday"]);
+}
+
+#[test]
+fn people_keep_their_number_whatever_the_owner_says_about_the_others() {
+    let mut room = Room::new();
+    let folder = tempfile::tempdir().unwrap();
+    room.settings.folder = Some(folder.path().into());
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    let who = |number| SpeakerId { source: SourceId(1), number };
+    room.talk("at ten ... ...", "we meet ... ...", "on friday ... ...");
+    room.wish(Wish::Join(call, who(0), who(1)));
+    let names = |page: &Page| [0, 1].map(|number| page.name(who(number)));
+    assert_eq!(names(&room.page(call)), ["Speaker 2", "Speaker 2"]);
+    assert!(room.fake().asked.last().is_none_or(|asked| !asked.contains("Speaker 1")));
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let file = fs::read_dir(folder.path()).unwrap().next().expect("a file").unwrap();
+    let text = fs::read_to_string(file.path()).unwrap();
+    assert!(text.contains("**Speaker 2**") && text.contains("**You**") && !text.contains("Speaker 1"), "{text}");
+    room.wish(Wish::Split(call, who(0)));
+    assert_eq!(names(&room.page(call)), ["Speaker 1", "Speaker 2"]);
+}
+
+#[test]
+fn what_the_owner_writes_on_a_full_disk_is_kept_later() {
+    let disk = Disk::new();
+    let mut room = Room::new();
+    room.store = disk.path().join("store");
+    let folder = tempfile::tempdir().unwrap();
+    let files = |folder: &tempfile::TempDir| -> String {
+        let all = fs::read_dir(folder.path()).unwrap().map(|file| fs::read_to_string(file.unwrap().path()).unwrap());
+        all.collect()
+    };
+    room.settings.folder = Some(folder.path().into());
+    room.settings.drafts = Some(TextModel::Codex);
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    room.wish(Wish::Open(call));
+    let before = files(&folder);
+    disk.fill();
+    room.wish(Wish::AddNote(call, steno_notes::Kind::ToDo, "Call Sam".into()));
+    room.wish(Wish::EditDraft(call, "a mail to Sam.md".into(), "Hello Sam".into()));
+    room.wish(Wish::Title(call, "Plans".into()));
+    room.wish(Wish::Name(call, SpeakerId { source: SourceId(1), number: 0 }, "Noor".into()));
+    room.wish(Wish::Close(call));
+    room.wait(seconds(5));
+    assert_eq!(files(&folder), before);
+    disk.make_room();
+    room.wait(seconds(5));
+    let page = room.page(call);
+    assert_eq!((page.title.as_str(), page.papers[0].draft.text().as_str()), ("Plans", "Hello Sam\n"));
+    assert!(page.notes.lines().iter().any(|line| line.text == "Call Sam"));
+    assert_eq!(said(&page)[0].0, "Noor");
+    // The file has the last of it too.
+    let file = files(&folder);
+    assert!(["# Plans", "Call Sam", "**Noor**"].iter().all(|part| file.contains(part)), "{file}");
+}
+
+/// A disk of its own, and a Call that is kept there.
+fn on_a_small_disk() -> (Disk, Room, CallId) {
+    let disk = Disk::new();
+    let mut room = Room::new();
+    room.store = disk.path().join("store");
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    (disk, room, call)
+}
+
+#[test]
+fn a_full_disk_moves_no_sound_and_what_doesnt_fit_in_memory_is_a_gap() {
+    let (disk, mut room, call) = on_a_small_disk();
+    room.talk("we meet", "", "");
+    disk.fill();
+    // The microphone gives nothing for a while in the middle.
+    room.talk("on friday ...", "", "");
+    room.wait(seconds(3));
+    room.talk("at ten ...", "", "");
+    disk.make_room();
+    room.wait(seconds(1));
+    room.talk("with the ...", "", "");
+    // Now for longer than it can remember.
+    disk.fill();
+    room.talk("my address ... ... ... ... ... ... ... ... ... ... ... ...", "", "");
+    room.talk("and then ...", "", "");
+    disk.make_room();
+    room.wait(seconds(1));
+    room.talk("lunch ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let kept = room.kept(call, 0);
+    let expected = [
+        ("we", 0),
+        ("meet", 4),
+        ("on", 8),
+        ("friday", 12),
+        ("at", 56),
+        ("ten", 60),
+        ("with", 84),
+        ("the", 88),
+        // The part of a second that was on its way when the disk was full.
+        ("my", 102),
+        ("and", 230),
+        ("then", 234),
+        ("lunch", 258),
+    ];
+    assert_eq!(kept, expected);
+    let gaps: Vec<_> = room.page(call).gaps.into_iter().filter(|gap| gap.source == Some(SourceId(0))).collect();
+    let tenths = |moment: u64| moment / 1_600;
+    assert!(gaps.iter().any(|gap| tenths(gap.gap.start) <= 120 && tenths(gap.gap.end) >= 135), "{gaps:?}");
+    assert!(matches!(room.last().state, CallState::Complete(_)));
+}
+
+#[test]
+fn the_end_waits_until_the_last_sound_is_kept() {
+    let (disk, mut room, call) = on_a_small_disk();
+    room.talk("we meet ...", "", "");
+    disk.fill();
+    room.talk("on friday at ten", "", "");
+    room.wish(Wish::Stop);
+    assert!(!room.fake().is_recording, "the microphone doesn't wait for the disk");
+    room.wait(seconds(20));
+    assert!(!matches!(room.last().state, CallState::Complete(_)), "its last sound is only in memory");
+    let status = room.seen.as_ref().unwrap().status.clone().unwrap();
+    assert!(status.trouble.contains(&Trouble::DiskFull));
+    // The next one would push it out of memory.
+    room.wish(teams());
+    assert!(!room.fake().is_recording && room.has_failed);
+    disk.make_room();
+    room.wait(seconds(20));
+    assert!(matches!(room.last().state, CallState::Complete(_)));
+    let words: Vec<_> = room.kept(call, 0).into_iter().map(|(word, _)| word).collect();
+    assert_eq!(words, ["we", "meet", "on", "friday", "at", "ten"]);
+}
+
+/// The click couldn't be stored, so nobody knows after a crash. The microphone stays off then.
+#[test]
+fn a_click_that_the_disk_refused_still_counts_after_a_crash() {
+    for click in [Wish::Mute(true), Wish::Stop] {
+        let (disk, mut room, call) = on_a_small_disk();
+        room.talk("we meet ... ...", "", "");
+        disk.fill();
+        room.wish(click);
+        room.talk("my address ...", "on friday", "");
+        room.calls = None;
+        disk.make_room();
+        room.start();
+        assert!(!room.fake().is_recording);
+        room.wait(seconds(10));
+        assert!(matches!(room.last().state, CallState::Complete(_)));
+        assert_eq!(words(&room.said(call)), ["we", "meet"]);
+    }
+}
+
+/// Twenty minutes later, nobody expects that it still listens.
+#[test]
+fn a_call_that_is_over_stays_off_even_when_the_disk_cant_say_so() {
+    let (disk, mut room, call) = on_a_small_disk();
+    room.talk("we meet ... ...", "", "");
+    room.calls = None;
+    room.now += seconds(20 * 60);
+    let disk = std::rc::Rc::new(disk);
+    let full = disk.clone();
+    room.before_start = Some(Box::new(move |_| full.fill()));
+    room.start();
+    assert!(!room.fake().is_recording);
+    room.wait(seconds(5));
+    disk.make_room();
+    for _ in 0..4 {
+        room.wait(seconds(30));
+        assert!(!room.fake().is_recording, "it listens again");
+    }
+    assert!(matches!(room.last().state, CallState::Complete(_)));
+    assert_eq!(words(&room.said(call)), ["we", "meet"]);
+}
+
+/// The owner quits or mutes just when Steno wants to go on with a Call that a crash cut off.
+#[test]
+fn a_click_during_a_restart_keeps_the_microphone_off() {
+    for quits in [true, false] {
+        // It looks at the time three times before the microphone opens.
+        for moment in 0..3 {
+            let mut room = Room::new();
+            room.wish(teams());
+            let call = room.last().id;
+            room.talk("we meet ... ...", "", "");
+            room.calls = None;
+            room.now += seconds(5);
+            let click = move |gate: &Gate| if quits { gate.end() } else { gate.hear(&Wish::Mute(true)) };
+            room.before_start = Some(Box::new(move |fake| {
+                fake.happens.replace(Some((moment, Box::new(click))));
+            }));
+            room.start();
+            let at = format!("quits: {quits}, at {moment}");
+            assert!(room.fake().happens.borrow().is_none(), "nobody clicked: {at}");
+            let muted_by = room.fake().now.as_ref().and_then(|now| now.muted_by);
+            let is_off = !room.fake().is_recording;
+            assert!(is_off || !quits && muted_by == Some(MutedBy::Steno), "it listens: {at}");
+            // Only now it gets to the click.
+            room.send(if quits { Input::Quit { loses: false } } else { Wish::Mute(true).into() });
+            room.talk("my address ...", "", "");
+            assert!(room.has_left || !quits, "{at}");
+            room.restart();
+            assert!(!room.fake().is_recording || !quits, "it goes on after the next start: {at}");
+            room.wish(Wish::Stop);
+            room.wait(seconds(10));
+            let own: Vec<_> = room.kept(call, 0).into_iter().map(|(word, _)| word).collect();
+            assert_eq!(own, ["we", "meet"], "{at}");
+        }
+    }
+}
+
+/// Changes a byte in this second of the only recording there is.
+fn damage(room: &Room, second: usize) {
+    let folder = room.store.join("store/recordings");
+    let path = fs::read_dir(folder).unwrap().next().unwrap().unwrap().path();
+    let mut content = fs::read(&path).unwrap();
+    // A second of it has 16-bit samples, a nonce, a place and a proof.
+    let size = 32_000 + 24 + 16 + (content.len() % 32_000 / (content.len() / 32_000)).saturating_sub(40);
+    assert_eq!(content.len() % size, 0);
+    content[second * size + 500] ^= 1;
+    fs::write(path, content).unwrap();
+}
+
+#[test]
+fn sound_that_is_damaged_is_a_gap_and_no_silence() {
+    let gaps = |room: &Room, call| -> Vec<_> {
+        let gaps = room.page(call).gaps.into_iter().filter(|gap| gap.source.is_some());
+        gaps.map(|gap| (gap.gap.start, gap.gap.end)).collect()
+    };
+    // Once after a crash, and once while the speech helper was away for longer than the sound stays in memory.
+    for crashes in [true, false] {
+        let mut room = Room::new();
+        room.wish(Wish::Start(None));
+        let call = room.last().id;
+        room.fake().is_slow = crashes;
+        room.fake().is_broken = !crashes;
+        room.talk("we meet on friday at ten with the team ...", "", "");
+        if crashes {
+            room.calls = None;
+            damage(&room, 1);
+            room.now += seconds(2);
+            room.start();
+        } else {
+            for _ in 0..8 {
+                room.talk(&"... ".repeat(25), "", "");
+            }
+            damage(&room, 1);
+            room.fake().is_broken = false;
+        }
+        room.wait(seconds(60));
+        room.wish(Wish::Stop);
+        room.wait(seconds(10));
+        assert_eq!(gaps(&room, call), [(16_000, 32_000)], "after a crash: {crashes}");
+        let said = room.said(call);
+        let heard = words(&said);
+        assert!(heard.starts_with(&["we", "meet"]) && heard.ends_with(&["the", "team"]), "{heard:?}");
+        // The speech client reads sound by itself, and says the same.
+        let store = Store::open(&room.store, &*room.keys).unwrap();
+        let older: mac::Older = Arc::new(std::sync::Mutex::new(Some((store, call, None))));
+        let (tell, told) = std::sync::mpsc::channel();
+        assert_eq!(mac::read_older(&older, SourceId(0), &(24_000..40_000), &tell).unwrap().len(), 16_000);
+        let Ok(damage @ Input::Damaged(..)) = told.try_recv() else { panic!("nobody hears of it") };
+        room.send(damage);
+        assert_eq!(gaps(&room, call).len(), 1, "it is known already");
+    }
+}
+
+/// The helper dies in the middle of a word. What was only guessed may not stay.
+#[test]
+fn half_a_word_doesnt_stay_when_the_speech_helper_dies() {
+    let mut room = Room::new();
+    room.wish(Wish::Start(None));
+    let call = room.last().id;
+    room.talk("we meet on", "", "");
+    (room.fake().is_broken, room.fake().half) = (true, Some("fri"));
+    room.talk("friday ... ... ...", "", "");
+    room.fake().is_broken = false;
+    room.wait(seconds(10));
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let said = room.said(call);
+    let all: Vec<_> = said.iter().flat_map(|(_, text)| text.split(' ')).collect();
+    assert_eq!(all, ["we", "meet", "on", "friday"], "{said:?}");
+    assert_eq!(room.page(call).people.len(), 1);
+}
+
+#[test]
+fn whoever_speaks_first_after_a_short_mute_is_who_it_says() {
+    let mut room = Room::new();
+    room.wish(Wish::Start(None));
+    let call = room.last().id;
+    room.talk("we meet on friday ... ...", "", "");
+    room.wish(Wish::Mute(true));
+    room.talk("... ... ...", "", "");
+    room.wish(Wish::Mute(false));
+    room.is_other = true;
+    room.talk("with lunch at ten ... ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert_eq!(room.said(call), [who("Speaker 1", "we meet on friday"), who("Speaker 2", "with lunch at ten")]);
+}
+
+#[test]
+fn what_a_broken_helper_missed_is_heard_later_and_shows_until_then() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("we meet ... ...", "", "");
+    room.fake().is_broken = true;
+    room.talk("on friday ... ...", "", "");
+    let missing = |page: &Page| page.status.as_ref().is_some_and(|now| now.trouble.contains(&Trouble::WordsMissing));
+    assert!(missing(room.seen.as_ref().unwrap()));
+    room.fake().is_broken = false;
+    room.wait(seconds(5));
+    room.talk("at ten ... ...", "", "");
+    assert!(!missing(room.seen.as_ref().unwrap()));
+    assert_eq!(words(&room.said(call)), ["we", "meet", "on", "friday", "at", "ten"]);
+    // Until the end this time, and it stays in sight also when the Call is opened again.
+    room.fake().is_broken = true;
+    room.talk("with the team ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(60));
+    assert!(room.calls.as_ref().unwrap().live.is_none(), "the Call ends all the same");
+    assert!(missing(room.seen.as_ref().unwrap()) && missing(&room.page(call)));
+    room.restart();
+    room.wait(seconds(10));
+    assert!(!missing(&room.page(call)));
+    assert_eq!(words(&room.said(call)), ["we", "meet", "on", "friday", "at", "ten", "with", "the", "team"]);
+}
+
+#[test]
+fn without_the_speakers_model_nobody_gets_the_name_of_somebody_else() {
+    let mut room = Room::new();
+    room.fake().knows_people = false;
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("", "we meet ... ...", "on friday ... ...");
+    room.wait(seconds(6));
+    room.fake().knows_people = true;
+    room.talk("", "at ten ... ...", "with lunch ... ...");
+    let expected = [
+        who("Someone", "we meet"),
+        who("Someone", "on friday"),
+        who("Speaker 1", "at ten"),
+        who("Speaker 2", "with lunch"),
+    ];
+    assert_eq!(room.said(call), expected);
+    assert_eq!(room.page(call).people.len(), 2);
+}
+
+#[test]
+fn a_dictation_during_a_call_stays_out_of_it() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("we meet ...", "", "");
+    room.gate().key_down();
+    // Talk is busy for a moment, and nobody knows yet what the key was for.
+    room.talk("my", "on friday", "");
+    room.gate().dictates(true);
+    room.gate().key_is_known();
+    room.talk("address ...", "", "");
+    let muted_by = |room: &Room| room.seen.as_ref().unwrap().status.as_ref().unwrap().muted_by;
+    assert_eq!(muted_by(&room), Some(MutedBy::Dictation));
+    room.gate().dictates(false);
+    room.talk("at ten ...", "", "");
+    assert_eq!(muted_by(&room), None);
+    // This key ended up as nothing.
+    room.gate().key_down();
+    room.talk("with the", "", "");
+    room.gate().key_is_known();
+    room.talk("team ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let kept: Vec<_> = room.kept(call, 0).into_iter().map(|(word, _)| word).collect();
+    assert_eq!(kept, ["we", "meet", "at", "ten", "with", "the", "team"]);
+    assert!(words(&room.said(call)).contains(&"friday") && !words(&room.said(call)).contains(&"address"));
+    assert_eq!(room.page(call).gaps, []);
+}
+
+#[test]
+fn the_next_call_begins_once_the_last_sound_of_this_one_is_there() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let first = room.last().id;
+    room.talk("we meet", "", "");
+    room.fake().is_late = true;
+    room.wish(Wish::Stop);
+    let old = room.fake().recording.0;
+    room.wish(Wish::Start(None));
+    assert_eq!(room.last().id, first);
+    room.fake().is_late = false;
+    room.send(Input::Stopped(old));
+    assert!(room.fake().is_recording && room.last().id != first);
+    // Whatever still says something about the old one changes nothing.
+    room.send(Input::Stopped(old));
+    room.talk("on friday ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(30));
+    assert_eq!(
+        (words(&room.said(first)), words(&room.said(room.last().id))),
+        (vec!["we", "meet"], vec!["on", "friday"])
+    );
+}
+
+#[test]
+fn notes_come_later_once_their_model_is_there() {
+    let mut room = Room::new();
+    let model = room.settings.notes.take();
+    room.restart();
+    // Two Calls without a model, and one in which nobody said anything.
+    for text in ["we meet on friday ... ...", "lunch on friday ... ...", "... ..."] {
+        room.wish(teams());
+        room.talk("", text, "");
+        room.wish(Wish::Stop);
+        room.wait(seconds(10));
+        room.now += seconds(60);
+    }
+    let calls = |room: &Room| Store::open(&room.store, &*room.keys).unwrap().calls().unwrap();
+    assert!(calls(&room).iter().all(|call| matches!(call.state, CallState::Complete(_))));
+    assert_eq!(calls(&room).iter().map(|call| call.wants_notes).collect::<Vec<_>>(), [false, true, true]);
+    let [_, second, first] = calls(&room).iter().map(|call| call.id).collect::<Vec<_>>()[..] else { panic!("three") };
+    room.wish(Wish::Open(first));
+    assert!(room.seen.as_ref().unwrap().wants_notes);
+
+    // The model comes during a Call, so they wait for the end of that one.
+    room.wish(teams());
+    room.fake().thinks = false;
+    room.settings.notes = model;
+    let settings = room.settings.clone();
+    room.send(Input::Settings(Box::new(settings)));
+    room.wait(seconds(5));
+    assert!(room.page(first).notes.lines().is_empty() && room.page(second).notes.lines().is_empty());
+    room.wish(Wish::Stop);
+    room.wait(seconds(5));
+    // One is on its way when the next Call begins, and it goes on afterwards.
+    room.wish(teams());
+    assert!(room.fake().is_recording);
+    room.wish(Wish::Stop);
+    room.wait(seconds(5));
+    room.think();
+    room.wait(seconds(10));
+    for call in [first, second] {
+        let page = room.page(call);
+        assert!(!page.wants_notes && page.title == "The next meeting" && !page.notes.lines().is_empty());
+    }
+    assert!(calls(&room).iter().all(|call| !call.wants_notes));
+}
+
+#[test]
+fn a_call_whose_words_come_after_a_restart_still_gets_its_notes() {
+    let mut room = Room::new();
+    let model = room.settings.notes.take();
+    room.restart();
+    room.fake().is_broken = true;
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("", "we meet on friday ... ...", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(60));
+    assert!(room.last().misses_words && room.said(call).is_empty());
+    room.restart();
+    room.wait(seconds(10));
+    assert_eq!(words(&room.said(call)), ["we", "meet", "on", "friday"]);
+    room.settings.notes = model;
+    let settings = room.settings.clone();
+    room.send(Input::Settings(Box::new(settings)));
+    room.wait(seconds(10));
+    assert_eq!(room.page(call).notes.lines().len(), 1);
+}

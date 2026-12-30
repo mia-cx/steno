@@ -8257,9 +8257,13 @@ dependencies = [
  "serde_json",
  "steno-core",
  "steno-mac",
+ "steno-notes",
+ "steno-redact",
  "steno-speech",
  "steno-store",
+ "steno-text",
  "tempfile",
+ "tokio",
  "tray-icon",
 ]
 
@@ -8344,6 +8348,7 @@ name = "steno-redact"
 version = "0.0.0"
 dependencies = [
  "regex",
+ "serde",
  "unicode-normalization",
 ]
 

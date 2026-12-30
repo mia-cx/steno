@@ -11,7 +11,7 @@ use steno_core::{SAMPLE_RATE, transcript::Update};
 use steno_store::{Audio, Recorder, Speakers};
 
 use crate::{
-    Result, Steno, Step, Token,
+    Result, Steno, StenoError, Step, Token,
     cleaning::{Cleaned, Cleaning},
     hearing::{Hearing, MIC, Tape},
     lock,
@@ -145,19 +145,16 @@ impl Recording {
     }
 
     /// No more sound comes. The models still have to hear the rest. After an error nothing is lost: call this again until it
-    /// works. Until then the models wait.
+    /// works. Until then the models wait. [`StenoError::NotFound`] is the end too: the owner deleted it meanwhile.
     pub fn stop(&self) -> Result<()> {
         let mut open = lock(&self.microphone);
         let Some(microphone) = &mut *open else { return Ok(()) };
-        let stopped_at = *microphone.stopped_at.get_or_insert_with(SystemTime::now);
-        microphone.write()?;
-        microphone.recorder.finish()?;
-        if let Audio::Call(call, _) = self.audio {
-            lock(&self.steno.store).stop_call(call, stopped_at)?;
+        let closed = self.close(microphone);
+        if matches!(closed, Ok(()) | Err(StenoError::NotFound)) {
+            *open = None;
+            self.is_over.store(true, Ordering::Release);
         }
-        *open = None;
-        self.is_over.store(true, Ordering::Release);
-        Ok(())
+        closed
     }
 
     /// Call this before the first step, and again when a speech model or any of the steps failed: everything goes on from what
@@ -290,6 +287,16 @@ impl Recording {
         let Some(microphone) = &mut *open else { return Ok(()) };
         microphone.waiting.push_back(waiting);
         microphone.write()
+    }
+
+    fn close(&self, microphone: &mut Microphone) -> Result<()> {
+        let stopped_at = *microphone.stopped_at.get_or_insert_with(SystemTime::now);
+        microphone.write()?;
+        microphone.recorder.finish()?;
+        if let Audio::Call(call, _) = self.audio {
+            lock(&self.steno.store).stop_call(call, stopped_at)?;
+        }
+        Ok(())
     }
 
     fn tape<'a>(&self, store: &'a steno_store::Store) -> Tape<'a> {

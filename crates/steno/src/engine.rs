@@ -15,10 +15,11 @@ pub use log::Log;
 pub use world::{Chore, Folders, Update, World};
 
 use crate::{
-    models,
+    calls::{self, CALL, TextModel},
+    models::{self, Package},
     state::{
-        Action, AppRule, AppSwitch, Deleted, Entry, Export, Kind, Mode, ModelTrouble, Now, Pairs, Permission, State,
-        Switch, Trouble,
+        Action, AppRule, AppSwitch, CallApp, Deleted, Detail, Entry, Export, Kind, Mode, ModelTrouble, Now, Pairs,
+        Permission, Service, State, Switch, Trouble,
     },
 };
 use noticing::Noticing;
@@ -41,16 +42,11 @@ use steno_core::{
 use steno_mac::{
     apple_model,
     microphone::{self, Loudness},
-    permissions::{Control, Microphone, Permissions},
+    permissions::{AppSound, Control, Microphone, Permissions},
 };
-use steno_speech::ModelFile;
-use steno_store::{Audio, Dictation, DictationId, Error, KeyStore, Recorder, Store};
+use steno_redact::Kind as Hidden;
+use steno_store::{Audio, CallId, Dictation, DictationId, Error, KeyStore, Recorder, Store};
 
-/// The model that Talk hears with, and its files.
-pub const SPEECH_MODEL: &str = "Nemotron Labs Unified 0.6B";
-/// The one that is part of macOS.
-const CLEANING_MODEL: &str = "Apple On-Device";
-const SPEECH_FILES: &[ModelFile] = &[ModelFile::WORDS, ModelFile::VOICE];
 /// A longer gap in the sound is this long for the models, and as long as it was in the recording.
 const GAP: u64 = SAMPLE_RATE as u64;
 /// What couldn't be cleared or saved gets another try after this long.
@@ -120,8 +116,10 @@ pub enum Input {
     },
 
     Permissions(Permissions),
+    /// From the download with this number.
     Download {
-        model: String,
+        number: u64,
+        package: Package,
         progress: Progress,
     },
     /// How many bytes the store takes, after something slow was done with it.
@@ -129,10 +127,33 @@ pub enum Input {
         bytes: u64,
         trouble: Option<Error>,
     },
+    /// The Call that records now.
+    Call(Option<calls::Now>),
+    /// This Call is new, or something changed that Home shows of it.
+    CallSaved(CallId),
+    /// Calls as Home shows them. `None` for one that isn't there now.
+    CallEntries(Vec<(CallId, Option<Entry>)>),
+    CallNotStarted(Error),
+    /// The owner quit, and the disk doesn't take the last of this Call.
+    CallUnsaved(CallId),
+    /// The Engine of Calls has finished.
+    CallsLeft,
+    /// The open apps that a Call can hear changed.
+    CallApps(Vec<CallApp>),
     /// With how many recordings it had to leave out, because they are damaged.
     Exported(steno_store::Result<usize>),
     Tick,
-    Quit,
+    /// `loses` when Steno may go without what it couldn't save of a Call.
+    Quit {
+        loses: bool,
+    },
+}
+
+struct Leaves {
+    by: Duration,
+    /// What a Call couldn't save may go.
+    loses: bool,
+    is_late: bool,
 }
 
 pub enum Progress {
@@ -166,14 +187,25 @@ pub struct Engine<W> {
     unfinished: VecDeque<DictationId>,
     recovery: Option<Recovery>,
     /// Dictations whose text misses a part. The next start tries those again.
-    incomplete: BTreeSet<i64>,
+    /// Each has the number of words that were heard in the fullest of its texts so far.
+    incomplete: BTreeMap<i64, usize>,
+    /// Whether the Engine of Calls runs, and what it knows.
+    has_calls: bool,
+    call_settings: Option<calls::Settings>,
     /// The dictation that the microphone records now.
     recording: Option<Id>,
     /// Until when Steno may still finish what it does before it quits.
-    leaves_by: Option<Duration>,
+    /// The owner quit. Talk gets until then, and a Call too when the owner gave up what isn't saved of it.
+    leaves: Option<Leaves>,
     clear_at: Duration,
+    /// The number of the last download, or of the stop after it.
+    downloads: u64,
+    /// Those that come after the one that runs.
+    to_download: VecDeque<Package>,
     /// Entries on Home that aren't in the store yet, and when to try again.
     unsaved: BTreeSet<u64>,
+    /// Recordings whose end the disk can't take now. Nothing listens to them before it is there.
+    late_sounds: Vec<(DictationId, Recorder)>,
     save_at: Duration,
 }
 
@@ -186,7 +218,9 @@ struct Row {
     cleans: bool,
 }
 
-const INCOMPLETE: &str = "incomplete dictations";
+const INCOMPLETE: &str = "texts that miss a part";
+/// The same from before it was counted how many words were heard: only the numbers of the dictations.
+const INCOMPLETE_ONCE: &str = "incomplete dictations";
 /// Entries on Home that the store doesn't know at all are numbered down from the last number.
 const UNSAVED: u64 = u64::MAX / 2;
 
@@ -214,14 +248,8 @@ struct Sound {
 
 /// What this version has and does before the owner changed anything, on a Mac with this much memory in GB.
 pub fn new_installation(memory: u64) -> State {
-    let mut state = State {
-        memory,
-        later: [Mode::Call, Mode::Tab].into(),
-        usable: Some([SPEECH_MODEL, CLEANING_MODEL].map(String::from).into()),
-        downloaded: [CLEANING_MODEL.into()].into(),
-        modes: [(Mode::Talk, Now::NoModel)].into(),
-        ..State::default()
-    };
+    let mut state =
+        State { memory, later: [Mode::Tab].into(), modes: [(Mode::Talk, Now::NoModel)].into(), ..State::default() };
     saved::load(&mut state, None).expect("only a store can fail");
     state.chosen = models::pick(memory);
     state
@@ -247,17 +275,24 @@ impl<W: World> Engine<W> {
             is_speech_loaded: false,
             unfinished: VecDeque::new(),
             recovery: None,
-            incomplete: BTreeSet::new(),
+            incomplete: BTreeMap::new(),
+            has_calls: false,
+            call_settings: None,
             recording: None,
-            leaves_by: None,
+            leaves: None,
             clear_at: Duration::ZERO,
+            downloads: 0,
+            to_download: VecDeque::new(),
             unsaved: BTreeSet::new(),
+            late_sounds: Vec::new(),
             save_at: Duration::ZERO,
         }
     }
 
     /// Opens the store and gets everything ready.
     pub fn start(&mut self, now: Duration) {
+        // A Call that goes on needs its models at once. Without the one for the Notes, its last pass would be over.
+        self.look_for_speech();
         if let Err(error) = self.open_store() {
             self.store_failed(&error);
         }
@@ -265,9 +300,12 @@ impl<W: World> Engine<W> {
             self.state.chosen = models::pick(self.state.memory);
         }
         self.world.wake_cleaner();
-        self.look_for_speech();
         if !self.has_speech {
-            self.download();
+            self.download(Package::Speech);
+        }
+        // It is small, and without it everybody in an app is the same person.
+        if !self.state.downloaded.contains(&Package::Speakers) {
+            self.download(Package::Speakers);
         }
         self.turn_talk(now);
         self.settle(now);
@@ -276,8 +314,9 @@ impl<W: World> Engine<W> {
     pub fn wake_at(&self) -> Option<Duration> {
         let noticing = self.noticing.as_ref().map(|(_, noticing)| noticing.wake_at());
         let clear = self.store.is_some().then_some(self.clear_at);
-        let save = (self.store.is_some() && !self.unsaved.is_empty()).then_some(self.save_at);
-        [self.talk.wake_at(), noticing, clear, save, self.leaves_by].into_iter().flatten().min()
+        let save = (self.store.is_some() && self.is_late()).then_some(self.save_at);
+        let leaves = self.leaves.as_ref().filter(|leaves| !leaves.is_late).map(|leaves| leaves.by);
+        [self.talk.wake_at(), noticing, clear, save, leaves].into_iter().flatten().min()
     }
 
     pub fn hear(&mut self, input: Input, now: Duration) {
@@ -287,8 +326,12 @@ impl<W: World> Engine<W> {
                     self.hear(input, now);
                 }
             }
-            Input::Press if self.leaves_by.is_none() => self.press(now),
-            Input::Press => {}
+            Input::Press => {
+                if self.leaves.is_none() {
+                    self.press(now);
+                }
+                self.world.key_is_known();
+            }
             Input::Release => self.tell(Event::Released, now),
             Input::Escape => self.tell(Event::Escaped, now),
             Input::ShortcutTaken(is_taken) => {
@@ -356,13 +399,20 @@ impl<W: World> Engine<W> {
                 if permissions.microphone == Microphone::Allowed {
                     granted.insert(Permission::Microphone);
                 }
+                if matches!(permissions.app_sound, AppSound::Allowed | AppSound::Unknown) {
+                    granted.insert(Permission::AppSound);
+                }
                 if permissions.control != Control::Nowhere {
                     granted.insert(Permission::Apps);
                 }
                 self.state.granted = granted;
                 self.is_changed = true;
             }
-            Input::Download { model, progress } => self.downloaded(model, progress, now),
+            // Only the last one counts, because one that was stopped still has something to say.
+            Input::Download { number, package, progress } if number == self.downloads => {
+                self.downloaded(package, progress, now);
+            }
+            Input::Download { .. } => {}
             Input::Stored { bytes, trouble } => {
                 self.state.stored_bytes = bytes;
                 self.is_changed = true;
@@ -375,6 +425,21 @@ impl<W: World> Engine<W> {
                     Some(error) => self.store_failed(&error),
                 }
             }
+            Input::Call(call) => {
+                self.world.guard(call.is_some());
+                self.state.call = call;
+                self.is_changed = true;
+            }
+            Input::CallSaved(call) => self.load_calls(Some(call)),
+            Input::CallEntries(entries) => self.show_calls(entries),
+            // The bar shows it, because the owner can be anywhere.
+            Input::CallNotStarted(error) => self.tell(self.recording_failed(&error), now),
+            Input::CallUnsaved(call) => self.world.show(Update::Unsaved(call)),
+            Input::CallsLeft => self.has_calls = false,
+            Input::CallApps(apps) => {
+                self.state.call_apps = apps;
+                self.is_changed = true;
+            }
             Input::Exported(result) => {
                 self.state.export = Some(result.as_ref().map_or(Export::Failed, |left_out| Export::Done(*left_out)));
                 self.is_changed = true;
@@ -383,10 +448,13 @@ impl<W: World> Engine<W> {
                 }
             }
             Input::Tick => self.tell(Event::Tick, now),
-            Input::Quit => {
-                self.leaves_by = Some(now + LEAVING);
+            Input::Quit { loses } => {
+                self.leaves = Some(Leaves { by: now + LEAVING, loses, is_late: false });
                 if self.recording.is_some() {
                     self.world.stop_recording();
+                }
+                if self.has_calls {
+                    self.world.tell_calls(calls::Input::Quit { loses });
                 }
             }
         }
@@ -413,10 +481,12 @@ impl<W: World> Engine<W> {
         }
     }
 
-    /// Whether the last sound has come and the last text is written, or that takes too long.
+    /// Whether the last sound has come and the last text is written, or that takes too long. Calls take as long as they
+    /// need, because only the disk or the owner can say that the end of one may go.
     fn has_left(&self, now: Duration) -> bool {
-        let is_busy = self.recording.is_some() || self.talk.is_finishing();
-        self.leaves_by.is_some_and(|by| !is_busy || by <= now)
+        let Some(Leaves { by, loses, .. }) = self.leaves else { return false };
+        let (is_late, is_talking) = (by <= now, self.recording.is_some() || self.talk.is_finishing());
+        (is_late || !is_talking) && (is_late && loses || !self.has_calls)
     }
 
     /// Finishes what may not wait until the next start.
@@ -424,12 +494,20 @@ impl<W: World> Engine<W> {
         for id in self.sounds.keys().copied().collect::<Vec<_>>() {
             self.flush_sound(id);
         }
+        self.world.guard(false);
         self.save_what_is_late();
+        // Undo is over, and nothing remembers a Call that should go.
+        if let Some(store) = &mut self.store {
+            let calls = deleted_calls(&self.state);
+            let failed = calls.into_iter().filter_map(|call| store.delete_call(call).err()).last();
+            failed.into_iter().for_each(|error| self.folders.log.write(&format!("a Call isn't deleted: {error}")));
+        }
         self.world.show(Update::Left);
     }
 
     /// Does what became possible, and shows what changed.
     fn settle(&mut self, now: Duration) {
+        self.leaves.iter_mut().for_each(|leaves| leaves.is_late = leaves.by <= now);
         if let Some((_, noticing)) = &mut self.noticing {
             let (found, is_over) = (noticing.look(now), noticing.is_over(now));
             if is_over {
@@ -441,7 +519,7 @@ impl<W: World> Engine<W> {
             self.clear_at = now + DAY;
             self.with_store(|store| store.clear(SystemTime::now()));
         }
-        if !self.unsaved.is_empty() && self.save_at <= now {
+        if self.is_late() && self.save_at <= now {
             self.save_at = now + AGAIN;
             self.save_what_is_late();
         }
@@ -453,6 +531,9 @@ impl<W: World> Engine<W> {
             () => Now::Ready,
         };
         self.is_changed |= self.state.modes.insert(Mode::Talk, mode) != Some(mode);
+        let mode = if self.has_speech { Now::Ready } else { Now::NoModel };
+        self.is_changed |= self.state.modes.insert(Mode::Call, mode) != Some(mode);
+        self.tell_settings();
         if std::mem::take(&mut self.is_changed) {
             self.world.show(Update::State(Box::new(self.state.clone())));
         }
@@ -543,12 +624,11 @@ impl<W: World> Engine<W> {
             FindPlace { id } => self.world.find_place(id),
             Save { id, raw, cleaned, is_whole } => {
                 let saved = self.rows.get(&id).and_then(|row| row.saved).filter(|_| !is_whole);
-                saved.into_iter().for_each(|saved| self.set_incomplete(saved, true));
+                saved.into_iter().for_each(|saved| self.set_incomplete(saved, Some(count_words(&raw))));
                 return self.keep(id, raw, cleaned, now);
             }
             Keep { id } => {
-                self.flush_sound(id);
-                self.sounds.remove(&id);
+                self.end_sound(id, now);
                 let saved = self.rows.remove(&id).and_then(|row| row.saved);
                 self.unfinished.extend(saved);
             }
@@ -674,9 +754,21 @@ impl<W: World> Engine<W> {
         }
     }
 
-    fn keep(&mut self, id: Id, raw: String, cleaned: String, now: Duration) -> Option<Event<'static>> {
+    /// What the disk can't take now stays in memory, and is tried again.
+    fn end_sound(&mut self, id: Id, now: Duration) {
         self.flush_sound(id);
-        self.sounds.remove(&id);
+        let recorder = self.sounds.remove(&id).and_then(|sound| sound.recorder);
+        let saved = self.rows.get(&id).and_then(|row| row.saved);
+        if let Some((saved, mut recorder)) = saved.zip(recorder)
+            && recorder.finish().is_err()
+        {
+            self.late_sounds.push((saved, recorder));
+            self.save_at = now + AGAIN;
+        }
+    }
+
+    fn keep(&mut self, id: Id, raw: String, cleaned: String, now: Duration) -> Option<Event<'static>> {
+        self.end_sound(id, now);
         let row = self.rows.get(&id)?;
         let saved = match (&self.store, row.saved) {
             (Some(store), Some(saved)) => store.save_dictation(saved, &raw, &cleaned),
@@ -752,10 +844,15 @@ impl<W: World> Engine<W> {
 
     /// Does what the owner asked for in the window, the menu or the bar.
     fn act(&mut self, action: Action, now: Duration) {
+        let action = match action {
+            Action::Call(wish) => return self.world.tell_calls(calls::Input::Wish(wish)),
+            action => action,
+        };
         self.is_changed = true;
         if matches!(action, Action::DeleteEntry(_) | Action::DeleteApp(_) | Action::Forget) {
             let deleted = self.deleted();
             self.delete(deleted);
+            self.delete_calls(deleted_calls(&self.state));
         }
         match &action {
             Action::Correct(yes) => {
@@ -790,17 +887,26 @@ impl<W: World> Engine<W> {
                     return;
                 }
             }
-            Action::StopDownload(_) => self.world.stop_download(),
+            Action::StopDownload(package) => {
+                if self.to_download.front() == Some(package) {
+                    self.downloads += 1;
+                    self.world.stop_download();
+                }
+            }
             Action::Set(Switch::LaunchAtLogin, is_on) => self.world.launch_at_login(*is_on),
             _ => {}
         }
-        let (is_talk, is_download) =
-            (matches!(action, Action::Set(Switch::Mode(Mode::Talk), _)), matches!(action, Action::Download(_)));
+        let is_talk = matches!(action, Action::Set(Switch::Mode(Mode::Talk), _));
+        let to_download = if let Action::Download(package) = &action { Some(*package) } else { None };
         let is_keep = matches!(action, Action::Keep(..));
         let is_deleting = matches!(action, Action::DeleteEntry(_) | Action::DeleteApp(_));
         let is_undo = matches!(action, Action::Undo);
         let deleted = self.deleted();
+        let to_stop = if let Action::StopDownload(package) = &action { Some(*package) } else { None };
         self.state.apply(action);
+        if let Some(package) = to_stop {
+            self.after_download(package);
+        }
         if is_deleting {
             let deleted = self.deleted();
             self.discard(&deleted, true);
@@ -811,8 +917,8 @@ impl<W: World> Engine<W> {
         if is_talk {
             self.turn_talk(now);
         }
-        if is_download {
-            self.download();
+        if let Some(package) = to_download {
+            self.download(package);
         }
         if is_keep {
             self.clear_at = now;
@@ -832,15 +938,17 @@ impl<W: World> Engine<W> {
         saved::load(&mut self.state, Some(&store))?;
         let dictations = store.dictations(MOST)?;
         self.incomplete = store.setting(INCOMPLETE)?.unwrap_or_default();
+        self.take_over(&store, &dictations)?;
         // Another copy of Steno that runs has dictations of its own, and they only look as if a crash cut them off.
-        let is_alone = match store.share() {
-            Ok(_) => true,
-            Err(Error::InUse) => false,
+        let for_calls = match store.share() {
+            Ok(shared) => Some(shared),
+            Err(Error::InUse) => None,
             Err(error) => return Err(error),
         };
+        let is_alone = for_calls.is_some();
         let running: Vec<_> = self.rows.values().filter_map(|row| row.saved).collect();
         let is_unfinished = |dictation: &&Dictation| {
-            let is_open = dictation.raw.is_empty() || self.incomplete.contains(&dictation.id.0);
+            let is_open = dictation.raw.is_empty() || self.incomplete.contains_key(&dictation.id.0);
             is_alone && is_open && dictation.memo.is_none() && !running.contains(&dictation.id)
         };
         self.unfinished = dictations.iter().filter(is_unfinished).map(|dictation| dictation.id).collect();
@@ -849,9 +957,113 @@ impl<W: World> Engine<W> {
         let known = dictations.into_iter().filter(|dictation| !dictation.raw.is_empty());
         self.state.history = Arc::new(known.map(entry_of).collect());
         (self.store, self.is_changed) = (Some(store), true);
+        if let Some(store) = for_calls.filter(|_| !self.has_calls) {
+            let settings = self.settings_for_calls();
+            self.call_settings = Some(settings.clone());
+            self.world.start_calls(store, settings, calls::mac::servers(&self.state.server));
+            self.has_calls = true;
+        }
+        self.load_calls(None);
         self.delete(discarded);
         self.look_at_size();
         if is_alone { Ok(()) } else { Err(Error::InUse) }
+    }
+
+    /// Remembers what an earlier version knew of texts that miss a part.
+    fn take_over(&mut self, store: &Store, dictations: &[Dictation]) -> steno_store::Result<()> {
+        let once: BTreeSet<i64> = store.setting(INCOMPLETE_ONCE)?.unwrap_or_default();
+        if once.is_empty() {
+            return Ok(());
+        }
+        for dictation in dictations.iter().filter(|dictation| once.contains(&dictation.id.0)) {
+            self.incomplete.entry(dictation.id.0).or_insert(count_words(&dictation.raw));
+        }
+        store.set_setting(INCOMPLETE, &self.incomplete)?;
+        store.set_setting(INCOMPLETE_ONCE, &BTreeSet::<i64>::new())
+    }
+
+    /// Puts this Call on Home as it is now, or all of them.
+    fn load_calls(&mut self, call: Option<CallId>) {
+        let (folder, keys) = (self.folders.store.clone(), self.keys.clone());
+        self.world.later(Box::new(move || {
+            let store = Store::open(&folder, &*keys).ok()?;
+            let calls = match call {
+                Some(call) => vec![call],
+                None => store.calls().ok()?.into_iter().map(|call| call.id).collect(),
+            };
+            let entry = |call| (call, calls::entry(&store, call).ok().flatten());
+            Some(Input::CallEntries(calls.into_iter().map(entry).collect()))
+        }));
+    }
+
+    fn show_calls(&mut self, entries: Vec<(CallId, Option<Entry>)>) {
+        let deleted = deleted_calls(&self.state);
+        for (call, entry) in entries {
+            Arc::make_mut(&mut self.state.history).retain(|there| there.id != CALL + call.0 as u64);
+            if let Some(entry) = entry.filter(|_| !deleted.contains(&call)) {
+                self.add_entry(entry);
+            }
+        }
+        self.is_changed = true;
+    }
+
+    fn settings_for_calls(&self) -> calls::Settings {
+        let state = &self.state;
+        let has_notes = state.downloaded.contains(&Package::Notes);
+        let notes = has_notes.then(|| TextModel::Local(self.folders.models.join(Package::Notes.files()[0].name)));
+        let kinds = [
+            (Detail::Passwords, &[Hidden::Password, Hidden::Key][..]),
+            (Detail::Bank, &[Hidden::Bank]),
+            (Detail::Cards, &[Hidden::Card]),
+            (Detail::Identity, &[Hidden::Id]),
+            (Detail::Names, &[Hidden::Name]),
+            (Detail::Dates, &[Hidden::Date]),
+            (Detail::Addresses, &[Hidden::Address]),
+            (Detail::Phones, &[Hidden::Phone]),
+            (Detail::Emails, &[Hidden::Email]),
+        ];
+        let hides = kinds.iter().filter(|(detail, _)| state.is_on(Switch::Hide(*detail)));
+        calls::Settings {
+            memory: state.memory,
+            lists: saved::word_lists(state),
+            cleans: state.model_trouble.is_none(),
+            reminds: state.is_on(Switch::RemindInCall),
+            notes,
+            drafts: state.drafts.map(|service| match service {
+                Service::ClaudeCode => TextModel::ClaudeCode,
+                Service::Codex => TextModel::Codex,
+            }),
+            hides: hides.flat_map(|(_, kinds)| kinds.iter().copied()).collect(),
+            countries: self.world.countries(),
+            folder: state.call_folder.clone(),
+        }
+    }
+
+    /// Calls hear about the settings only when one of theirs changed.
+    fn tell_settings(&mut self) {
+        if self.call_settings.is_none() {
+            return;
+        }
+        let settings = self.settings_for_calls();
+        if self.call_settings.as_ref() != Some(&settings) {
+            self.call_settings = Some(settings.clone());
+            self.world.tell_calls(calls::Input::Settings(Box::new(settings)));
+        }
+    }
+
+    /// The Engine of Calls lets go of them first.
+    fn delete_calls(&mut self, calls: Vec<CallId>) {
+        if calls.is_empty() {
+            return;
+        }
+        self.world.tell_calls(calls::Input::Deleted(calls.clone()));
+        calls.iter().for_each(|call| self.world.show(Update::NoCall(*call)));
+        self.with_store(move |store| {
+            calls.into_iter().try_for_each(|call| match store.delete_call(call) {
+                Err(Error::NotFound) => Ok(()),
+                result => result,
+            })
+        });
     }
 
     /// Saves the texts that are only on Home, because the store was locked or the disk was full.
@@ -879,18 +1091,25 @@ impl<W: World> Engine<W> {
         Ok(())
     }
 
-    /// Remembers whether the text of this dictation misses a part.
-    fn set_incomplete(&mut self, dictation: DictationId, is_incomplete: bool) {
-        let has_changed =
-            if is_incomplete { self.incomplete.insert(dictation.0) } else { self.incomplete.remove(&dictation.0) };
-        if has_changed
+    /// Remembers that the text of this dictation misses a part, and how many words were heard. With `None` it is whole.
+    fn set_incomplete(&mut self, dictation: DictationId, heard: Option<usize>) {
+        let before = match heard {
+            Some(heard) => self.incomplete.insert(dictation.0, heard),
+            None => self.incomplete.remove(&dictation.0),
+        };
+        if before != heard
             && let Some(Err(error)) = self.store.as_ref().map(|store| store.set_setting(INCOMPLETE, &self.incomplete))
         {
             self.folders.log.write(&format!("nobody remembers that a text misses a part: {error}"));
         }
     }
 
+    fn is_late(&self) -> bool {
+        !self.unsaved.is_empty() || !self.late_sounds.is_empty()
+    }
+
     fn save_what_is_late(&mut self) {
+        self.late_sounds.retain_mut(|(_, recorder)| recorder.finish().is_err());
         let Some(store) = self.store.take() else { return };
         if let Err(error) = self.save_late(&store) {
             self.folders.log.write(&format!("texts are still only on Home: {error}"));
@@ -912,8 +1131,14 @@ impl<W: World> Engine<W> {
             let all = all.map(|all| all.chain(self.deleted()).filter(|id| !running.contains(id)).collect::<Vec<_>>());
             let result = all.and_then(|all| store.set_discarded(&all, true).map(|()| all));
             let _ = noticing::forget(store);
+            let calls = store.calls().unwrap_or_default();
+            let running = self.state.call.as_ref().map(|call| call.id);
+            let calls = calls.iter().map(|call| call.id).filter(|call| Some(*call) != running).collect();
             match result {
-                Ok(all) => self.delete(all),
+                Ok(all) => {
+                    self.delete(all);
+                    self.delete_calls(calls);
+                }
                 Err(error) => {
                     self.store_failed(&error);
                     return false;
@@ -937,12 +1162,16 @@ impl<W: World> Engine<W> {
     /// What was deleted, once Undo can't bring it back any more.
     fn deleted(&self) -> Vec<DictationId> {
         match &self.state.deleted {
-            Some(Deleted::Entries(entries)) => entries.iter().map(|entry| DictationId(entry.id as i64)).collect(),
+            Some(Deleted::Entries(entries)) => {
+                let dictations = entries.iter().filter(|entry| matches!(entry.kind, Kind::Dictated { .. }));
+                dictations.map(|entry| DictationId(entry.id as i64)).collect()
+            }
             _ => Vec::new(),
         }
     }
 
     fn delete(&mut self, dictations: Vec<DictationId>) {
+        self.late_sounds.retain(|(id, _)| !dictations.contains(id));
         if !dictations.is_empty() {
             self.with_store(move |store| {
                 dictations.into_iter().try_for_each(|id| match store.delete_dictation(id) {
@@ -967,37 +1196,62 @@ impl<W: World> Engine<W> {
     }
 
     fn look_for_speech(&mut self) {
-        self.has_speech = SPEECH_FILES.iter().all(|file| self.folders.models.join(file.name).exists());
-        if self.has_speech {
-            self.state.downloaded.insert(SPEECH_MODEL.into());
-        }
+        let is_there =
+            |package: &Package| package.files().iter().all(|file| self.folders.models.join(file.name).exists());
+        self.state.downloaded = Package::ALL.into_iter().filter(is_there).collect();
+        self.has_speech = self.state.downloaded.contains(&Package::Speech);
         self.is_changed = true;
     }
 
-    fn download(&mut self) {
-        self.state.apply(Action::Download(SPEECH_MODEL.into()));
-        self.world.download(SPEECH_FILES, self.folders.models.clone(), SPEECH_MODEL.into());
+    fn download(&mut self, package: Package) {
+        self.state.apply(Action::Download(package));
+        if !self.to_download.contains(&package) {
+            self.to_download.push_back(package);
+            if self.to_download.len() == 1 {
+                self.download_next();
+            }
+        }
     }
 
-    fn downloaded(&mut self, model: String, progress: Progress, now: Duration) {
+    fn download_next(&mut self) {
+        if let Some(package) = self.to_download.front() {
+            self.downloads += 1;
+            self.world.download(self.downloads, *package, self.folders.models.clone());
+        }
+    }
+
+    /// Goes on with the next one, once this one is done, broke off or was stopped.
+    fn after_download(&mut self, package: Package) {
+        let was_running = self.to_download.front() == Some(&package);
+        self.to_download.retain(|other| *other != package);
+        if was_running {
+            self.download_next();
+        }
+    }
+
+    fn downloaded(&mut self, package: Package, progress: Progress, now: Duration) {
         self.is_changed = true;
         match progress {
             Progress::Bytes(bytes) => {
-                let all: u64 = SPEECH_FILES.iter().map(|file| file.bytes).sum();
-                if let Some(done) = self.state.downloading.get_mut(&model) {
+                let all: u64 = package.files().iter().map(|file| file.bytes).sum();
+                if let Some(done) = self.state.downloading.get_mut(&package) {
                     *done = bytes as f32 / all as f32;
                 }
             }
             Progress::Done => {
-                self.state.downloading.remove(&model);
+                self.state.downloading.remove(&package);
                 self.look_for_speech();
-                self.turn_talk(now);
+                self.after_download(package);
+                if package == Package::Speech {
+                    self.turn_talk(now);
+                }
             }
             Progress::Failed(reason) => {
                 self.folders.log.write(&format!("the download stopped: {reason}"));
-                if self.state.downloading.remove(&model).is_some() {
-                    self.state.download_failed.insert(model);
+                if self.state.downloading.remove(&package).is_some() {
+                    self.state.download_failed.insert(package);
                 }
+                self.after_download(package);
             }
         }
     }
@@ -1013,6 +1267,17 @@ impl Sound {
         let was_failing = std::mem::replace(&mut self.is_failing, result.is_err());
         result.err().filter(|_| !was_failing)
     }
+}
+
+/// The Calls that Undo could still bring back.
+fn deleted_calls(state: &State) -> Vec<CallId> {
+    let Some(Deleted::Entries(entries)) = &state.deleted else { return Vec::new() };
+    let call = |entry: &Entry| if let Kind::Call { id, .. } = entry.kind { Some(id) } else { None };
+    entries.iter().filter_map(call).collect()
+}
+
+fn count_words(text: &str) -> usize {
+    text.split_whitespace().count()
 }
 
 /// What an error of the store means to the owner.

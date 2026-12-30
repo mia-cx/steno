@@ -7,7 +7,9 @@
 set -euo pipefail
 [[ "$(uname)" == Darwin ]] || exec cargo "$@"
 
-LEAST_FREE_GIB=6
+# A release build makes everything again. The others mostly add to what is there.
+LEAST_FREE_GIB=4
+[[ " $* " == *" --release "* ]] && LEAST_FREE_GIB=6
 BUILD_DIR="${STENO_BUILD_DIR:-/Volumes/Daedalus/steno-scratch}"
 [[ -d "$BUILD_DIR" ]] || exec cargo "$@"
 export CARGO_HOME="$BUILD_DIR/cargo" CARGO_TARGET_DIR="$BUILD_DIR/target" CARGO_BUILD_JOBS=4

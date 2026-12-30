@@ -36,3 +36,15 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 - A text that didn't land is a normal end, not an error: grey, with its own words and Copy. It says what the owner can do.
 - What went wrong has a title, and a second line with what helps. The bar goes away by itself, so nothing in it is the only place where something can be found.
 - It asks about a correction only when nobody is dictating.
+
+## The window of a Call
+
+- A window of its own, 1020 by 720 points and never smaller than 640 by 440, so a Call can stay beside other work. Each Call opens in its own.
+- The header holds the title, one line under it and at most three buttons. That line has a fixed place, so nothing moves when something goes wrong. It shows how long the Call takes and only the most important thing beside that: a full disk, then missing sound, a mute, the reminder, and last that the mute of the app can't be read. Whether the owner's microphone is in the Call stands beside the time in all of these, as a sign.
+- End Call is the only blue button while a Call runs. Before the first word it is Copy Sentence, in the empty transcript.
+- The transcript shows a name only when somebody else begins, with the moment beside it. Lines are at most 720 points wide. Uncertain words are grey and come after the certain ones.
+- A selection highlights exactly what Copy gives, names included. A turn that is cleaned while the selection ends in it keeps its raw text until the selection is gone.
+- A line of the Notes is plain text until it is clicked, and then a field. The blue time beside it goes to where it was said, and selects that.
+- The panes are the transcript and the Notes, and every draft gets one beside the Notes. They can be dragged by their title. The View menu does the same for the keyboard. None of them closes, because nothing would bring it back.
+- A draft shows as finished text. Edit shows its Markdown.
+- The sentence about the recording is in the first language of the Mac that Steno knows, English or Dutch. The owner can change it in Settings, and an empty field brings Steno's own back.

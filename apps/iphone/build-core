@@ -17,7 +17,7 @@ library="$TARGET/aarch64-apple-darwin/release/libsteno_phone.a"
 [[ -f "$library" ]] || library="$TARGET/${targets[0]}/release/libsteno_phone.a"
 ./scripts/cargo run -p steno-phone --features bindings -- generate "$library" --language swift --out-dir "$OUT/swift"
 
-mkdir -p "$OUT/headers/steno_phoneFFI"
+mkdir -p "$OUT/headers/steno_phoneFFI" "$CORE/Sources/StenoPhone"
 cp "$OUT/swift/steno_phoneFFI.h" "$OUT/headers/steno_phoneFFI/"
 cp "$OUT/swift/steno_phoneFFI.modulemap" "$OUT/headers/steno_phoneFFI/module.modulemap"
 cp "$OUT/swift/steno_phone.swift" "$CORE/Sources/StenoPhone/"

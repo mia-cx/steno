@@ -162,3 +162,30 @@ fn an_hour_of_transcript_takes_less_than_50_ms() {
     println!("{} characters: first {first:?}, then {fastest:?}, with 200 known {known:?}", text.chars().count());
     assert!(fastest.max(known) < Duration::from_millis(50), "{fastest:?}, {known:?}");
 }
+
+/// Nothing in these sentences says that it is a name or a password.
+#[test]
+fn what_is_known_to_be_private_is_hidden_wherever_it_stands() {
+    let mut session = Redactor::new(&[Kind::Name], &[]).session();
+    assert_eq!(session.hide("Will: Will you come? I will."), "Will: Will you come? I will.");
+    session.insist("Will", Kind::Name);
+    session.insist("the boss", Kind::Name);
+    session.insist("Mark de Groot", Kind::Name);
+    let text = "Will: Will's plan. I will ask Mark, the boss of Mark de Groot, not at will.";
+    let hidden = session.hide(text);
+    assert_eq!(hidden, "[person 1]: [person 1]'s plan. I will ask [person 2], [person 3] of [person 4], not at will.");
+    assert_eq!(session.restore(&hidden), text);
+
+    // What went out as a stand-in goes out as one again, also in another session.
+    for secret in ["welkom", "@#$%@#", "**", "(-:"] {
+        let mut first = Redactor::default().session();
+        first.hide(&format!("Het wachtwoord: {secret}"));
+        let copy = first.clone();
+        first.hide("wachtwoord: anders");
+        let answer = format!("Log in met [password 1]. Je bent {secret}.");
+        assert_eq!(copy.details_in(&answer), [(Kind::Password, secret.to_owned())]);
+        let mut second = Redactor::default().session();
+        copy.details_in(&answer).iter().for_each(|(kind, detail)| second.insist(detail, *kind));
+        assert_eq!(second.hide(&copy.restore(&answer)), "Log in met [password 1]. Je bent [password 1].");
+    }
+}

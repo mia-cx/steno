@@ -1,8 +1,9 @@
 //! What the owner set, as the store keeps it.
 use crate::{
-    models::Job,
-    state::{AppRule, AppSwitch, Context, Detail, Kept, Mode, Pairs, Server, State, Switch},
+    models::{self, Job},
+    state::{AppRule, AppSwitch, Context, Detail, Kept, Mode, Pairs, Server, Service, State, Switch},
 };
+use gpui_kit::base::dock::PanelState;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -21,6 +22,12 @@ struct Saved {
     server: Server,
     about_me: String,
     call_folder: Option<PathBuf>,
+    call_panes: Option<PanelState>,
+    sentence: Option<String>,
+    drafts: Option<Service>,
+    /// Whether this was saved by a version that has Calls. An older one has them neither on nor off.
+    #[serde(default)]
+    knows_calls: bool,
     /// How many days to keep what Tab learned from. 0 is forever.
     keep_writing: u16,
 }
@@ -45,6 +52,10 @@ impl Default for Saved {
             server: Server::default(),
             about_me: String::new(),
             call_folder: None,
+            call_panes: None,
+            sentence: None,
+            drafts: None,
+            knows_calls: false,
             keep_writing: 90,
         }
     }
@@ -57,6 +68,15 @@ pub fn load(state: &mut State, store: Option<&Store>) -> Result<()> {
     let saved = store.map(|store| store.setting::<Saved>(NAME)).transpose()?.flatten().unwrap_or_default();
     (state.on, state.apps, state.chosen) = (saved.on, saved.apps, saved.chosen);
     (state.server, state.about_me, state.call_folder) = (saved.server, saved.about_me, saved.call_folder);
+    (state.call_panes, state.drafts, state.sentence) = (saved.call_panes, saved.drafts, saved.sentence);
+    if !saved.knows_calls {
+        state.on.insert(Switch::Mode(Mode::Call));
+        let is_for_calls = |job: &Job| matches!(job, Job::CallLive | Job::CallVoices | Job::CallNotes);
+        // Without any choice, the Engine picks all of them.
+        if !state.chosen.is_empty() {
+            state.chosen.extend(models::pick(state.memory).into_iter().filter(|(job, _)| is_for_calls(job)));
+        }
+    }
     let keep = store.map(Store::keep).transpose()?.unwrap_or_default();
     let days = |days: Option<u32>| days.map_or(0, |days| days as u16);
     state.keep = [
@@ -82,6 +102,10 @@ pub fn save(state: &State, store: &Store) -> Result<()> {
         server: state.server.clone(),
         about_me: state.about_me.clone(),
         call_folder: state.call_folder.clone(),
+        call_panes: state.call_panes.clone(),
+        sentence: state.sentence.clone(),
+        drafts: state.drafts,
+        knows_calls: true,
         keep_writing: state.keep.get(&Kept::Writing).copied().unwrap_or_default(),
     };
     store.set_setting(NAME, &saved)?;

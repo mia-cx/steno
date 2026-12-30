@@ -15,6 +15,7 @@ futures = "0.3"
 # 1.1.0 and these versions of the AppKit crates are known to work together.
 gpui-kit = "=1.1.0"
 jiff = "1"
+libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
@@ -23,14 +24,17 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 steno-core = { path = "../steno-core" }
 steno-mac = { path = "../steno-mac" }
+steno-notes = { path = "../steno-notes" }
+steno-redact = { path = "../steno-redact" }
 steno-speech = { path = "../steno-speech" }
 steno-store = { path = "../steno-store" }
+steno-text = { path = "../steno-text" }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 tray-icon = "0.27"
 
 [dev-dependencies]
 hound = "3"
-libc = "0.2"
-tempfile = "3"
 gpui-kit = { version = "=1.1.0", features = ["test-support"] }
 
 [lints]

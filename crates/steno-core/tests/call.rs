@@ -83,18 +83,18 @@ fn a_call_goes_from_the_first_sound_to_its_notes() {
     let saved = Action::SaveCleaned { turn: turn(MIC, 0, "").id, text: "hello".into() };
     assert_eq!(call.hear(Event::Cleaned { ask: 1, answer: Some("hello".into()) }, at(3)), [saved]);
 
-    assert_eq!(call.hear(Event::Stop, at(4)), [Action::SaveStopped, Action::StopRecording]);
+    assert_eq!(call.hear(Event::Stop, at(4)), [Action::StopRecording, Action::SaveStopped]);
     // The last sound is still on its way.
     assert_eq!(call.hear(mic_sound(2..3), at(4)), [write(MIC, 2..3), hear(1, 2..3)]);
     assert_eq!(call.hear(Event::Stopped, at(4)), [Action::Finish { stream: 1 }]);
     assert_eq!(call.status().phase, Phase::Hearing);
-    assert_eq!(call.hear(Event::Ended { stream: 1, is_whole: true }, at(5)), []);
+    assert_eq!(call.hear(Event::Ended { stream: 1, missing_from: None }, at(5)), []);
     assert_eq!(call.status().phase, Phase::Tidying);
     // This answer is to a question from during the Call, so the last pass still has to begin.
     let noted = |ask, noted| Event::Noted { ask, noted };
     assert_eq!(call.hear(noted(2, Noted::Nothing), at(6)), [Action::Note { ask: 3, is_last: true }]);
     assert_eq!(call.hear(noted(3, Noted::Answered), at(7)), [Action::Note { ask: 4, is_last: true }]);
-    assert_eq!(call.hear(noted(4, Noted::Nothing), at(8)), [Action::Complete]);
+    assert_eq!(call.hear(noted(4, Noted::Nothing), at(8)), [Action::Complete { is_whole: true }]);
     assert_eq!((call.status().phase, call.wake_at()), (Phase::Complete, None));
 }
 
@@ -171,12 +171,12 @@ fn people_come_and_go_and_share_four_streams() {
     let silence = Action::Silence { stream: 1, gap: sound(101..104) };
     assert_eq!(call.hear(says(person(0), 104..105), at(104)), [write(person(0), 104..105), silence, hear(1, 104..105)]);
     assert_eq!(call.hear(Event::Left { source: person(1) }, at(104)), [Action::Finish { stream: 2 }]);
-    assert_eq!(call.hear(Event::Ended { stream: 2, is_whole: true }, at(104)), listen(5, 4, 101));
+    assert_eq!(call.hear(Event::Ended { stream: 2, missing_from: None }, at(104)), listen(5, 4, 101));
     assert_eq!(call.hear(Event::Tick, at(105)), [Action::Finish { stream: 3 }, Action::Finish { stream: 4 }]);
     // Being quiet or away is no trouble, and leaves no gap.
     call.hear(Event::Joined { source: person(1), is_owner: false }, at(200));
     for stream in [1, 3, 4, 5] {
-        call.hear(Event::Ended { stream, is_whole: true }, at(200));
+        call.hear(Event::Ended { stream, missing_from: None }, at(200));
     }
     let [first, second] = listen(6, 1, 200);
     assert_eq!(call.hear(says(person(1), 200..201), at(200)), [write(person(1), 200..201), first, second]);
@@ -301,7 +301,7 @@ fn the_last_pass_waits_for_memory_and_ends_without_a_model() {
     assert_eq!(call.hear(failed(1), at(1)), [note(2)]);
     assert_eq!(call.wake_at(), Some(at(301)));
     assert_eq!(call.hear(Event::Tick, at(301)), [Action::StopNoting { ask: 2 }, note(3)]);
-    assert_eq!(call.hear(failed(3), at(302)), [Action::Complete]);
+    assert_eq!(call.hear(failed(3), at(302)), [Action::Complete { is_whole: true }]);
     assert_eq!(call.status().trouble, [Trouble::NotesUnfinished]);
 }
 
@@ -319,6 +319,7 @@ fn after_a_crash_it_records_first_and_then_catches_up() {
         Action::Record { source: MIC },
         Action::Record { source: APP },
         Action::Missing { source: None, gap: sound(21..35) },
+        Action::Missing { source: Some(MIC), gap: sound(20..21) },
         listen(1, 2),
         hear(1, 2..4),
         Action::Silence { stream: 1, gap: sound(4..6) },
@@ -327,8 +328,8 @@ fn after_a_crash_it_records_first_and_then_catches_up() {
         listen(2, 16),
         hear(2, 16..20),
     ];
-    assert_eq!(started[..10], expected);
-    assert!(matches!(started[10..], [Action::Clean { .. }, Action::Note { is_last: false, .. }]), "{started:?}");
+    assert_eq!(started[..11], expected);
+    assert!(matches!(started[11..], [Action::Clean { .. }, Action::Note { is_last: false, .. }]), "{started:?}");
     let goes_on = call.hear(mic_sound(35..36), at(1));
     assert_eq!(goes_on, [write(MIC, 35..36), finish(2), listen(3, 35), hear(3, 35..36)]);
     // The microphone itself had a hole here.
@@ -373,7 +374,79 @@ fn trouble_is_one_state_until_it_is_over() {
     assert_eq!(trouble(silence, 7), [app(Lost::NoPermission), Trouble::DiskFull]);
     assert_eq!(trouble(lost(None), 8), [Trouble::DiskFull]);
     assert_eq!(trouble(Event::DiskFull(false), 8), []);
-    assert_eq!(trouble(Event::Ended { stream: 1, is_whole: false }, 8), [Trouble::WordsMissing]);
+    assert_eq!(trouble(Event::Ended { stream: 1, missing_from: Some(0) }, 8), [Trouble::WordsMissing]);
+    assert_eq!(trouble(Event::Turn(turn(MIC, 0, "hello")), 9), [], "it was heard after all");
+}
+
+#[test]
+fn what_a_broken_stream_missed_is_heard_again() {
+    let (mut call, _) = Call::start(Plan { cleans: false, ..plan() }, at(0));
+    let broke = |stream| Event::Ended { stream, missing_from: Some(sound(1..1).start) };
+    let listen = |stream| Action::Listen { stream, source: MIC, from: sound(1..1).start };
+    call.hear(mic_sound(0..4), at(4));
+    assert_eq!(call.hear(broke(1), at(4)), []);
+    assert_eq!(call.hear(mic_sound(4..5), at(5)), [write(MIC, 4..5)], "it waits a little");
+    assert_eq!(call.wake_at(), Some(at(6)));
+    assert_eq!(call.hear(Event::Tick, at(6)), [listen(2), hear(2, 1..5)]);
+    // The one after a broken stream has to wait for it.
+    let muted = [Event::Mute(true), mic_sound(5..6), Event::Mute(false), mic_sound(6..7)];
+    let done: Vec<_> = muted.into_iter().flat_map(|event| call.hear(event, at(7))).collect();
+    assert!(done.contains(&Action::Finish { stream: 2 }) && done.contains(&hear(3, 6..7)), "{done:?}");
+    assert_eq!(call.hear(broke(2), at(7)), [Action::Forget { stream: 3 }]);
+    let silence = Action::Silence { stream: 4, gap: sound(5..6) };
+    assert_eq!(call.hear(Event::Tick, at(11)), [listen(4), hear(4, 1..5), silence, hear(4, 6..7)]);
+    // It never works, and the Call still ends. The next start tries it again.
+    call.hear(broke(4), at(11));
+    call.hear(Event::Stop, at(12));
+    call.hear(Event::Stopped, at(12));
+    let mut now = 12;
+    let mut stream = 5;
+    let end = loop {
+        now += 1;
+        assert!(now < 100, "{:?}", call.status());
+        let mut todo = call.hear(Event::Tick, at(now));
+        if todo.contains(&listen(stream)) {
+            todo = call.hear(broke(stream), at(now));
+            stream += 1;
+        }
+        if let Some(Action::Note { ask, .. }) = todo.last() {
+            break call.hear(Event::Noted { ask: *ask, noted: Noted::Nothing }, at(now));
+        }
+    };
+    assert_eq!(end, [Action::Complete { is_whole: false }]);
+    assert!(call.status().trouble.contains(&Trouble::WordsMissing));
+}
+
+/// The owner ends the Call while a stream that began after a broken one has all there is.
+#[test]
+fn a_call_that_ends_during_another_try_ends() {
+    let (mut call, _) = Call::start(Plan { cleans: false, ..plan() }, at(0));
+    call.hear(mic_sound(0..4), at(4));
+    call.hear(Event::Ended { stream: 1, missing_from: Some(0) }, at(4));
+    assert!(call.hear(Event::Tick, at(6)).contains(&hear(2, 0..4)));
+    call.hear(Event::Stop, at(7));
+    assert_eq!(call.hear(Event::Stopped, at(7)), [Action::Finish { stream: 2 }]);
+    call.hear(Event::Ended { stream: 2, missing_from: None }, at(8));
+    assert_eq!(call.status().phase, Phase::Tidying);
+}
+
+/// Nobody can say whether the owner is muted in the app, so what they dictate is theirs alone.
+#[test]
+fn a_dictation_stays_out_while_the_mute_of_the_app_is_unknown() {
+    for (app_mute, muted_by) in [
+        (AppMute::Unknown, Some(MutedBy::Dictation)),
+        (AppMute::Off, None),
+        (AppMute::On, Some(MutedBy::App)),
+        (AppMute::NoApp, None),
+    ] {
+        let (mut call, _) = Call::start(Plan { app_mute, ..plan() }, at(0));
+        call.hear(Event::Dictates(true), at(0));
+        assert_eq!(call.status().muted_by, muted_by);
+        let is_kept = call.hear(mic_sound(0..1), at(1)).contains(&write(MIC, 0..1));
+        assert_eq!(is_kept, muted_by.is_none(), "{app_mute:?}");
+        call.hear(Event::Dictates(false), at(1));
+        assert!(app_mute == AppMute::On || call.status().muted_by.is_none());
+    }
 }
 
 /// The generator that Knuth gives for MMIX. The upper bits are the random ones.
@@ -527,6 +600,10 @@ impl World {
                     self.noting = Some((*ask, *is_last));
                 }
                 Action::StopNoting { ask } => assert_eq!(self.noting.take().unwrap().0, *ask),
+                Action::Forget { stream } => {
+                    self.drop_stream(*stream);
+                    continue;
+                }
                 _ => {}
             }
             self.todo.push_back(action);
@@ -537,6 +614,18 @@ impl World {
         assert!(is_muted || self.app_mute != AppMute::On || status.phase == Phase::Complete);
         (self.phase, self.disk.muted_by) = (status.phase, status.muted_by);
         assert!(self.call.wake_at().is_none_or(|wake| wake > self.now), "it asks for a moment that has passed");
+    }
+
+    fn drop_stream(&mut self, stream: u32) {
+        self.open.remove(&stream);
+        self.streams.retain(|there| there.number != stream);
+        self.todo.retain(|action| match action {
+            Action::Listen { stream: of, .. }
+            | Action::Hear { stream: of, .. }
+            | Action::Silence { stream: of, .. }
+            | Action::Finish { stream: of } => *of != stream,
+            _ => true,
+        });
     }
 
     /// Does the next thing that the Call wants.
@@ -588,9 +677,14 @@ impl World {
             }
             Some(Action::StopRecording) => self.stops = true,
             Some(Action::SaveStopped) => self.disk.is_stopped = true,
-            Some(Action::Complete) => {
+            Some(Action::Complete { is_whole }) => {
                 assert!(self.todo.is_empty() && self.is_last_pass_done);
-                self.disk.is_complete = true;
+                if is_whole {
+                    self.disk.is_complete = true;
+                } else {
+                    // The next start.
+                    self.crash();
+                }
             }
             _ => {}
         }
@@ -603,6 +697,13 @@ impl World {
         }
         let source = self.streams[self.random.below(self.streams.len())].source;
         let place = self.streams.iter().position(|stream| stream.source == source).unwrap();
+        if self.random.below(25) == 0 {
+            let stream = self.streams[place].number;
+            self.drop_stream(stream);
+            let missing_from = Some(self.disk.heard_until.get(&source).copied().unwrap_or(0));
+            self.tell(Event::Ended { stream, missing_from });
+            return;
+        }
         if let Some(second) = self.streams[place].seconds.pop_front() {
             let turn = turn(source, second, &format!("uh word{second}"));
             self.disk.heard_until.insert(source, turn.end);
@@ -616,7 +717,7 @@ impl World {
         } else if self.streams[place].is_finished {
             let stream = self.streams.remove(place).number;
             self.open.remove(&stream);
-            self.tell(Event::Ended { stream, is_whole: true });
+            self.tell(Event::Ended { stream, missing_from: None });
         }
     }
 
@@ -731,6 +832,9 @@ fn a_call_always_ends_complete_whatever_happens() {
             if world.phase == Phase::Recording {
                 world.tell(Event::Stop);
             }
+            // Only time brings the next try of a broken stream.
+            world.now += at(1);
+            world.tell(Event::Tick);
             world.work();
             world.end_recording();
             world.speak();

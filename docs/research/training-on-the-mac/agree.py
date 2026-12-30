@@ -7,6 +7,7 @@ It takes 100 places in held-out texts, compares the odds of the likeliest next p
 """
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -47,6 +48,8 @@ def write(model, tokens, count):
     for _ in range(count):
         if odds is None:
             odds = mx.softmax(logits.astype(mx.float32))
+            # Now, because until then it holds on to the logits of the whole prompt.
+            mx.eval(odds)
         text.append(mx.argmax(logits).item())
         logits = model(mx.array([[text[-1]]]), cache=cache)[0, -1]
     return odds, text
@@ -60,12 +63,32 @@ def main():
     for index, text in enumerate(json.loads(Path(texts).read_text())["test"][:PLACES]):
         words = text.split(" ")
         prompts.append(header + " ".join(words[: 1 + index % max(1, len(words) - 1)]))
+    cut = [tokenizer.encode(prompt) for prompt in prompts]
+    counts = [LENGTH if index < WRITTEN else 1 for index in range(len(prompts))]
+
+    # MLX first and then llama.cpp, so that the model is only in memory once. MLX counts with 16 bits here, and
+    # llama.cpp mostly with more. Going to 32 bits and back loses nothing.
+    ours = {}
+    for on, exact in [(0, False), (0, True), (1, False), (1, True)]:
+        model.set_dtype(mx.float32 if exact else mx.bfloat16)
+        if on and not exact:
+            wear(model, adapter, int(layers), int(rank), float(scale))
+        ours[on, exact] = [write(model, tokens, count) for tokens, count in zip(cut, counts)]
+    del model
+    mx.clear_cache()
+
     # Settings of the owner's own server don't count here.
+    clean = {name: value for name, value in os.environ.items() if not name.startswith("LLAMA_ARG")}
     server = subprocess.Popen(
-        ["llama-server", "--model", path, "--lora", adapter, "--lora-init-without-apply", "--port", str(PORT),
-         "--ctx-size", "4096", "--parallel", "1", "--offline", "--no-webui"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        [os.environ.get("LLAMA_SERVER", "llama-server"), "--model", path, "--lora", adapter, "--lora-init-without-apply",
+         "--port", str(PORT), "--ctx-size", "4096", "--parallel", "1", "--offline", "--no-webui"],
+        env=clean, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
+    say = lambda tokens, count, on, cached: call("completion", {
+        "prompt": tokens, "n_predict": count, "temperature": 0, "n_probs": 1, "return_tokens": True,
+        "ignore_eos": True, "cache_prompt": cached, "lora": [{"id": 0, "scale": on}],
+    })
+    first = lambda answer: answer["completion_probabilities"][0]["top_logprobs"][0]
     try:
         while True:
             try:
@@ -73,39 +96,33 @@ def main():
                 break
             except OSError:
                 time.sleep(0.2)
-        same_cut = all(call("tokenize", {"content": p})["tokens"] == tokenizer.encode(p) for p in prompts)
-        print("both cut the text into the same pieces:", same_cut)
-        plain = []
-        for on, exact in [(0, False), (1, False), (1, True)]:
-            if exact:
-                # MLX counts with 16 bits here, and llama.cpp mostly with more.
-                model.set_dtype(mx.float32)
-            elif on:
-                wear(model, adapter, int(layers), int(rank), float(scale))
-            same_first, off, same_text, shared, moved = 0, [], 0, [], []
-            for index, prompt in enumerate(prompts):
-                tokens, count = tokenizer.encode(prompt), LENGTH if index < WRITTEN else 1
-                odds, ours = write(model, tokens, count)
-                body = {"prompt": tokens, "n_predict": count, "temperature": 0, "n_probs": 1, "return_tokens": True,
-                        "ignore_eos": True, "lora": [{"id": 0, "scale": on}]}
-                answer = call("completion", body)
-                first = answer["completion_probabilities"][0]["top_logprobs"][0]
-                same_first += first["id"] == ours[0]
-                if not on:
-                    plain.append(odds)
-                moved.append(abs(odds - plain[index])[first["id"]].item())
-                off.append(abs(np.exp(first["logprob"]) - odds[first["id"]].item()))
-                if index < WRITTEN:
-                    theirs = answer["tokens"]
-                    same_text += ours == theirs
-                    shared.append(next((at for at, (a, b) in enumerate(zip(ours, theirs)) if a != b), count))
-            print(json.dumps({
-                "adapter": bool(on), "32_bits": exact, "same_next_piece": same_first / len(prompts), "odds_differ_by": float(np.mean(off)),
-                "at_most": float(np.max(off)), "the_adapter_itself_moves_them_by": float(np.mean(moved)), "same_24_pieces": f"{same_text} of {WRITTEN}",
-                "same_until": float(np.mean(shared)),
-            }))
+        print("both cut the text into the same pieces:", all(call("tokenize", {"content": p})["tokens"] == c for p, c in zip(prompts, cut)))
+        theirs = {on: [say(tokens, count, on, False) for tokens, count in zip(cut, counts)] for on in [0, 1]}
+        # The server keeps what it has read and written. Does it still tell the two apart when the same texts come again?
+        # llama.cpp 10090 doesn't, and b13805 does.
+        for order, name in [([1, 1], "with it"), ([0, 1], "without it")]:
+            for on in order:
+                again = [first(say(tokens, count, on, True)) for tokens, count in zip(cut, counts)]
+            fresh = [first(answer) for answer in theirs[1]]
+            changed = np.mean([a["id"] != b["id"] for a, b in zip(again, fresh)])
+            off = [abs(np.exp(a["logprob"]) - np.exp(b["logprob"])) for a, b in zip(again, fresh) if a["id"] == b["id"]]
+            print(f"all texts {name}, then all with it: {changed:.0%} another next piece, odds move by {np.mean(off):.4f}")
     finally:
         server.kill()
+
+    for (on, exact), written in ours.items():
+        firsts = [first(answer) for answer in theirs[on]]
+        off = [abs(np.exp(one["logprob"]) - odds[one["id"]].item()) for one, (odds, _) in zip(firsts, written)]
+        moved = [abs(odds - plain)[one["id"]].item() for one, (odds, _), (plain, _) in zip(firsts, written, ours[0, exact])]
+        pairs = [(text, answer["tokens"]) for (_, text), answer in zip(written[:WRITTEN], theirs[on])]
+        shared = [next((at for at, (a, b) in enumerate(zip(*pair)) if a != b), LENGTH) for pair in pairs]
+        print(json.dumps({
+            "adapter": bool(on), "32_bits": exact,
+            "same_next_piece": float(np.mean([one["id"] == text[0] for one, (_, text) in zip(firsts, written)])),
+            "odds_differ_by": float(np.mean(off)), "at_most": float(np.max(off)),
+            "the_adapter_itself_moves_them_by": float(np.mean(moved)),
+            "same_24_pieces": f"{sum(a == b for a, b in pairs)} of {WRITTEN}", "same_until": float(np.mean(shared)),
+        }))
 
 
 if __name__ == "__main__":

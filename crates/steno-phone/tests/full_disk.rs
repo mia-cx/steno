@@ -10,7 +10,7 @@ use std::{
 };
 
 use common::{ALL, Disk, Models, Phone, Room, allow_files_of, sound};
-use steno_phone::{Destination, Entry, Recording, Result, Steno};
+use steno_phone::{Destination, Entry, Recording, Result, Steno, StenoError};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -166,7 +166,14 @@ const CALL: [(u32, &str); 4] = [(0, "one two"), (1, "three."), (0, "four five"),
 #[test]
 fn a_full_disk_loses_nothing_whichever_write_it_hits() {
     // The disk is full for a whole process, so each kind of recording gets its own.
-    let kinds = ["in_a_memo", "in_a_call", "in_a_call_that_ios_cuts_off", "between_the_steps_of_a_start"].map(|test| {
+    let kinds = [
+        "in_a_memo",
+        "in_a_call",
+        "in_a_call_that_ios_cuts_off",
+        "between_the_steps_of_a_start",
+        "then_the_memo_is_deleted",
+    ]
+    .map(|test| {
         let mut command = Command::new(env::current_exe().unwrap());
         command.args([test, "--exact", "--ignored", "--nocapture"]).stdout(Stdio::piped()).stderr(Stdio::piped());
         command.spawn().unwrap()
@@ -239,4 +246,25 @@ fn between_the_steps_of_a_start() {
         }
         assert!(broke_off_later, "no start of a call ({is_call}) broke off halfway");
     }
+}
+
+/// The last sound can't be written, and the owner deletes the Memo before there is another try. The models may not wait for
+/// that sound then, because everything behind it would wait too.
+#[test]
+#[ignore = "the first test starts it"]
+fn then_the_memo_is_deleted() {
+    let steno_of = Phone::new();
+    let steno = steno_of.open();
+    let memo = steno.clone().start_memo("a1".into(), Destination::NewNote).unwrap().unwrap();
+    memo.append(sound(0.0, 1.5)).unwrap();
+    memo.start_hearing().unwrap();
+    let mut models = Models::new(&Room::default());
+    assert!(!models.hear(&memo, 100));
+    allow_files_of(0);
+    assert!(memo.stop().is_err());
+    allow_files_of(ALL);
+    steno.delete_memo("a1".into()).unwrap();
+    assert!(matches!(memo.stop(), Err(StenoError::NotFound)));
+    let heard = models.try_to_hear(&memo, 100);
+    assert!(matches!(heard, Err(StenoError::NotFound)), "the models still wait: {heard:?}");
 }

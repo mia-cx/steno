@@ -1,6 +1,15 @@
 //! The real microphone, models and apps.
-use super::{Chore, Input, Progress, Update, World, speech::Speech};
-use crate::state::{AppRule, Permission};
+use super::{Chore, Input, Log, Progress, Update, World, speech::Speech};
+use crate::{
+    calls::{
+        self, Calls, Gate,
+        mac::{Links, Older},
+    },
+    guard::Guard,
+    models::Package,
+    state::{AppRule, CallApp, Permission},
+    texts::Texts,
+};
 use futures::channel::mpsc::UnboundedSender;
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::NSWorkspace;
@@ -12,7 +21,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::{Sender, channel},
+        mpsc::{Receiver, Sender, channel},
     },
     thread,
     time::{Duration, Instant},
@@ -24,16 +33,21 @@ use steno_core::{
 use steno_mac::{
     Destination, Error, FieldWatch, Insertion, Permit, Refusal,
     apple_model::{self, Answering},
+    call::Sound,
     microphone::Recording,
-    permissions::{self, Microphone, Pane, Permissions},
+    permissions::{self, AppSound, Microphone, Pane, Permissions},
 };
-use steno_speech::{Helper, ModelFile, download};
+use steno_speech::{Helper, download};
+use steno_store::{CallId, Store};
 
 /// Apple's model falls asleep about 5 seconds after it did something.
 const AWAKE: Duration = Duration::from_secs(3);
 
 /// How long the owner gets to let go of Option before the text can't go out any more.
 const LET_GO: Duration = Duration::from_secs(2);
+/// How often it looks which app is in a call, and how many it offers.
+const LOOK: Duration = Duration::from_secs(3);
+const MOST_APPS: usize = 10;
 /// No dictation has this number.
 const OUT: Id = Id::MAX;
 
@@ -54,11 +68,34 @@ pub struct Mac {
     field: String,
     watch: Option<FieldWatch>,
     stops_download: Arc<AtomicBool>,
+    /// The last download, which can take a moment to end after a stop.
+    downloads: Option<thread::JoinHandle<()>>,
     chores: Sender<Chore>,
+    /// What the Engine of Calls hears, and its other half until that starts.
+    calls: Sender<calls::Input>,
+    calls_inbox: Option<Receiver<calls::Input>>,
+    older: Older,
+    log: PathBuf,
+    guard: Option<Guard>,
+    /// `None` until a Call or Tab needs a text model.
+    texts: Option<Arc<Texts>>,
+    /// How many crashes were right before this start.
+    again: u32,
+    gate: Arc<Gate>,
 }
 
 impl Mac {
-    pub fn new(helper: PathBuf, models: PathBuf, inbox: Sender<Input>, window: UnboundedSender<Update>) -> Self {
+    pub fn new(
+        helper: PathBuf,
+        models: PathBuf,
+        log: PathBuf,
+        again: u32,
+        gate: Arc<Gate>,
+        inbox: Sender<Input>,
+        window: UnboundedSender<Update>,
+    ) -> Self {
+        let (calls, calls_inbox) = channel();
+        let older = Older::default();
         let (chores, waiting) = channel::<Chore>();
         let answers = inbox.clone();
         thread::spawn(move || {
@@ -67,7 +104,15 @@ impl Mac {
             }
         });
         Self {
-            speech: Speech::new(Helper::new(helper), inbox.clone()),
+            speech: Speech::new(Helper::new(helper), inbox.clone(), calls.clone(), older.clone()),
+            calls,
+            calls_inbox: Some(calls_inbox),
+            older,
+            log,
+            guard: None,
+            texts: None,
+            again,
+            gate,
             inbox,
             window,
             models,
@@ -80,8 +125,19 @@ impl Mac {
             field: String::new(),
             watch: None,
             stops_download: Arc::default(),
+            downloads: None,
             chores,
         }
+    }
+
+    fn texts(&mut self) -> Option<Arc<Texts>> {
+        if self.texts.is_none() {
+            match Texts::new(self.models.clone()) {
+                Ok(texts) => self.texts = Some(Arc::new(texts)),
+                Err(error) => Log::to(self.log.clone()).write(&format!("no text model can run: {error}")),
+            }
+        }
+        self.texts.clone()
     }
 
     /// Does something that waits for another app or the network. What it gives comes back as input.
@@ -89,6 +145,15 @@ impl Mac {
         let inbox = self.inbox.clone();
         thread::spawn(move || inbox.send(work()));
     }
+}
+
+/// Runs this once the thread `before` it has ended, because two downloads would write in the same file.
+fn after(before: Option<thread::JoinHandle<()>>, work: impl FnOnce() + Send + 'static) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        // When that one broke, the file is still checked before anybody uses it.
+        let _ = before.map(thread::JoinHandle::join);
+        work();
+    })
 }
 
 /// The text beside a cursor, as far as the app tells.
@@ -153,13 +218,22 @@ impl World for Mac {
 
     fn record(&mut self, id: Id) -> Result<(), Error> {
         let ended = Ended(self.inbox.clone(), id);
-        self.recording = Some(Recording::start(None, move |event| drop(ended.0.send(Input::Sound(ended.1, event))))?);
+        // Before the first word of it can be in a Call as well.
+        self.gate.dictates(true);
+        let started = Recording::start(None, move |event| drop(ended.0.send(Input::Sound(ended.1, event))));
+        self.recording = Some(started.inspect_err(|_| self.gate.dictates(false))?);
         self.is_recording.store(true, Ordering::SeqCst);
         Ok(())
     }
 
+    fn key_is_known(&mut self) {
+        self.gate.key_is_known();
+    }
+
     fn stop_recording(&mut self) {
-        self.recording = None;
+        if self.recording.take().is_some() {
+            self.gate.dictates(false);
+        }
         self.is_recording.store(false, Ordering::SeqCst);
     }
 
@@ -291,33 +365,94 @@ impl World for Mac {
         self.watch = None;
     }
 
-    fn download(&mut self, files: &'static [ModelFile], folder: PathBuf, model: String) {
+    fn download(&mut self, number: u64, package: Package, folder: PathBuf) {
         self.stop_download();
         let stop = Arc::new(AtomicBool::new(false));
         self.stops_download = stop.clone();
-        let inbox = self.inbox.clone();
-        self.aside(move || {
-            let (mut before, mut told) = (0, Instant::now());
-            for file in files {
+        let (inbox, before) = (self.inbox.clone(), self.downloads.take());
+        self.downloads = Some(after(before, move || {
+            let send = |progress| drop(inbox.send(Input::Download { number, package, progress }));
+            let (mut done, mut told) = (0, Instant::now());
+            for file in package.files() {
                 let progress = |bytes| {
                     if told.elapsed() > Duration::from_millis(200) {
                         told = Instant::now();
-                        let progress = Progress::Bytes(before + bytes);
-                        let _ = inbox.send(Input::Download { model: model.clone(), progress });
+                        send(Progress::Bytes(done + bytes));
                     }
                     if stop.load(Ordering::Relaxed) { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
                 };
                 if let Err(error) = download(file, &folder, progress) {
-                    return Input::Download { model, progress: Progress::Failed(error.to_string()) };
+                    return send(Progress::Failed(error.to_string()));
                 }
-                before += file.bytes;
+                done += file.bytes;
             }
-            Input::Download { model, progress: Progress::Done }
-        });
+            send(Progress::Done);
+        }));
     }
 
     fn stop_download(&mut self) {
         self.stops_download.store(true, Ordering::Relaxed);
+    }
+
+    fn start_calls(&mut self, store: Store, settings: calls::Settings, servers: Vec<String>) {
+        let Some(texts) = self.texts() else { return };
+        let Some(inbox) = self.calls_inbox.take() else { return };
+        *self.older.lock().expect("no panic inside") = store.share().ok().map(|store| (store, CallId(0), None));
+        let links = Links {
+            inbox: self.calls.clone(),
+            engine: self.inbox.clone(),
+            window: self.window.clone(),
+            models: self.models.clone(),
+            speech: self.speech.client.clone(),
+            texts,
+            older: self.older.clone(),
+            log: Log::to(self.log.clone()),
+        };
+        let log = Log::to(self.log.clone());
+        let parts = calls::mac::Mac::new(links, servers);
+        let gate = self.gate.clone();
+        thread::spawn(move || Calls::new(parts, store, settings, log, gate).run(&inbox));
+        let inbox = self.inbox.clone();
+        thread::spawn(move || {
+            let mut last = None;
+            loop {
+                let apps = call_apps();
+                if last.as_ref() != Some(&apps) {
+                    last = Some(apps.clone());
+                    if inbox.send(Input::CallApps(apps)).is_err() {
+                        return;
+                    }
+                }
+                thread::sleep(LOOK);
+            }
+        });
+    }
+
+    fn tell_calls(&mut self, input: calls::Input) {
+        let _ = self.calls.send(input);
+    }
+
+    fn guard(&mut self, is_on: bool) {
+        if !is_on {
+            return self.guard.take().into_iter().for_each(Guard::end);
+        }
+        if self.guard.is_none() {
+            // The Call itself doesn't need it.
+            self.guard = Guard::start(self.again).unwrap_or_else(|error| {
+                Log::to(self.log.clone()).write(&format!("nothing opens Steno again after a crash: {error}"));
+                None
+            });
+        }
+    }
+
+    fn countries(&self) -> Vec<String> {
+        let languages = NSLocale::preferredLanguages();
+        let codes = languages.iter().filter_map(|code| Some(code.to_string().rsplit_once('-')?.1.to_owned()));
+        let here = NSLocale::currentLocale().regionCode().map(|code| code.to_string());
+        let mut codes: Vec<String> = here.into_iter().chain(codes).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        codes
     }
 
     fn ask_for(&mut self, permission: Permission) {
@@ -326,6 +461,9 @@ impl World for Mac {
                 permissions::ask_for_microphone();
             }
             Permission::Microphone => Pane::Microphone.open(),
+            Permission::AppSound if Permissions::now().app_sound == AppSound::NotAsked => {
+                permissions::ask_for_app_sound();
+            }
             Permission::AppSound => Pane::AppSound.open(),
             _ => Pane::Control.open(),
         }
@@ -342,6 +480,17 @@ impl World for Mac {
     fn show(&mut self, update: Update) {
         let _ = self.window.unbounded_send(update);
     }
+}
+
+/// The open apps that a Call can hear, the likeliest first.
+fn call_apps() -> Vec<CallApp> {
+    let mut apps = steno_mac::call::apps();
+    apps.retain(|app| !app.id.starts_with("cx.mia.steno"));
+    apps.sort_by_key(|app| std::cmp::Reverse(app.sound));
+    apps.truncate(MOST_APPS);
+    let app =
+        |app: steno_mac::call::App| CallApp { is_in_call: app.sound == Sound::InCall, id: app.id, name: app.name };
+    apps.into_iter().map(app).collect()
 }
 
 /// What a refusal means to the owner.
@@ -361,7 +510,7 @@ fn why(refusal: Refusal) -> Why {
 unsafe extern "C" {}
 
 /// The language that most of this text is in, by its English name.
-fn language(text: &str) -> Option<String> {
+pub fn language(text: &str) -> Option<String> {
     let text = NSString::from_str(text);
     // SAFETY: Apple documents this class method, which takes a text and gives a text or nothing.
     let code: Option<Retained<NSString>> =
@@ -398,5 +547,17 @@ mod tests {
     fn the_language_of_a_piece_has_an_english_name() {
         assert_eq!(language("Wij hebben gisteren vastgesteld dat de planning niet klopt.").as_deref(), Some("Dutch"));
         assert_eq!(language("That means we have to move the deadline.").as_deref(), Some("English"));
+    }
+
+    #[test]
+    fn a_download_waits_until_the_one_before_it_has_ended() {
+        let (sender, order) = channel();
+        let (first, second) = (sender.clone(), sender);
+        let before = after(None, move || {
+            thread::sleep(Duration::from_millis(100));
+            first.send(1).unwrap();
+        });
+        after(Some(before), move || second.send(2).unwrap()).join().unwrap();
+        assert_eq!(order.iter().collect::<Vec<_>>(), [1, 2]);
     }
 }

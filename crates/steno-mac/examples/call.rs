@@ -97,7 +97,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let [microphone, app, voice] = [microphone, app, voice].map(Line::loudness);
         println!("{second:4} s   microphone {microphone:4.0} dB   app {app:4.0} dB   voice {voice:4.0} dB");
     }
-    recording.stop();
+    recording.stop(steno_mac::call::now());
 
     // Not in the project, where somebody could commit a private call.
     let folder = std::env::temp_dir().join("steno-call");

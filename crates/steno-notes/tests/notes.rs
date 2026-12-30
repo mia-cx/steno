@@ -136,6 +136,24 @@ fn doubles_become_one_line_with_all_turns() {
     assert_eq!(notes.lines()[1].turns, [id(1), id(3)]);
 }
 
+/// A model answers while the owner's change is on its way.
+#[test]
+fn a_change_to_a_line_that_just_went_away_is_a_line_of_the_owner() {
+    let mut notes = Notes::default();
+    let id = notes.add(Kind::ToDo, "Bring cake");
+    let line = notes.lines()[0].clone();
+    notes.remove(id);
+    for text in ["Bring cake at noon", "Bring two cakes"] {
+        notes.edit(Line { text: text.into(), is_from_owner: false, ..line.clone() });
+        let [line] = notes.lines() else { panic!("{:?}", notes.lines()) };
+        assert_eq!((line.id, line.text.as_str(), line.is_from_owner), (id, text, true));
+    }
+    // Nobody else gets its number.
+    assert_ne!(notes.add(Kind::ToDo, "Buy a ball"), id);
+    notes.remove(id);
+    assert_eq!(texts(&notes), ["Buy a ball"]);
+}
+
 #[test]
 fn a_model_never_changes_or_removes_what_the_owner_wrote() {
     let (turns, lists) = (turns(&TRIP), WordLists::default());
