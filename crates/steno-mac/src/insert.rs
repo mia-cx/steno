@@ -37,7 +37,8 @@ pub trait Permit: Sync {
     fn is_wanted(&self) -> bool;
     /// Whether to go on waiting while a key such as Option is down.
     fn waits(&self) -> bool;
-    /// Asked once, right before the text goes out. `false` is the same as not wanted.
+    /// Asked right before the text goes out. `false` is the same as not wanted. When the app refuses the text there, it is
+    /// pasted, and everything is asked again.
     fn goes(&self) -> bool;
 }
 
@@ -146,14 +147,16 @@ impl Destination {
         if !field.takes_a_write() || self.is_in_web_page() {
             return self.paste(text, permit);
         }
+        // Nothing of it is read before it is surely the same place.
+        self.check()?;
         let before = Before::look(field, self.spot.selection);
         self.check()?;
         if !permit.goes() {
             return Err(Refusal::Stopped);
         }
-        match field.write(text) {
-            // It went out already as far as the owner knows.
-            Write::Refused => self.paste(text, &Until(Instant::now() + LET_GO)),
+        let written = if (self.hands.is_refused)() { Write::Refused } else { field.write(text) };
+        match written {
+            Write::Refused => self.paste(text, permit),
             Write::Sent => Ok(self.is_seen(before, text, SETTLE)),
         }
     }

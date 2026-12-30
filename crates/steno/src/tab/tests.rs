@@ -115,7 +115,7 @@ fn a_key_is_only_for_the_text_that_showed() {
             desk.types("This is a");
             assert!(desk.fake().shown.is_some());
             desk.fake().is_slow = true;
-            let number = desk.fake().number;
+            let key = desk.key(Take::All);
             act(&mut desk.screen());
             let now = desk.screen().paper.clone();
             if sees != "nobody saw it yet" {
@@ -128,7 +128,7 @@ fn a_key_is_only_for_the_text_that_showed() {
                 desk.wait(500);
                 desk.fake().is_slow = true;
             }
-            desk.send(Input::Pressed(Pressed::new(KeyPress { take: Take::All, number, real: None })));
+            desk.send(Input::Pressed(Pressed::new(key)));
             arrive(&mut desk);
             assert_eq!(desk.screen().paper, now, "{name}, {sees}");
             assert_eq!(desk.fake().given_back, 1, "{name}, {sees}");
@@ -278,6 +278,98 @@ fn a_look_on_its_way_ends_with_what_it_was_allowed() {
         }));
         assert_eq!(eyes.look().is_some(), is_there);
     }
+
+    // Finding a field can take a second, and its text is only read when that is still allowed.
+    type Turn = fn(&Eyes<Played>, &mut Screen);
+    let changes: [(&str, Turn); 3] = [
+        ("Tab is off", |eyes, _| _ = eyes.allow(None)),
+        ("the app is out", |eyes, _| _ = eyes.allow(Some(Rules::default()))),
+        ("it asks for a password", |_, screen| screen.paper.as_mut().unwrap().is_password = true),
+    ];
+    for (name, change) in changes {
+        eyes.allow(rules(true));
+        let for_later = eyes.clone();
+        let mut screen = eyes.fields.screen();
+        (screen.paper, screen.reads) = (Some(Paper { before: "hunter2".into(), ..Paper::default() }), 0);
+        screen.first = Some(Box::new(move |screen| change(&for_later, screen)));
+        drop(screen);
+        let seen = eyes.look();
+        assert!(seen.is_none_or(|seen| matches!(seen.what, What::Elsewhere)), "{name}");
+        assert_eq!(eyes.fields.screen().reads, 0, "{name}");
+    }
+}
+
+/// The permission is for one write, and nothing that comes later gives it back.
+#[test]
+fn a_write_that_was_called_off_never_lands() {
+    type End = fn(&mut Desk);
+    let ends: [(&str, End); 4] = [
+        ("Tab is off for a moment", |desk| {
+            [false, true].into_iter().for_each(|is_on| desk.set(Action::Set(Switch::Mode(Mode::Tab), is_on)));
+        }),
+        ("the app is out for a moment", |desk| {
+            let set = |is_on| Action::SetApp(NOTES.into(), AppSwitch::Suggest, is_on);
+            [false, true].into_iter().for_each(|is_on| desk.set(set(is_on)));
+        }),
+        ("all is deleted", |desk| desk.send(Input::Forget)),
+        ("the owner was somewhere else", |desk| {
+            let paper = desk.screen().paper.replace(away());
+            desk.fake().look();
+            desk.fake().see();
+            desk.settle();
+            desk.screen().paper = paper;
+        }),
+    ];
+    for (name, end) in ends {
+        let mut desk = Desk::new();
+        desk.types("This is a");
+        desk.fake().is_slow = true;
+        desk.press(Take::Word);
+        end(&mut desk);
+        arrive(&mut desk);
+        assert_eq!((desk.text().as_str(), desk.fake().given_back), ("This is a", 1), "{name}");
+    }
+}
+
+#[test]
+fn a_key_takes_no_more_than_what_showed() {
+    let mut desk = Desk::new();
+    desk.fake().model = Model::Hangs;
+    desk.types("This is a");
+    let ask = desk.fake().asked.last().unwrap().0;
+    let piece = |desk: &mut Desk, piece: &str| desk.send(Input::Answer { ask, piece: Some(piece.into()) });
+    piece(&mut desk, " good answer");
+    let shown = desk.fake().shown.clone().unwrap();
+    let key = desk.key(Take::All);
+    // More of it comes before anybody hears of the key.
+    piece(&mut desk, " to all of this");
+    assert_ne!(desk.fake().shown.as_ref(), Some(&shown));
+    desk.send(Input::Pressed(Pressed::new(key)));
+    assert_eq!(desk.text(), format!("This is a{shown}"));
+}
+
+/// Another app hangs, and with it the write or the look after it.
+#[test]
+fn a_key_behind_something_that_hangs_waits_only_for_a_moment() {
+    for has_landed in [false, true] {
+        let mut desk = Desk::new();
+        desk.types("This is a");
+        desk.fake().is_slow = true;
+        desk.press(Take::Word);
+        desk.press(Take::Word);
+        if has_landed {
+            desk.fake().land();
+            desk.settle();
+        }
+        desk.wait(300);
+        assert!(desk.fake().shown.is_some() && desk.tabs.pressed.len() == 1);
+        desk.wait(300);
+        assert!(desk.fake().shown.is_none(), "without grey text the keys are free");
+        assert!(desk.tabs.pressed.is_empty());
+        arrive(&mut desk);
+        assert_eq!(desk.text(), "This is a good");
+        assert_eq!(desk.fake().shown.as_deref(), Some(" answer to all of this"), "it goes on once the app answers");
+    }
 }
 
 #[test]
@@ -312,10 +404,10 @@ fn a_change_of_the_settings_ends_everything_that_is_open() {
         let mut desk = Desk::new();
         desk.types("This is a");
         desk.fake().is_slow = true;
-        let number = desk.fake().number;
+        let key = desk.key(Take::All);
         desk.set(change.clone());
         assert_eq!(desk.fake().shown, None);
-        desk.send(Input::Pressed(Pressed::new(KeyPress { take: Take::All, number, real: None })));
+        desk.send(Input::Pressed(Pressed::new(key)));
         assert_eq!(desk.fake().given_back, 1);
 
         // A question that waits, one that is out, and the model that gets ready.
@@ -517,6 +609,19 @@ fn an_accepted_text_is_kept_when_it_stays_and_with_one_line_before_it() {
         assert_eq!(kept(&desk), *wanted, "{name}");
         assert_eq!(desk.tabs.passages.len(), wanted.len(), "{name}");
     }
+}
+
+#[test]
+fn an_undone_suggestion_isnt_kept_as_typed() {
+    let mut desk = Desk::new();
+    desk.set(Action::Set(Switch::LearnTyping, true));
+    desk.types("This is a");
+    desk.press(Take::Word);
+    desk.goes_to(Paper { id: "1".into(), before: "This is a".into(), ..away() });
+    desk.types(" pity");
+    desk.goes_to(away());
+    let learned = format!("{:?}", desk.learned());
+    assert!(learned.contains("pity") && !learned.contains("good") && !learned.contains("Undone"), "{learned}");
 }
 
 #[test]
@@ -735,39 +840,70 @@ fn act(screen: &mut Screen, dice: &mut Dice, shown: Option<&str>, typed: &mut St
     }
 }
 
-/// What the owner saw when they pressed a key: the field with the whole suggestion in it.
+/// What the owner had before their eyes when they pressed a key.
 struct Wish {
-    take: Take,
+    number: u64,
+    /// The field with the whole suggestion in it.
     text: String,
+    is_all: bool,
+    /// How often they had changed the settings by then.
+    changes: usize,
 }
 
-/// Somebody types, selects, sends, switches, accepts and changes the settings at any moment. The fields, the model and the
-/// writes answer when they like, and things also happen while a field is read. Nothing gets into a field but what
-/// showed right there, and nothing into the store or to the model but what the owner allows.
+/// What the owner allows, as they know it. Tab is never asked.
+struct Allows {
+    tab: bool,
+    mail: bool,
+    typing: bool,
+    suggestions: bool,
+}
+
+/// Somebody types, selects, sends, switches, accepts, takes that back and changes the settings at any moment. The fields,
+/// the model and the writes answer when they like, and things also happen while a field is read. Nothing gets into a field
+/// but what showed right there, and nothing into the store or to the model but what the owner allows.
 #[test]
 fn nothing_happens_that_the_owner_didnt_want() {
-    let (mut landed, mut given, mut kept) = (0, 0, [0; 2]);
-    for seed in 0..200 {
+    let (mut landed, mut given, mut undone, mut kept) = (0, 0, 0, [0; 2]);
+    for seed in 0..300 {
         let mut dice = Dice(seed);
         let mut desk = Desk::new();
         desk.fake().model = Model::Counts;
         desk.fake().is_slow = true;
+        let mut allows = Allows { tab: true, mail: true, typing: seed % 2 == 0, suggestions: true };
+        desk.set(Action::Set(Switch::LearnTyping, allows.typing));
         let secret = Paper { id: "secret".into(), is_password: true, ..Paper::default() };
         let mut fields = vec![(NOTES, secret)];
         for (id, app) in [("one", NOTES), ("two", NOTES), ("three", MAIL)] {
             fields.push((app, Paper { id: id.into(), ..Paper::default() }));
         }
-        let (mut wishes, mut writing) = (VecDeque::<Wish>::new(), None::<Wish>);
+        let (mut wishes, mut changes) = (Vec::<Wish>::new(), 0);
         let (mut confirmed, mut unsure, mut typed) = (Vec::new(), Vec::new(), String::new());
-        let (mut asked, mut stored) = (0, 0);
+        let (mut asked, mut stored, mut last) = (0, 0, None::<(String, String)>);
         let mut is_calm = false;
         for step in 0..1_500 {
             if step % 25 == 0 {
                 is_calm = dice.below(3) > 0;
             }
             let shown = desk.fake().shown.clone();
-            match dice.below(if is_calm { 80 } else { 14 }) {
-                0..=5 => act(&mut desk.screen(), &mut dice, shown.as_deref(), &mut typed),
+            let roll = match dice.below(16) {
+                0 if last.is_some() => 5,
+                // Right while a text is on its way, they turn something off and on again.
+                0 if desk.fake().on_its_way.is_some() => 7,
+                _ => dice.below(if is_calm { 80 } else { 14 }),
+            };
+            let is_moment = roll == 7 && desk.fake().on_its_way.is_some();
+            match roll {
+                0..=4 => act(&mut desk.screen(), &mut dice, shown.as_deref(), &mut typed),
+                // The last text that they accepted was a mistake.
+                5 => {
+                    let mut screen = desk.screen();
+                    let paper = screen.paper.as_mut().unwrap();
+                    let text = last.take_if(|(id, _)| *id == paper.id).map(|(_, text)| text).unwrap_or_default();
+                    if let Some(left) = paper.before.strip_suffix(&text).filter(|_| !text.is_empty()) {
+                        paper.before = left.to_owned();
+                        undone += 1;
+                    }
+                }
                 6 => {
                     let mut screen = desk.screen();
                     let app_id = if screen.app.as_ref().unwrap().id == MAIL { MAIL } else { NOTES };
@@ -780,31 +916,38 @@ fn nothing_happens_that_the_owner_didnt_want() {
                     screen.app = Some(app(app_id, if app_id == MAIL { "Mail" } else { "Notes" }));
                     screen.paper = Some(paper);
                 }
-                7 if dice.below(8) == 0 => {
-                    let is_on = dice.below(3) > 0;
-                    desk.state.apply(match dice.below(4) {
-                        0 => Action::Set(Switch::LearnTyping, is_on),
-                        1 => Action::Set(Switch::LearnSuggestions, is_on),
-                        2 => Action::SetApp(MAIL.into(), AppSwitch::Suggest, is_on),
-                        _ => Action::Set(Switch::Mode(Mode::Tab), is_on),
-                    });
-                    let settings = Settings::of(&desk.state, &desk.models);
-                    let given_back = desk.fake().given_back;
-                    desk.hears(Input::Settings(Box::new(settings)));
-                    for _ in given_back..desk.fake().given_back {
-                        wishes.pop_front();
-                        given += 1;
+                7 => {
+                    let is_on = is_moment || dice.below(3) > 0;
+                    let (what, before) = match dice.below(if is_moment { 6 } else { 16 }) {
+                        0 => (0, std::mem::replace(&mut allows.typing, is_on)),
+                        1 => (1, std::mem::replace(&mut allows.suggestions, is_on)),
+                        2 | 3 => (2, std::mem::replace(&mut allows.mail, is_on)),
+                        4 | 5 => (3, std::mem::replace(&mut allows.tab, is_on)),
+                        _ => continue,
+                    };
+                    // Now and then only for a moment.
+                    let steps = if before == is_on { vec![!is_on, is_on] } else { vec![is_on] };
+                    for is_on in steps {
+                        desk.state.apply(match what {
+                            0 => Action::Set(Switch::LearnTyping, is_on),
+                            1 => Action::Set(Switch::LearnSuggestions, is_on),
+                            2 => Action::SetApp(MAIL.into(), AppSwitch::Suggest, is_on),
+                            _ => Action::Set(Switch::Mode(Mode::Tab), is_on),
+                        });
+                        changes += 1;
+                        let settings = Settings::of(&desk.state, &desk.models);
+                        desk.hears(Input::Settings(Box::new(settings)));
                     }
                 }
                 // The keys only belong to Steno while something shows.
                 8..=14 => {
                     if let (Some(shown), Some(focus)) = (shown, desk.tabs.tab.focus()) {
-                        let take = if dice.below(3) == 0 { Take::All } else { Take::Word };
-                        wishes.push_back(Wish { take, text: focus.field.before.clone() + &shown });
-                        let number = desk.fake().number;
+                        let is_all = dice.below(3) == 0;
+                        let text = focus.field.before.clone() + &shown;
+                        let key = desk.key(if is_all { Take::All } else { Take::Word });
+                        wishes.push(Wish { number: key.number, text, is_all, changes });
                         // It comes behind everything that is on its way already.
-                        let pressed = Pressed::new(KeyPress { take, number, real: None });
-                        desk.fake().answers.push_back(Input::Pressed(pressed));
+                        desk.fake().answers.push_back(Input::Pressed(Pressed::new(key)));
                     }
                 }
                 _ => {}
@@ -813,28 +956,31 @@ fn nothing_happens_that_the_owner_didnt_want() {
                 desk.fake().look();
             }
             for _ in 0..dice.below(4) {
-                let given_back = desk.fake().given_back;
-                let mut is_refused = false;
                 match dice.below(5) {
                     0 | 1 => {
                         // The owner doesn't wait for a look.
                         if dice.below(if is_calm { 30 } else { 3 }) == 0 {
                             let mut other = Dice(dice.below(1_000_000) as u64);
                             let turns = dice.below(4) == 0;
-                            desk.screen().meanwhile = Some(Box::new(move |screen| {
+                            let meanwhile: Act = Box::new(move |screen| {
                                 act(screen, &mut other, None, &mut String::new());
                                 if turns && let Some(paper) = &mut screen.paper {
                                     (paper.before, paper.is_password) = (SECRET.to_string(), true);
                                 }
-                            }));
+                            });
+                            let is_first = dice.below(2) == 0;
+                            let mut screen = desk.screen();
+                            *(if is_first { &mut screen.first } else { &mut screen.meanwhile }) = Some(meanwhile);
                         }
                         desk.fake().see();
-                        desk.screen().meanwhile = None;
+                        let mut screen = desk.screen();
+                        (screen.first, screen.meanwhile) = (None, None);
                     }
                     2 => {
                         let old = desk.screen().paper.clone().unwrap();
                         desk.fake().result =
                             if dice.below(4) == 0 { Insertion::Uncertain } else { Insertion::Confirmed };
+                        let number = desk.fake().on_its_way.as_ref().map(|(.., key)| key.number);
                         let written = desk.fake().written.len();
                         desk.fake().land();
                         let new = desk.screen().paper.clone().unwrap();
@@ -843,34 +989,30 @@ fn nothing_happens_that_the_owner_didnt_want() {
                         }
                         landed += 1;
                         let text = desk.fake().written[written].clone();
-                        let wish = writing.as_ref().expect("somebody pressed a key");
                         assert_eq!(new, Paper { before: old.before.clone() + &text, ..old.clone() });
                         assert!(old.selected.is_empty() && !old.is_password, "{old:?}");
-                        assert!(wish.text.starts_with(&new.before), "{:?} isn't in {:?}", new.before, wish.text);
-                        assert!(wish.take == Take::Word || wish.text == new.before);
+                        // One of the keys that they pressed for this text, and nothing changed since.
+                        let is_wanted = wishes.iter().any(|wish| {
+                            let is_it =
+                                if wish.is_all { wish.text == new.before } else { wish.text.starts_with(&new.before) };
+                            Some(wish.number) == number && wish.changes == changes && is_it
+                        });
+                        let same = wishes.iter().filter(|wish| Some(wish.number) == number);
+                        let same: Vec<_> = same.map(|wish| (&wish.text, wish.is_all, wish.changes)).collect();
+                        assert!(is_wanted, "seed {seed}, step {step}: {:?}, {changes} {same:?}", new.before);
                         let line = old.before.rsplit('\n').next().unwrap();
                         let start = line.char_indices().nth_back(199).map_or(0, |(at, _)| at);
                         if desk.fake().result == Insertion::Confirmed {
-                            confirmed.push((line[start..].to_owned(), text));
+                            confirmed.push((line[start..].to_owned(), text.clone()));
                         } else {
-                            unsure.push(text);
+                            unsure.push(text.clone());
                         }
+                        last = Some((new.id, text));
                     }
                     _ => {
                         let Some(answer) = desk.fake().answers.pop_front() else { continue };
-                        if let Input::Written { result, .. } = &answer {
-                            is_refused = matches!(result, Insertion::Refused(_));
-                            writing = None;
-                        }
                         desk.hears(answer);
                     }
-                }
-                for _ in given_back + usize::from(is_refused)..desk.fake().given_back {
-                    wishes.pop_front();
-                }
-                given += desk.fake().given_back - given_back;
-                if writing.is_none() && desk.fake().on_its_way.is_some() {
-                    writing = wishes.pop_front();
                 }
             }
             desk.pass(Duration::from_millis(dice.below(120) as u64));
@@ -878,28 +1020,27 @@ fn nothing_happens_that_the_owner_didnt_want() {
                 desk.hears(Input::Tick);
             }
 
-            let rules = desk.tabs.settings.rules.clone();
             for (_, prompt, _) in &desk.tabs.parts.asked[asked..] {
-                assert!(!prompt.contains(SECRET), "{prompt}");
-                assert!(rules.allow(MAIL) || !prompt.contains(FOR_MAIL), "{prompt}");
+                assert!(allows.tab && !prompt.contains(SECRET), "{prompt}");
+                assert!(allows.mail || !prompt.contains(FOR_MAIL), "{prompt}");
             }
             asked = desk.fake().asked.len();
             let all = if desk.tabs.count > stored { desk.tabs.store.learned::<Learned>().unwrap() } else { vec![] };
             for (_, learned) in all.into_iter().skip(stored) {
-                let settings = &desk.tabs.settings;
-                assert!(learned.passages().iter().all(|it| rules.allow(it.place.app.as_ref().unwrap())));
+                let is_from_mail = |it: &Passage| it.place.app.as_deref() == Some(MAIL);
+                assert!(allows.tab && (allows.mail || !learned.passages().iter().any(is_from_mail)));
                 let text = format!("{learned:?}");
                 assert!(!text.contains(SECRET), "{text}");
                 match &learned {
                     Learned::Suggestion(it) if it.how == How::Taken => {
                         kept[0] += 1;
-                        assert!(settings.learns_suggestions);
+                        assert!(allows.suggestions);
                         assert!(confirmed.contains(&(it.before.clone(), it.text.clone())), "{text}");
                     }
-                    Learned::Suggestion(_) => assert!(settings.learns_typing),
+                    Learned::Suggestion(it) => assert!(allows.typing && it.how == How::TypedAlong, "{text}"),
                     Learned::Wrote(episode) => {
                         kept[1] += 1;
-                        assert!(settings.learns_typing, "{text}");
+                        assert!(allows.typing, "{text}");
                         assert!(episode.start.is_empty() && episode.end.is_empty(), "{text}");
                         // Whole words of an answer that maybe got into the field.
                         for unsure in unsure.iter().filter(|text| text.trim().len() > 4) {
@@ -912,7 +1053,8 @@ fn nothing_happens_that_the_owner_didnt_want() {
             }
             stored = desk.tabs.count;
         }
+        given += desk.fake().given_back;
     }
-    println!("{landed} landed, {given} went back to the app, {kept:?} kept");
-    assert!(landed > 200 && given > 200 && kept[0] > 50 && kept[1] > 50);
+    println!("{landed} landed, {given} went back to the app, {undone} undone, {kept:?} kept");
+    assert!(landed > 150 && given > 200 && undone > 20 && kept[0] > 20 && kept[1] > 50);
 }

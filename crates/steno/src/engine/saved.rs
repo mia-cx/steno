@@ -85,13 +85,17 @@ pub fn load(state: &mut State, store: Option<&Store>) -> Result<()> {
             state.chosen.extend(models::pick(state.memory).into_iter().filter(|(job, _)| is_for_calls(job)));
         }
     }
-    let keep = store.map(Store::keep).transpose()?.unwrap_or_default();
+    let mut keep = store.map(Store::keep).transpose()?.unwrap_or_default();
+    if let (Some(days), Some(store)) = (saved.keep_writing, store) {
+        keep.learned = Some(days).filter(|days| *days > 0).map(u32::from);
+        store.set_keep(&keep)?;
+    }
     let days = |days: Option<u32>| days.map_or(0, |days| days as u16);
     state.keep = [
         (Kept::DictatedText, days(keep.dictations)),
         (Kept::DictatedSound, days(keep.dictation_audio)),
         (Kept::CallSound, days(keep.call_audio)),
-        (Kept::Writing, saved.keep_writing.unwrap_or(days(keep.learned))),
+        (Kept::Writing, days(keep.learned)),
     ]
     .into();
     let lists = store.map(Store::word_lists).transpose()?.unwrap_or_default();
@@ -171,6 +175,7 @@ mod tests {
             );
             assert!(!state.app("com.apple.mail").unwrap().set[&AppSwitch::Suggest]);
             assert_eq!((state.about_me.as_str(), state.keep[&Kept::Writing]), ("I grow dahlias.", 7));
+            assert_eq!(store.keep().unwrap().learned, Some(7), "whoever clears the store goes by this");
             // From now on the store has the days, also when they change.
             state.keep.insert(Kept::Writing, 30);
             save(&state, &store).unwrap();

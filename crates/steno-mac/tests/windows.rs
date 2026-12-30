@@ -32,7 +32,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -44,6 +44,26 @@ use steno_mac::{
 
 #[path = "windows/tab.rs"]
 mod tab;
+
+/// It may go once, and is taken back while the app refuses it.
+struct Once(AtomicBool);
+
+impl Permit for Once {
+    fn is_wanted(&self) -> bool {
+        !self.0.load(Ordering::Relaxed)
+    }
+
+    fn waits(&self) -> bool {
+        self.is_wanted()
+    }
+
+    fn goes(&self) -> bool {
+        !self.0.swap(true, Ordering::Relaxed)
+    }
+}
+
+/// Fields refuse a text that comes straight.
+static IS_REFUSED: AtomicBool = AtomicBool::new(false);
 
 /// The owner pressed Escape.
 struct Stopped;
@@ -358,6 +378,7 @@ fn hands() -> Hands {
                 (scene.paste)(&scene.board)
             })
         }),
+        is_refused: || IS_REFUSED.load(Ordering::Relaxed),
         wait: pump,
     }
 }
@@ -889,6 +910,28 @@ fn careful_pastes(field: &Retained<Field>) {
         let is_right = result == Insertion::Refused(Refusal::TextChanged) && counts() == (0, 0);
         check(&format!("beside another text nothing is {way}"), is_right && field.content() == "eén twee", result);
     }
+
+    set_scene(pastes_into(field));
+    field.start(Manner::Takes, "één twee", 3, 0);
+    let mut destination = fixed();
+    destination.only_beside(&destination.around().expect("a readable field"));
+    field.start(Manner::Takes, "één", 3, 0);
+    let result = destination.insert(SAMPLE);
+    let is_right = result == Insertion::Refused(Refusal::TextChanged) && field.content() == "één";
+    check("a text that lost its end is another one", is_right, result);
+
+    IS_REFUSED.store(true, Ordering::Relaxed);
+    set_scene(pastes_into(field));
+    field.start(Manner::Takes, "één twee", 3, 0);
+    let result = fixed().insert_if(SAMPLE, &Once(AtomicBool::new(false)));
+    let is_right = result == Insertion::Refused(Refusal::Stopped) && field.content() == "één twee";
+    check("a text that is taken back while the app refuses it isn't pasted", is_right, (result, counts()));
+    set_scene(pastes_into(field));
+    field.start(Manner::Takes, "één twee", 3, 0);
+    let result = fixed().insert(SAMPLE);
+    IS_REFUSED.store(false, Ordering::Relaxed);
+    let is_right = result == Insertion::Confirmed && field.content() == format!("één{SAMPLE} twee");
+    check("a text that the app refuses is pasted", is_right && counts() == (0, 1), (result, counts()));
 
     let types_on = field.clone();
     set_scene(move |board| {

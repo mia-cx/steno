@@ -57,6 +57,7 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 - The destination is fixed when Talk starts or a suggestion shows. Right before writing, the app, the field, the selection and the password check have to be the same still. For a suggestion, the text beside the cursor too.
 - Writing ends as confirmed, refused or uncertain, and never happens twice. After an uncertain one, Talk offers Copy. Tab doesn't, because a suggestion is a few words that the owner can type.
 - Tab has one thread that reads fields, and one write at a time. Every look has a rising number, and so has every text that a suggestion is for. An answer, a key or a look with an older number counts for nothing. A new setting makes everything older.
+- Every write has a permission of its own, and one that was taken back stays that way. A key only takes what showed when it was pressed, and waits at most half a second behind something that hangs.
 
 ## Private text
 

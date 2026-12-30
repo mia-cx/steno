@@ -132,6 +132,8 @@ pub(crate) struct Change {
     pub deleted: String,
     pub inserted: String,
     pub at: Time,
+    /// Somebody saw it in the field already. A read without it means that it is gone again.
+    pub is_there: bool,
     /// Whether it may go into the history.
     pub record: bool,
     /// What it says about a suggestion. This only counts once a read has shown the change.

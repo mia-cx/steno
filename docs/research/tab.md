@@ -8,10 +8,10 @@ Measured on 30 December 2026 on a base M4 with 16 GB, with Qwen3 1.7B Base (Q4_K
 
 | From the last letter to the grey text | Half within | 9 of 10 within |
 | --- | ---: | ---: |
-| First in a field, a second after the cursor came | 66 ms | 99 ms |
-| First in a field, typing at once | 70 ms | 96 ms |
+| First in a field, a second after the cursor came | 69 ms | 94 ms |
+| First in a field, typing at once | 72 ms | 102 ms |
 | The next ones | 70 ms | 78 ms |
-| In a text of 4,000 characters | 67 ms | 77 ms |
+| In a text of 4,000 characters | 68 ms | 74 ms |
 
 - Eight fields in English and Dutch, 10 letters a second, 152 suggestions. This leaves out how long another app takes to give its text and how long macOS takes to draw.
 - The model reads the prompt as soon as the cursor stays in a field for 150 milliseconds. So the first letters only add what is new.
