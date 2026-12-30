@@ -31,15 +31,15 @@ impl Drawing {
         ids.iter().filter_map(|id| new.get(id).cloned()).collect()
     }
 
-    /// All that belongs to a copy of these, from the bottom to the top: what goes along with them, their texts, and the arrows
-    /// between the boxes of a frame. Those are in no frame themselves.
+    /// All that belongs to a copy of these, from the bottom to the top: what goes along with them and their texts. An arrow is in
+    /// no frame itself, so one in a frame that is copied comes when both of its ends do.
     pub(crate) fn taken(&self, ids: &[String]) -> Vec<&Thing> {
         let all = self.together(ids);
         let mut known: HashSet<_> = all.iter().map(String::as_str).collect();
         let is_with_frame = |thing: &&Thing| {
-            let mut ends = thing.ends().into_iter().flatten().peekable();
+            let [Some(from), Some(to)] = thing.ends() else { return false };
             let is_in_one = |end| self.thing(end).and_then(Thing::group).is_some_and(|group| known.contains(group));
-            ends.peek().is_some() && ends.all(|end| known.contains(end) && is_in_one(end))
+            known.contains(from) && known.contains(to) && (is_in_one(from) || is_in_one(to))
         };
         let arrows: Vec<_> = self.things().filter(is_with_frame).map(Thing::id).collect();
         known.extend(arrows);

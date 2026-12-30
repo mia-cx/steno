@@ -122,7 +122,7 @@ fn a_part_of_a_board_lets_go_of_the_rest() {
 fn things_go_from_one_board_to_another() {
     let start = shop();
     // Copying a frame takes along what is in it, and the arrows between that.
-    let text = start.copy(&ids(["g"])).unwrap();
+    let text = start.copy(&ids(["g"])).unwrap().unwrap();
     let (drawing, new) = paste(&Drawing::default(), &text, [0., 0.]);
     assert_eq!(arrows(&drawing), ["Shop > Mail: order"]);
     assert_eq!(texts(&drawing), ["East", "Shop", "Mail", "", "the shop.png"]);
@@ -137,29 +137,33 @@ fn things_go_from_one_board_to_another() {
     let file: Value = serde_json::from_str(&twice.file()).unwrap();
     assert_eq!(file["files"].as_object().unwrap().len(), 1);
     // Back and forth, nothing gets lost.
-    let (back, _) = paste(&Drawing::default(), &drawing.copy(&all(&drawing)).unwrap(), [0., 0.]);
+    let (back, _) = paste(&Drawing::default(), &drawing.copy(&all(&drawing)).unwrap().unwrap(), [0., 0.]);
     assert_eq!((arrows(&back), texts(&back)), (arrows(&drawing), texts(&drawing)));
 
     // An arrow that is copied with only one of its boxes keeps that one.
-    let (drawing, _) = paste(&Drawing::default(), &start.copy(&ids(["shop", "f"])).unwrap(), [0., 0.]);
+    let (drawing, _) = paste(&Drawing::default(), &start.copy(&ids(["shop", "f"])).unwrap().unwrap(), [0., 0.]);
     assert_eq!(arrows(&drawing), ["Shop > nothing"]);
     // A frame takes what somebody pastes into it.
-    let (drawing, new) = paste(&start, &start.copy(&ids(["bank"])).unwrap(), [300., 30.]);
+    let (drawing, new) = paste(&start, &start.copy(&ids(["bank"])).unwrap().unwrap(), [300., 30.]);
     assert_eq!(drawing.thing(&new[0]).unwrap().group(), Some("g"));
-    assert!(start.copy(&[]).is_none() && start.copy(&ids(["nothing"])).is_none());
+    assert_eq!((start.copy(&[]), start.copy(&ids(["nothing"]))), (Ok(None), Ok(None)));
 }
 
 #[test]
 fn a_cut_takes_away_what_it_copied() {
     let start = shop();
     let mut drawing = start.clone();
-    let text = drawing.cut(&ids(["g"])).unwrap();
-    assert_eq!(Some(&text), start.copy(&ids(["g"])).as_ref());
+    let text = drawing.cut(&ids(["g"])).unwrap().unwrap();
+    assert_eq!(start.copy(&ids(["g"])), Ok(Some(text.clone())));
     check(&drawing, "cut");
     assert_eq!((texts(&drawing), drawing.things().count()), (vec!["Bank".to_owned()], 2));
+    // The arrow to the bank went too, as when somebody deletes the shop, and undo brings it back.
+    let mut undone = drawing.clone();
+    Step::between(&start, &drawing).undone().apply(&mut undone);
+    assert!(undone.is_like(&start) && arrows(&undone).contains(&"Shop > Bank".to_owned()));
     let (drawing, _) = paste(&drawing, &text, [300., 100.]);
     assert_eq!(arrows(&drawing), ["Shop > Mail: order"]);
-    assert_eq!(drawing.clone().cut(&[]), None);
+    assert_eq!(drawing.clone().cut(&[]), Ok(None));
 }
 
 #[test]
@@ -419,8 +423,19 @@ fn a_broken_clipboard_never_breaks_a_board() {
                 8 => json!(true),
                 _ => json!(0),
             };
-            told.push(format!("{field}: {new}"));
-            thing.insert(field, new);
+            // Sometimes it isn't there at all.
+            if random.below(4) == 0 {
+                told.push(format!("without {field}"));
+                thing.remove(&field);
+            } else {
+                told.push(format!("{field}: {new}"));
+                thing.insert(field, new);
+            }
+        }
+        if random.below(6) == 0 {
+            let field = ["type", "elements", "files"][random.below(3)];
+            told.push(format!("without all {field}"));
+            broken.as_object_mut().unwrap().remove(field);
         }
         let told = format!("{round}: {told:?}");
         let mut drawing = start.clone();
@@ -449,4 +464,101 @@ fn a_copy_of_a_frame_has_its_arrows() {
     let boxes: HashSet<_> = drawing.members(&new[0]).map(|thing| thing.id()).collect();
     let copy = drawing.things().rfind(|thing| thing.kind() == Kind::Arrow).unwrap();
     assert!(copy.ends().into_iter().flatten().all(|end| boxes.contains(end)));
+}
+
+/// Any JSON with something in it that a board has too. The app gets everything that somebody copied anywhere.
+fn some_json(random: &mut Random, depth: usize) -> Value {
+    let words = ["excalidraw", "excalidraw/clipboard", "type", "elements", "files", "id", "a", ""];
+    let word = |random: &mut Random| words[random.below(8)].to_owned();
+    match random.below(if depth == 0 { 5 } else { 8 }) {
+        0 => Value::Null,
+        1 => json!(random.below(2) == 0),
+        2 => json!(random.about(1_000)),
+        3 | 4 => json!(word(random)),
+        5 => (0..random.below(4)).map(|_| some_json(random, depth - 1)).collect(),
+        _ => Value::Object((0..random.below(5)).map(|_| (word(random), some_json(random, depth - 1))).collect()),
+    }
+}
+
+#[test]
+fn json_that_is_no_board_is_a_text() {
+    let start = shop();
+    for text in ["{\"name\": \"excalidraw\"}", "{\"excalidraw\": 1}", "{\"elements\": [], \"a\": \"excalidraw\"}"] {
+        let (drawing, new) = paste(&start, text, [0., 0.]);
+        assert_eq!((new.len(), drawing.words(&new[0])), (1, text));
+    }
+    let mut random = Random(5);
+    let mut came = 0;
+    for round in 0..3_000 {
+        let all: serde_json::Map<_, _> = (0..1 + random.below(4))
+            .map(|_| {
+                let field = ["type", "elements", "files", "excalidraw"][random.below(4)].to_owned();
+                (field, some_json(&mut random, 3))
+            })
+            .collect();
+        let text = Value::Object(all).to_string();
+        let mut drawing = start.clone();
+        match drawing.paste(&text, [0., 0.], "new") {
+            Ok(new) if new.is_empty() => assert_eq!(drawing, start, "{round}: {text}"),
+            Ok(new) => {
+                assert_eq!(drawing.words(&new[0]), text, "{round}");
+                came += 1;
+            }
+            Err(_) => assert_eq!(drawing, start, "{round}: {text}"),
+        }
+    }
+    assert!(came > 2_000, "{came}");
+}
+
+#[test]
+fn a_copy_of_a_frame_only_takes_arrows_with_both_ends_in_it() {
+    let mut start = shop();
+    // One to nowhere, and a second frame with an arrow from the first.
+    start.draw_line("loose", Kind::Arrow, [[50., 30.], [50., -300.]]);
+    assert_eq!(start.thing("loose").unwrap().ends(), [Some("shop"), None]);
+    start.draw("h", Kind::Group, Rect::new([1_000., -50.], [300., 300.]));
+    add_box(&mut start, "van", "Van", [1_100., 0.]);
+    start.connect("x", ["mail", "van"]);
+    let copied = |some: &[&str]| {
+        let text = start.copy(&ids(some.iter().copied())).unwrap().unwrap();
+        let mut twice = start.clone();
+        twice.duplicate(&ids(some.iter().copied()), [0., 2_000.], "copy");
+        // Only the copies are left then.
+        twice.delete(&all(&start));
+        let new = arrows(&twice);
+        let there = arrows(&paste(&Drawing::default(), &text, [0., 0.]).0);
+        assert_eq!(new, there, "{some:?}");
+        there
+    };
+    assert_eq!(copied(&["g"]), ["Shop > Mail: order"]);
+    assert_eq!(copied(&["g", "loose"]), ["Shop > Mail: order", "Shop > nothing"]);
+    assert_eq!(copied(&["g", "h"]), ["Shop > Mail: order", "Mail > Van"]);
+    assert_eq!(copied(&["g", "van"]), ["Shop > Mail: order", "Mail > Van"]);
+    assert!(copied(&["shop", "mail"]).is_empty());
+}
+
+#[test]
+fn nothing_is_cut_that_could_not_be_pasted() {
+    let board = |things: Value, files: Value| {
+        let file: Value = serde_json::from_str(&clipboard(things, files)).unwrap();
+        Drawing::open(&file.to_string()).unwrap()
+    };
+    let many: Vec<_> = (0..5_001).map(|at| json!({ "id": at.to_string() })).collect();
+    let long = json!([{ "id": "a", "type": "text", "text": "x".repeat(9_000_000) }]);
+    for start in [board(json!(many), json!({})), board(long, json!({}))] {
+        let mut drawing = start.clone();
+        assert_eq!(drawing.cut(&all(&start)), Err(Error::TooBig));
+        assert_eq!((start.copy(&all(&start)), &drawing), (Err(Error::TooBig), &start));
+        // A part of it is no problem.
+        assert!(drawing.cut(&all(&start)[1..]).is_ok());
+    }
+    // A file from Excalidraw can have an image that no clipboard brings here. It can go to Excalidraw.
+    let photo = json!([{ "id": "p", "type": "image", "fileId": "f" }, { "id": "b" }]);
+    let start = board(photo.clone(), json!({ "f": image_file(b"<svg/>", "image/svg+xml") }));
+    let mut drawing = start.clone();
+    assert!(start.copy(&all(&start)).unwrap().unwrap().contains("svg"));
+    assert_eq!((drawing.cut(&all(&start)), &drawing), (Err(Error::NotAnImage), &start));
+    // One that is missing already has nothing to lose.
+    let mut drawing = board(photo, json!({}));
+    assert!(drawing.cut(&all(&start)).unwrap().is_some() && drawing.is_empty());
 }

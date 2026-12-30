@@ -31,7 +31,8 @@ const WIDEST: f64 = 600.;
 
 impl Drawing {
     /// What Excalidraw would put on the clipboard for these, with the images that belong to them. `None` when there is nothing.
-    pub fn copy(&self, ids: &[String]) -> Option<String> {
+    /// It fails when that is too much for [`Self::paste`].
+    pub fn copy(&self, ids: &[String]) -> Result<Option<String>> {
         let taken = self.taken(ids);
         let known: HashSet<_> = taken.iter().map(|thing| thing.id()).collect();
         let things = taken.iter().map(|thing| {
@@ -47,15 +48,31 @@ impl Drawing {
             Some((id.to_owned(), Value::clone(self.file_of(id)?)))
         };
         let files: Map<_, _> = things.iter().filter_map(file).collect();
-        let all = json!({ "type": "excalidraw/clipboard", "elements": things, "files": files });
-        (!things.is_empty()).then(|| all.to_string())
+        if things.is_empty() {
+            return Ok(None);
+        }
+        let of_images = letters_of_images(&files);
+        let text = json!({ "type": "excalidraw/clipboard", "elements": things, "files": files }).to_string();
+        check_size(text.len(), of_images, things.len())?;
+        Ok(Some(text))
     }
 
-    /// The same, and takes away all that was copied.
-    pub fn cut(&mut self, ids: &[String]) -> Option<String> {
-        let copied = self.copy(ids)?;
-        self.delete(&self.taken(ids).into_iter().map(|thing| thing.id().to_owned()).collect::<Vec<_>>());
-        Some(copied)
+    /// The same, and takes away all that was copied. When [`Self::paste`] wouldn't bring all of that back, it fails and nothing
+    /// changes.
+    ///
+    /// An arrow from there to a box that stays goes too, as it does when somebody deletes the box. It isn't on the clipboard, and
+    /// undo brings it back.
+    pub fn cut(&mut self, ids: &[String]) -> Result<Option<String>> {
+        let Some(copied) = self.copy(ids)? else { return Ok(None) };
+        let taken = self.taken(ids);
+        // A board can have an image from a file that `paste` wouldn't take.
+        for file in taken.iter().filter_map(|thing| thing.text_field("fileId")).filter(|id| self.file_of(id).is_some())
+        {
+            self.checked_file(file)?;
+        }
+        read(&copied)?.ok_or(Error::NotABoard)?.cleaned()?;
+        self.delete(&taken.into_iter().map(|thing| thing.id().to_owned()).collect::<Vec<_>>());
+        Ok(Some(copied))
     }
 
     /// Puts on the board what somebody copied here or in Excalidraw, with its middle at this point. Any other text becomes a
@@ -178,17 +195,25 @@ fn read(text: &str) -> Result<Option<Drawing>> {
         return Ok(None);
     }
     let Ok(Value::Object(mut all)) = serde_json::from_str(text) else { return Ok(None) };
-    let is_board = ["excalidraw", "excalidraw/clipboard"].map(Value::from).contains(&all["type"]);
+    let kind = all.get("type").and_then(Value::as_str);
+    let is_board = kind.is_some_and(|kind| ["excalidraw", "excalidraw/clipboard"].contains(&kind));
     let Some(count) = all.get("elements").and_then(Value::as_array).map(Vec::len).filter(|_| is_board) else {
         return Ok(None);
     };
-    let files = all.get("files").and_then(Value::as_object).into_iter().flat_map(Map::values);
-    let of_images: usize = files.filter_map(|file| file.get("dataURL")?.as_str()).map(str::len).sum();
-    if count > MOST_THINGS || text.len().saturating_sub(of_images) > MOST_OF_THINGS {
-        return Err(Error::TooBig);
-    }
+    let of_images = all.get("files").and_then(Value::as_object).map(letters_of_images).unwrap_or_default();
+    check_size(text.len(), of_images, count)?;
     all.retain(|field, _| field == "elements" || field == "files");
     Drawing::from_value(all.into()).map(Some)
+}
+
+fn letters_of_images(files: &Map<String, Value>) -> usize {
+    files.values().filter_map(|file| file.get("dataURL")?.as_str()).map(str::len).sum()
+}
+
+/// Whether so much can go over the clipboard: letters, how many of those are images, and things.
+fn check_size(letters: usize, of_images: usize, things: usize) -> Result<()> {
+    let is_too_much = letters > MOST || letters.saturating_sub(of_images) > MOST_OF_THINGS || things > MOST_THINGS;
+    if is_too_much { Err(Error::TooBig) } else { Ok(()) }
 }
 
 fn is_number(value: &Value) -> bool {

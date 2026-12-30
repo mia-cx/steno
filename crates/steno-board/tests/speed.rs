@@ -190,8 +190,9 @@ fn everything_at_once_answers_in_time() {
     on_all("everything in one bundle", 16., &|new| new.bundle(&all, "all"));
     on_all("everything twice", 16., &|new| drop(new.duplicate(&all, [40., 40.], "copy")));
     on_all("everything away", 16., &|new| new.delete(&all));
-    let copied = drawing.copy(&all).unwrap();
-    slowest_of(20, "copying everything", 48., || assert!(drawing.copy(&all).is_some()));
+    let copied = drawing.copy(&all).unwrap().unwrap();
+    slowest_of(20, "copying everything", 48., || assert!(drawing.copy(&all).unwrap().is_some()));
+    on_all("cutting everything", 96., &|new| assert!(new.cut(&all).unwrap().is_some()));
     on_all("pasting everything", 96., &|new| assert!(new.paste(&copied, [0., 0.], "new").unwrap().len() > 400));
     // Somebody made this one to take long: all arrows are at one box.
     let arrow = r#"{"type":"arrow","points":[[0,0],[9,9]],"startBinding":{"elementId":"a"},"id":"#;
