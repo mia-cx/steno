@@ -134,16 +134,36 @@ pub(crate) fn sync_folder(folder: &Path) -> io::Result<()> {
 pub struct Sure(PathBuf);
 
 impl Sure {
-    pub fn vouch(&self, call: CallId) -> Result<()> {
-        let mut file = File::create(&self.0)?;
+    /// `is_still` says whether the owner wants the same as when this began. It is asked at the end, once the slow part is
+    /// done. A [`doubt`](Self::doubt) from another thread wins at any moment: it also takes away what isn't in place yet.
+    pub fn vouch(&self, call: CallId, is_still: impl FnOnce() -> bool) -> Result<()> {
+        let new = self.unfinished();
+        let mut file = File::create(&new)?;
         file.write_all(call.0.to_string().as_bytes())?;
-        Ok(file.sync_all()?)
+        file.sync_all()?;
+        if !is_still() {
+            return Ok(crate::remove_if_there(&new)?);
+        }
+        match fs::rename(&new, &self.0) {
+            // Somebody doubted it just now.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => Ok(result?),
+        }
     }
 
     /// This is quick, and also works on a full disk.
     pub fn doubt(&self) -> Result<()> {
         // Some file systems need room even to remove a file, but none to write over it.
-        Ok(crate::remove_if_there(&self.0).or_else(|_| File::options().write(true).open(&self.0)?.write_all(b"-"))?)
+        let clear = |path: &Path| {
+            crate::remove_if_there(path).or_else(|_| File::options().write(true).open(path)?.write_all(b"-"))
+        };
+        // In this order, so that nothing gets into place behind its back.
+        let new = clear(&self.unfinished());
+        Ok(clear(&self.0).and(new)?)
+    }
+
+    fn unfinished(&self) -> PathBuf {
+        self.0.with_extension("new")
     }
 
     pub fn is_sure(&self, call: CallId) -> bool {
