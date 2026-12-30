@@ -3,9 +3,13 @@
 //! `--demo` fills it with made-up data, and `--demo <state>` also shows the bar (see `demo::bar`).
 //! `--demo first-start` is a new installation.
 mod bar;
+#[allow(dead_code, reason = "the window of a Call comes next")]
+mod calls;
 mod demo;
 mod engine;
 mod look;
+#[cfg(test)]
+mod made_up;
 mod menu;
 mod models;
 mod state;

@@ -23,6 +23,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 steno-core = { path = "../steno-core" }
 steno-mac = { path = "../steno-mac" }
+steno-notes = { path = "../steno-notes" }
+steno-redact = { path = "../steno-redact" }
 steno-speech = { path = "../steno-speech" }
 steno-store = { path = "../steno-store" }
 tray-icon = "0.27"

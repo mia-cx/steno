@@ -1,0 +1,372 @@
+//! Everything around a Call, played by the test: two sides that talk in tones, models that understand them, and a clock.
+use super::{parts::*, *};
+use crate::made_up::{Keys, WORD, WORDS, hear, say};
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Arc, time::UNIX_EPOCH};
+use steno_core::transcript::{Activity, SourceId, Token};
+use steno_mac::{call::Event as Side, microphone};
+use steno_speech::{Heard, Words};
+use tempfile::TempDir;
+
+/// This person's tones are louder than those of the first one.
+const LOUDER: f32 = 2.;
+
+pub struct Fake {
+    pub answers: VecDeque<Input>,
+    pub time: SystemTime,
+    /// Steno may not record.
+    pub is_forbidden: bool,
+    pub is_app_open: bool,
+    /// The speech models give nothing for now.
+    pub is_slow: bool,
+    pub pressure: Pressure,
+    /// The text model answers.
+    pub thinks: bool,
+
+    pub app: Option<String>,
+    pub is_recording: bool,
+    streams: BTreeMap<u64, Stream>,
+    /// Everything that a text model got to see.
+    pub asked: Vec<String>,
+    pub updates: Vec<Update>,
+    pub now: Option<Now>,
+}
+
+struct Stream {
+    source: SourceId,
+    is_alone: bool,
+    from: u64,
+    sound: Vec<f32>,
+    told: usize,
+    is_new: bool,
+}
+
+impl Stream {
+    /// What the models hear in the sound so far.
+    fn listen(&mut self, is_last: bool) -> Heard {
+        let words = hear(&self.sound);
+        let words: Vec<_> = words.into_iter().filter(|(.., end)| is_last || *end < self.sound.len()).collect();
+        let new = &words[self.told..];
+        let place = |at: usize| self.from + at as u64;
+        let token = |(word, start, end): &(&str, usize, usize)| Token {
+            text: format!(" {word}"),
+            start: place(*start),
+            end: place(*end),
+        };
+        let voice = |(_, start, end): &(&str, usize, usize)| Activity {
+            voice: u32::from(self.sound[*start].abs() > 0.15),
+            start: place(*start),
+            end: place(*end),
+            level: 1.,
+        };
+        let heard = place(self.sound.len());
+        // A word that isn't over yet can still come.
+        let until = if is_last { heard } else { heard.saturating_sub(WORD as u64).max(self.from) };
+        let mut heard_words = Vec::new();
+        if self.is_new {
+            heard_words.push(Words::StartedAfresh { at: self.from, heard_from: self.from });
+        }
+        heard_words.push(Words::Heard(new.iter().map(token).collect()));
+        let heard = Heard {
+            source: self.source,
+            words: heard_words,
+            words_until: until,
+            voices_from: (self.is_new && !self.is_alone).then_some(self.from),
+            activity: if self.is_alone { Vec::new() } else { new.iter().map(voice).collect() },
+            voices_until: until,
+            heard_until: heard,
+        };
+        (self.told, self.is_new) = (words.len(), false);
+        heard
+    }
+}
+
+impl Parts for Fake {
+    fn time(&self) -> SystemTime {
+        self.time
+    }
+
+    fn record(&mut self, app: Option<&str>) -> Result<(), steno_mac::Error> {
+        if self.is_forbidden {
+            return Err(steno_mac::Error::NoMicrophonePermission);
+        }
+        (self.app, self.is_recording) = (app.map(str::to_owned), true);
+        Ok(())
+    }
+
+    fn stop_recording(&mut self) {
+        self.is_recording = false;
+        self.answers.push_back(Input::Stopped);
+    }
+
+    fn is_open(&self, _: &str) -> bool {
+        self.is_app_open
+    }
+
+    fn listen(&mut self, stream: u64, source: SourceId, is_alone: bool, from: u64, _: u64) {
+        let new = Stream { source, is_alone, from, sound: Vec::new(), told: 0, is_new: true };
+        self.streams.insert(stream, new);
+    }
+
+    fn hear(&mut self, stream: u64, samples: &[f32]) {
+        let Some(there) = self.streams.get_mut(&stream) else { return };
+        there.sound.extend(samples);
+        if !self.is_slow {
+            let heard = there.listen(false);
+            self.answers.push_back(Input::Heard { stream, heard });
+        }
+    }
+
+    fn finish(&mut self, stream: u64) {
+        if let Some(mut there) = self.streams.remove(&stream) {
+            self.answers.push_back(Input::Heard { stream, heard: there.listen(true) });
+            self.answers.push_back(Input::Ended { stream, is_whole: true });
+        }
+    }
+
+    fn forget(&mut self, stream: u64) {
+        self.streams.remove(&stream);
+    }
+
+    fn language(&mut self, _: &str) -> Option<String> {
+        Some("English".into())
+    }
+
+    fn clean(&mut self, ask: u64, prompt: String) {
+        let (_, piece) = prompt.rsplit_once('\n').expect("the piece is the last line");
+        self.answers.push_back(Input::Cleaned { ask, answer: Some(piece.replace("uh ", "")) });
+    }
+
+    fn ask(&mut self, ask: u64, _: &TextModel, question: Question) {
+        self.asked.push(question.text.clone());
+        if self.thinks {
+            let answer = Answer { text: think(&question), is_cut_off: false };
+            self.answers.push_back(Input::Answered { ask, answer: Ok(answer) });
+        }
+    }
+
+    fn stop(&mut self, _: u64) {}
+
+    fn pressure(&self) -> Pressure {
+        self.pressure
+    }
+
+    fn show(&mut self, update: Update) {
+        if let Update::Now(now) = &update {
+            self.now = now.clone();
+        }
+        self.updates.push(update);
+    }
+}
+
+/// A model that finds a decision in every line with "friday", and a question in every line with "lunch".
+fn think(question: &Question) -> String {
+    let Some(schema) = &question.schema else { return format!("# Mail\n\nAbout this: {}", last_line(&question.text)) };
+    let fields = &schema["properties"];
+    if fields.get("pairs").is_some() {
+        return json!({ "pairs": [] }).to_string();
+    }
+    if fields.get("changes").is_some() {
+        return json!({ "changes": [] }).to_string();
+    }
+    if fields.get("title").is_some() {
+        return json!({ "title": "The next meeting", "summary": "They meet on friday." }).to_string();
+    }
+    let new = question.text.rsplit("New:\n").next().unwrap_or_default();
+    let lines = |word: &str, text: &str| -> Vec<Value> {
+        let lines = new.lines().filter(|line| line.contains(word)).filter_map(|line| line.split_once(". "));
+        let numbers = lines.filter_map(|(number, _)| number.parse::<usize>().ok());
+        numbers.map(|n| json!({ "from": [n], "replaces": "new", "text": text })).collect()
+    };
+    let (decisions, open) = (lines("friday", "Meet on friday"), lines("lunch", "Who has lunch?"));
+    json!({ "outcome": "", "todos": [], "decisions": decisions, "open": open }).to_string()
+}
+
+fn last_line(text: &str) -> &str {
+    text.lines().rfind(|line| line.contains("friday")).unwrap_or_default()
+}
+
+/// A room with a Mac in it, and people who talk there and in an app.
+pub struct Room {
+    pub calls: Option<Calls<Fake>>,
+    pub now: Duration,
+    pub folder: TempDir,
+    pub store: PathBuf,
+    pub keys: Arc<Keys>,
+    pub settings: Settings,
+    /// Where the recording is that runs now, since it began.
+    at: u64,
+    /// The app dies after hearing this many more things.
+    pub dies_after: Option<usize>,
+    /// What the window shows of the Call that is open.
+    pub seen: Option<Page>,
+}
+
+pub fn teams() -> Wish {
+    Wish::Start(Some(("com.microsoft.teams2".into(), "Teams".into())))
+}
+
+impl Room {
+    pub fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let keys = Arc::new(Keys::new(folder.path().join("keys")));
+        let settings = Settings {
+            memory: 16,
+            cleans: true,
+            reminds: true,
+            notes: Some(TextModel::Local("notes.gguf".into())),
+            ..Settings::default()
+        };
+        let store = folder.path().join("store");
+        let mut room = Self {
+            calls: None,
+            now: Duration::from_secs(1),
+            folder,
+            store,
+            keys,
+            settings,
+            at: 0,
+            dies_after: None,
+            seen: None,
+        };
+        room.start();
+        room
+    }
+
+    pub fn start(&mut self) {
+        let fake = Fake {
+            answers: VecDeque::new(),
+            time: self.time(),
+            is_forbidden: false,
+            is_app_open: true,
+            is_slow: false,
+            pressure: Pressure::None,
+            thinks: true,
+            app: None,
+            is_recording: false,
+            streams: BTreeMap::new(),
+            asked: Vec::new(),
+            updates: Vec::new(),
+            now: None,
+        };
+        let store = Store::open(&self.store, &*self.keys).unwrap();
+        let log = Log::to(self.folder.path().join("steno.log"));
+        let mut calls = Calls::new(fake, store, self.settings.clone(), log);
+        (self.at, self.seen) = (0, None);
+        calls.start(self.now);
+        self.calls = Some(calls);
+        self.answer();
+    }
+
+    /// The app dies here and starts again.
+    pub fn restart(&mut self) {
+        (self.calls, self.dies_after) = (None, None);
+        self.start();
+    }
+
+    fn time(&self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_780_000_000) + self.now
+    }
+
+    pub fn fake(&mut self) -> &mut Fake {
+        &mut self.calls.as_mut().expect("the app runs").desk.parts
+    }
+
+    pub fn wish(&mut self, wish: Wish) {
+        self.send(wish.into());
+    }
+
+    pub fn send(&mut self, input: Input) {
+        if let Some(calls) = &mut self.calls {
+            calls.desk.parts.answers.push_back(input);
+            self.answer();
+        }
+    }
+
+    fn answer(&mut self) {
+        let time = self.time();
+        while let Some(calls) = &mut self.calls
+            && let Some(input) = calls.desk.parts.answers.pop_front()
+        {
+            calls.desk.parts.time = time;
+            calls.hear(input, self.now);
+            for update in std::mem::take(&mut calls.desk.parts.updates) {
+                match (update, &mut self.seen) {
+                    (Update::Page(_, Change::Opened(page)), seen) => *seen = Some(*page),
+                    (Update::Page(call, change), Some(seen)) if seen.id == call => seen.apply(change),
+                    _ => {}
+                }
+            }
+            if let Some(left) = &mut self.dies_after {
+                *left -= 1;
+                if *left == 0 {
+                    self.calls = None;
+                }
+            }
+        }
+    }
+
+    pub fn wait(&mut self, time: Duration) {
+        let until = self.now + time;
+        while let Some(wake_at) = self.calls.as_ref().and_then(Calls::wake_at).filter(|wake_at| *wake_at <= until) {
+            self.now = self.now.max(wake_at);
+            self.send(Input::Tick);
+        }
+        self.now = until;
+        let is_recording = self.calls.as_ref().is_some_and(|calls| calls.desk.parts.is_recording);
+        self.at = if is_recording { self.at + samples(time) } else { 0 };
+    }
+
+    /// Both sides talk for the same time. In the app, `two` is what a second person says after the first.
+    pub fn talk(&mut self, microphone: &str, one: &str, two: &str) {
+        let mut app = say(one);
+        app.extend(say(two).into_iter().map(|sample| sample * LOUDER));
+        let mut own = say(microphone);
+        let length = own.len().max(app.len()).next_multiple_of(STEP);
+        own.resize(length, 0.);
+        app.resize(length, 0.);
+        for (own, app) in own.chunks(STEP).zip(app.chunks(STEP)) {
+            let at = self.at;
+            self.wait(Duration::from_millis(100));
+            let Some(calls) = &self.calls else { return };
+            if !calls.desk.parts.is_recording {
+                continue;
+            }
+            let audio = |samples: &[f32]| microphone::Event::Audio(microphone::Chunk { at, samples: samples.into() });
+            let voice = microphone::Chunk { at, samples: own.into() };
+            let has_app = calls.desk.parts.app.is_some();
+            self.send(Input::Sound(Side::Microphone(audio(own))));
+            if has_app {
+                self.send(Input::Sound(Side::App(audio(app))));
+            }
+            self.send(Input::Sound(Side::Voice(voice)));
+        }
+    }
+
+    /// The Call that was started last.
+    pub fn last(&self) -> Call {
+        Store::open(&self.store, &*self.keys).unwrap().calls().unwrap().remove(0)
+    }
+
+    pub fn page(&self, call: CallId) -> Page {
+        load(&Store::open(&self.store, &*self.keys).unwrap(), call).unwrap()
+    }
+
+    /// Who said what, in order, as the store has it.
+    pub fn said(&self, call: CallId) -> Vec<(String, String)> {
+        said(&self.page(call))
+    }
+}
+
+pub fn said(page: &Page) -> Vec<(String, String)> {
+    let text = |turn: &steno_core::transcript::Turn| page.cleaned.get(&turn.id).unwrap_or(&turn.text).clone();
+    page.turns().into_iter().map(|turn| (page.name(turn.speaker), text(turn))).collect()
+}
+
+const STEP: usize = SAMPLE_RATE as usize / 10;
+
+/// Every word that a text has, to compare without the turns.
+pub fn words(said: &[(String, String)]) -> Vec<&str> {
+    let words = said.iter().flat_map(|(_, text)| text.split(' '));
+    words.filter(|word| WORDS.contains(word)).collect()
+}

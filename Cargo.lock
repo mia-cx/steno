@@ -8257,6 +8257,8 @@ dependencies = [
  "serde_json",
  "steno-core",
  "steno-mac",
+ "steno-notes",
+ "steno-redact",
  "steno-speech",
  "steno-store",
  "tempfile",

@@ -10,7 +10,8 @@ use super::{super::mac::Mac, *};
 use crate::engine::world::World;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use std::{
-    env, process,
+    env,
+    process::{self, Command},
     sync::mpsc::{Sender, channel},
     thread,
 };
@@ -160,7 +161,7 @@ impl Studio {
         let (answers, helper, models) = (inbox.clone(), path("STENO_HELPER"), path("STENO_MODELS"));
         let store = folder.path().join("store");
         let folders = Folders { store, models: models.clone(), log: Log::to(folder.path().join("steno.log")) };
-        let keys = Arc::new(Keys(folder.path().join("keys"), AtomicBool::new(false)));
+        let keys = Arc::new(Keys::new(folder.path().join("keys")));
         let engine = thread::spawn(move || {
             let mac = Mac::new(helper, models, answers.clone(), window);
             let world = Real {
