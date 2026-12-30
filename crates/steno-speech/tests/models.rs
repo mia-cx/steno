@@ -13,7 +13,7 @@ use steno_core::{
     transcript::{SourceId, Transcript},
     turns::Turns,
 };
-use steno_speech::{Client, Company, Delay, Event, Helper, ModelFile, Settings};
+use steno_speech::{Beginning, Client, Company, Delay, Event, Helper, Listener, ModelFile, Settings};
 
 const SOURCE: SourceId = SourceId(0);
 
@@ -67,6 +67,39 @@ fn a_whole_recording_becomes_words() {
     assert_eq!(job, recording);
     let text: String = tokens.into_iter().map(|token| token.text).collect();
     assert!(text.contains(" morning") && text.contains(" deadline"));
+}
+
+/// One person's pauses restart the models in the middle of a piece. The client sends pieces of half a second, and what
+/// comes after a pause has to keep its own moment in those too.
+#[test]
+fn moments_are_the_same_in_pieces_of_any_size() {
+    let Some(models) = models(&[ModelFile::WORDS, ModelFile::VOICE]) else { return };
+    let sentences = ["Good morning.", "Shall we start?", "I looked at the budget.", "That is fine."];
+    let sound: Vec<f32> = sentences.into_iter().flat_map(|text| speak("Samantha", text)).collect();
+    let settings = Settings {
+        words: models.join(ModelFile::WORDS.name),
+        delay: Delay::Long,
+        language: Some("en".into()),
+        terms: Vec::new(),
+        company: Company::Alone { voice: models.join(ModelFile::VOICE.name) },
+    };
+    // The words, and after every half second up to where they are certain. A voice that waits for its words holds that.
+    let hear = |piece: usize| {
+        let start = Beginning { audio: 0, words_heard: 0, words: 0 };
+        let mut listener = Listener::start(SOURCE, &settings, start).unwrap();
+        let mut words = Vec::new();
+        let mut certain = Vec::new();
+        for half_second in sound.as_chunks::<8_000>().0 {
+            let heard: Vec<_> = half_second.chunks(piece).map(|piece| listener.hear(piece).unwrap()).collect();
+            certain.push(heard.last().unwrap().words_until);
+            words.extend(heard.iter().flat_map(|heard| heard.tokens().cloned()));
+        }
+        (words, certain)
+    };
+    let expected = hear(1_600);
+    for piece in [700, 8_000] {
+        assert_eq!(hear(piece), expected, "in pieces of {piece}");
+    }
 }
 
 /// What is heard in this sound, with the helper killed once everything up to `kill_at` was heard.

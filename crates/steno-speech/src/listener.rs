@@ -226,7 +226,7 @@ impl Listener {
         let words = self.words.start_afresh()?;
         self.add(words, heard);
         if let Models::Alone(voice, pauses) = &mut self.company {
-            voice.start_afresh(self.heard - self.waiting.len() as u64);
+            voice.start_afresh();
             *pauses = Pauses::default();
         }
         Ok(())

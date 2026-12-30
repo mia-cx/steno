@@ -10,6 +10,8 @@ pub struct LiveVoice {
     session: VadSession,
     /// Where it began, or last started afresh.
     began: u64,
+    /// How far it was given sound.
+    heard: u64,
 }
 
 impl LiveVoice {
@@ -18,11 +20,12 @@ impl LiveVoice {
 
     pub fn load(model: &Path, from: u64) -> Result<Self> {
         // It is so small that sending it to the graphics chip takes longer than running it.
-        Ok(Self { session: load(model, Backend::Cpu)?.vad_session()?, began: from })
+        Ok(Self { session: load(model, Backend::Cpu)?.vad_session()?, began: from, heard: from })
     }
 
     /// Hears more audio, in pieces of any size. Gives where every step that is complete starts, and a number from 0 to 1.
     pub fn hear(&mut self, samples: &[f32]) -> Result<Vec<(u64, f32)>> {
+        self.heard += samples.len() as u64;
         let heard = self.session.stream_feed(samples)?;
         let first = self.began + heard.first_frame as u64 * Self::STEP;
         Ok(heard
@@ -33,9 +36,9 @@ impl LiveVoice {
             .collect())
     }
 
-    /// What it hears next is at `from`.
-    pub fn start_afresh(&mut self, from: u64) {
+    /// Forgets everything that it heard up to now.
+    pub fn start_afresh(&mut self) {
         self.session.stream_reset();
-        self.began = from;
+        self.began = self.heard;
     }
 }
