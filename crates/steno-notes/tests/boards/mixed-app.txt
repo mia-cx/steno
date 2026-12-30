@@ -1,0 +1,23 @@
+box a: app
+box b: server
+box c: login|account
+box d: map|kaart
+arrow a>b
+arrow b>d
+arrow a>c
+gone: chat
+maybe: route
+maybe: user|gebruiker
+---
+Pim: Oké, dus de fietsapp. The app talks to the server, dat is duidelijk.
+Rae: Yes. And the server gets the map from the map service.
+Pim: En inloggen? Doet de server dat?
+Rae: I thought the server does the login, yes. The app asks the server, the server asks the login service.
+Pim: Kan de app niet meteen naar de login service gaan? Dan hoeft de server geen wachtwoorden te zien.
+Rae: Oh, that's better. The app goes straight to the login service then. The server stays out of it.
+Pim: Mooi. En de chat?
+Rae: Do people chat on a bike?
+Pim: Hopelijk niet. Laat de chat maar weg.
+Rae: Good, no chat. Did your bike get repaired?
+Pim: Ja, nieuwe ketting. Rijdt als een zonnetje.
+Rae: Nice.

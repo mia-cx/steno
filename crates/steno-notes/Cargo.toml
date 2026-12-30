@@ -1,6 +1,6 @@
 [package]
 name = "steno-notes"
-description = "What a text model sees of a Call, and what its answers do to the Notes and drafts. No I/O and no clock."
+description = "What a text model sees of a Call, and what its answers do to the Notes, drafts and whiteboards. No I/O and no clock."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

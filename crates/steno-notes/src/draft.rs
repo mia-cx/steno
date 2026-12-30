@@ -1,12 +1,13 @@
 //! A Markdown document that the owner asked for, made from a Call.
 
-use std::{cmp::Reverse, collections::HashSet};
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
     Call, Error, Notes, Request, Result,
+    artifact::{self, SHARE},
     call::{NUMBER, Reader},
     notes::{array, object},
     words::words,
@@ -20,9 +21,6 @@ You check a document that was made from a conversation. You get its lines, the n
 - replace: text takes the place of that line. An empty text removes it.
 - add: text comes after that line.
 The text is Markdown, exactly as it has to stand in the document, in its style. Never write a remark about a change, plans that were dropped, or something that the document says already.";
-
-/// The document takes at most one part in this many of the text in a request, and so do the Notes.
-const SHARE: usize = 3;
 
 /// An Artifact in Markdown. The owner can edit it at any moment. No model changes the lines that they wrote, or brings back
 /// what they deleted.
@@ -126,22 +124,19 @@ impl Draft {
         }
         let is_new = self.lines.iter().all(Line::is_blank);
         let (asked, language, share) = (&self.asked, call.language(), call.space() / SHARE);
-        let notes = notes.show(share);
         let system = if is_new { WRITE } else { REVISE };
         let size = self.lines.iter().map(Line::size).sum::<usize>().min(share);
-        let used = system.len() + asked.len() + notes.len() + size;
-        let part = self.reader.next(call, call.space().saturating_sub(used))?;
+        let (notes, part) = artifact::next(call, notes, &self.reader, system.len() + asked.len() + size)?;
         let part_text = part.show();
         if is_new {
             let text =
                 format!("Notes:\n{notes}\nTranscript:\n{part_text}\nThe document to write, in {language}: {asked}");
             return Some(call.request(&self.reader, system.into(), text, None, part));
         }
-        let lines = self.lines_about(&part_text, share);
+        let texts: Vec<_> = self.lines.iter().map(|line| line.text.as_str()).collect();
+        let lines = artifact::about(&texts, &part_text, share);
         let document: String = lines.iter().map(|at| format!("{}| {}\n", at + 1, self.lines[*at].text)).collect();
-        let text = format!(
-            "The document is: {asked}\n\n{document}\nNotes:\n{notes}\nTranscript:\n{part_text}\nReturn the changes, in {language}."
-        );
+        let text = artifact::changes("document", asked, &document, &notes, &part_text, language);
         // When no line fits, the model can still add something at the end.
         let numbers = if lines.is_empty() { vec![self.lines.len()] } else { lines.iter().map(|at| at + 1).collect() };
         let change = object(json!({
@@ -153,24 +148,6 @@ impl Draft {
         let mut request = call.request(&self.reader, system.into(), text, Some(schema), part);
         request.lines = lines;
         Some(request)
-    }
-
-    /// The lines that fit in this many bytes, in order. Those that share the most words with `text` go first.
-    fn lines_about(&self, text: &str, space: usize) -> Vec<usize> {
-        let said: HashSet<_> = words(text).into_iter().collect();
-        let mut lines: Vec<_> = (0..self.lines.len()).filter(|at| !self.lines[*at].is_blank()).collect();
-        lines.sort_by_cached_key(|at| {
-            let words: HashSet<_> = words(&self.lines[*at].text).into_iter().collect();
-            Reverse(words.intersection(&said).count())
-        });
-        let mut size = 0;
-        lines.retain(|at| {
-            let fits = size + self.lines[*at].size() <= space;
-            size += if fits { self.lines[*at].size() } else { 0 };
-            fits
-        });
-        lines.sort_unstable();
-        lines
     }
 
     /// Takes the answer of a model. Nothing changes when it is broken or late. Give an empty one when the model said that
