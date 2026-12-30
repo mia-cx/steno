@@ -198,7 +198,7 @@ impl CallWindow {
             }
             // A new one comes to the front, because the owner just asked for it.
             Change::Paper(_) => self.add_papers(true, window, cx),
-            Change::Status(_) | Change::Late(_) | Change::Opened(_) => {}
+            Change::Status(_) | Change::Late(_) | Change::WantsNotes(_) | Change::Opened(_) => {}
             _ => return,
         }
         cx.notify();
@@ -484,7 +484,11 @@ fn shown(status: Option<&Status>, page: &Page) -> Shown {
     let nothing = Shown { text: String::new(), sign: None, button: None };
     let full = "The disk is full, so nothing new is kept";
     let Some(status) = status.filter(|_| !page.is_late) else {
-        let text = if page.is_late { full } else { "" };
+        let text = match () {
+            () if page.is_late => full,
+            () if page.wants_notes => "The Notes aren't made yet",
+            () => "",
+        };
         return Shown { text: text.into(), sign: page.is_late.then_some("exclamationmark.triangle"), ..nothing };
     };
     let app = page.sources.iter().find(|source| !source.is_owner).map_or("the app", |source| &source.name);

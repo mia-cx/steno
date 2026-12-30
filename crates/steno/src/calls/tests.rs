@@ -584,6 +584,12 @@ fn what_the_owner_writes_on_a_full_disk_is_kept_later() {
     let disk = Disk::new();
     let mut room = Room::new();
     room.store = disk.path().join("store");
+    let folder = tempfile::tempdir().unwrap();
+    let files = |folder: &tempfile::TempDir| -> String {
+        let all = fs::read_dir(folder.path()).unwrap().map(|file| fs::read_to_string(file.unwrap().path()).unwrap());
+        all.collect()
+    };
+    room.settings.folder = Some(folder.path().into());
     room.settings.drafts = Some(TextModel::Codex);
     room.restart();
     room.wish(teams());
@@ -593,6 +599,7 @@ fn what_the_owner_writes_on_a_full_disk_is_kept_later() {
     room.wish(Wish::Stop);
     room.wait(seconds(10));
     room.wish(Wish::Open(call));
+    let before = files(&folder);
     disk.fill();
     room.wish(Wish::AddNote(call, steno_notes::Kind::ToDo, "Call Sam".into()));
     room.wish(Wish::EditDraft(call, "a mail to Sam.md".into(), "Hello Sam".into()));
@@ -600,12 +607,16 @@ fn what_the_owner_writes_on_a_full_disk_is_kept_later() {
     room.wish(Wish::Name(call, SpeakerId { source: SourceId(1), number: 0 }, "Noor".into()));
     room.wish(Wish::Close(call));
     room.wait(seconds(5));
+    assert_eq!(files(&folder), before);
     disk.make_room();
     room.wait(seconds(5));
     let page = room.page(call);
     assert_eq!((page.title.as_str(), page.papers[0].draft.text().as_str()), ("Plans", "Hello Sam\n"));
     assert!(page.notes.lines().iter().any(|line| line.text == "Call Sam"));
     assert_eq!(said(&page)[0].0, "Noor");
+    // The file has the last of it too.
+    let file = files(&folder);
+    assert!(["# Plans", "Call Sam", "**Noor**"].iter().all(|part| file.contains(part)), "{file}");
 }
 
 /// A disk of its own, and a Call that is kept there.
@@ -808,4 +819,48 @@ fn the_next_call_begins_once_the_last_sound_of_this_one_is_there() {
         (words(&room.said(first)), words(&room.said(room.last().id))),
         (vec!["we", "meet"], vec!["on", "friday"])
     );
+}
+
+#[test]
+fn notes_come_later_once_their_model_is_there() {
+    let mut room = Room::new();
+    let model = room.settings.notes.take();
+    room.restart();
+    // Two Calls without a model, and one in which nobody said anything.
+    for text in ["we meet on friday ... ...", "lunch on friday ... ...", "... ..."] {
+        room.wish(teams());
+        room.talk("", text, "");
+        room.wish(Wish::Stop);
+        room.wait(seconds(10));
+        room.now += seconds(60);
+    }
+    let calls = |room: &Room| Store::open(&room.store, &*room.keys).unwrap().calls().unwrap();
+    assert!(calls(&room).iter().all(|call| matches!(call.state, CallState::Complete(_))));
+    assert_eq!(calls(&room).iter().map(|call| call.wants_notes).collect::<Vec<_>>(), [false, true, true]);
+    let [_, second, first] = calls(&room).iter().map(|call| call.id).collect::<Vec<_>>()[..] else { panic!("three") };
+    room.wish(Wish::Open(first));
+    assert!(room.seen.as_ref().unwrap().wants_notes);
+
+    // The model comes during a Call, so they wait for the end of that one.
+    room.wish(teams());
+    room.fake().thinks = false;
+    room.settings.notes = model;
+    let settings = room.settings.clone();
+    room.send(Input::Settings(Box::new(settings)));
+    room.wait(seconds(5));
+    assert!(room.page(first).notes.lines().is_empty() && room.page(second).notes.lines().is_empty());
+    room.wish(Wish::Stop);
+    room.wait(seconds(5));
+    // One is on its way when the next Call begins, and it goes on afterwards.
+    room.wish(teams());
+    assert!(room.fake().is_recording);
+    room.wish(Wish::Stop);
+    room.wait(seconds(5));
+    room.think();
+    room.wait(seconds(10));
+    for call in [first, second] {
+        let page = room.page(call);
+        assert!(!page.wants_notes && page.title == "The next meeting" && !page.notes.lines().is_empty());
+    }
+    assert!(calls(&room).iter().all(|call| !call.wants_notes));
 }

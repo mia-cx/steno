@@ -341,9 +341,7 @@ pub fn servers(server: &crate::state::Server) -> Vec<String> {
     match server {
         Automatic => RUNNING.map(str::to_owned).into(),
         Own => Vec::new(),
-        Other(address) => {
-            steno_text::on_this_computer(address.trim_end_matches('/').trim_end_matches("/v1")).into_iter().collect()
-        }
+        Other(address) => steno_text::on_this_computer(address.trim_end_matches('/').trim_end_matches("/v1")),
     }
 }
 
@@ -362,7 +360,7 @@ mod tests {
     #[test]
     fn a_server_gets_its_bare_address_and_another_computer_gets_nothing() {
         let other = |address: &str| servers(&crate::state::Server::Other(address.into()));
-        assert_eq!(other("http://localhost:8080/v1/"), ["http://127.0.0.1:8080"]);
+        assert_eq!(other("http://localhost:8080/v1/"), ["http://127.0.0.1:8080", "http://[::1]:8080"]);
         assert_eq!(other("http://192.168.1.20:8080/v1/"), [""; 0]);
     }
 }

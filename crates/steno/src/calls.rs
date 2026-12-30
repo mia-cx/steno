@@ -95,7 +95,9 @@ pub struct Calls<P> {
     live: Option<Live>,
     /// Calls that still have something left to do, the next one first.
     unfinished: VecDeque<CallId>,
-    /// When the first of those gets another try.
+    /// Complete Calls that only miss their Notes. Each gets one try after a start, and one when there is another model.
+    without_notes: VecDeque<CallId>,
+    /// When the first unfinished one gets another try.
     goes_on_at: Duration,
     /// The owner started this one, and the last sound of the one before is still on its way.
     next: Option<Option<(String, String)>>,
@@ -127,7 +129,7 @@ struct Desk<P> {
 /// A change that isn't stored yet. The window shows it already.
 struct Late {
     call: CallId,
-    /// A newer change of the same thing takes its place.
+    /// Only the newest change of the same thing counts. Empty for one that the next ones build on.
     what: String,
     write: Write,
 }
@@ -156,6 +158,7 @@ impl<P: Parts> Calls<P> {
             desk,
             live: None,
             unfinished: VecDeque::new(),
+            without_notes: VecDeque::new(),
             goes_on_at: Duration::ZERO,
             next: None,
             papers: Papers::default(),
@@ -178,7 +181,15 @@ impl<P: Parts> Calls<P> {
             }
             self.unfinished.push_back(call.id);
         }
+        self.find_calls_without_notes();
         self.settle(now);
+    }
+
+    fn find_calls_without_notes(&mut self) {
+        if self.desk.settings.notes.is_some() {
+            let calls = self.desk.write("nobody knows which Notes are missing", |store| store.calls_without_notes());
+            self.without_notes = calls.unwrap_or_default().into();
+        }
     }
 
     /// Runs until [`Input::Quit`].
@@ -233,6 +244,9 @@ impl<P: Parts> Calls<P> {
                     self.desk.redactor = new.redactor();
                     self.desk.sessions.clear();
                 }
+                if old.notes != new.notes {
+                    self.find_calls_without_notes();
+                }
             }
             Input::Speech(event) => {
                 if let Some(input) = self.desk.parts.speech(event) {
@@ -264,9 +278,11 @@ impl<P: Parts> Calls<P> {
     /// Goes on with whatever is next.
     fn settle(&mut self, now: Duration) {
         if let Some(live) = self.live.take_if(|live| live.is_over()) {
-            self.desk.completed(live.id);
-            // Every document is read once more against the whole transcript.
-            self.papers.read_again(live.id, &mut self.desk);
+            self.desk.completed(live.id, live.wants_notes());
+            if !live.is_only_notes {
+                // Every document is read once more against the whole transcript.
+                self.papers.read_again(live.id, &mut self.desk);
+            }
         }
         if self.live.as_ref().is_none_or(|live| !live.is_recording())
             && let Some(app) = self.next.take()
@@ -274,7 +290,8 @@ impl<P: Parts> Calls<P> {
             self.start_call(app, now);
         }
         while self.live.is_none() && self.leaves_by.is_none() && self.goes_on_at <= now {
-            let Some(next) = self.unfinished.pop_front() else { break };
+            // Notes of an older Call never hold up what is new.
+            let Some(next) = self.unfinished.pop_front().or_else(|| self.without_notes.pop_front()) else { break };
             self.live = Live::go_on(next, &mut self.desk, now);
             if self.live.is_none() && !matches!(self.desk.store.call(next), Err(Error::NotFound)) {
                 self.unfinished.push_back(next);
@@ -377,6 +394,7 @@ impl<P: Parts> Calls<P> {
             live.let_go(&mut self.desk);
         }
         self.unfinished.retain(|other| *other != call);
+        self.without_notes.retain(|other| *other != call);
         self.papers.forget(call, &mut self.desk);
         self.desk.shown.remove(&call);
         self.desk.late.retain(|late| late.call != call);
@@ -399,10 +417,9 @@ impl<P: Parts> Desk<P> {
         write: impl FnMut(&mut Store) -> steno_store::Result<()> + Send + 'static,
     ) {
         let late = Late { call, what, write: Box::new(write) };
-        match self.late.iter_mut().find(|there| (there.call, &there.what) == (call, &late.what)) {
-            Some(there) => *there = late,
-            None => self.late.push_back(late),
-        }
+        // The new one goes to the end, because the file has to come after everything that is in it.
+        self.late.retain(|there| late.what.is_empty() || (there.call, &there.what) != (call, &late.what));
+        self.late.push_back(late);
         // With more than this one, the disk refused something a moment ago.
         if self.late.len() == 1 {
             self.save_late();
@@ -512,9 +529,7 @@ impl<P: Parts> Desk<P> {
         speakers: Speakers,
         edit: impl FnMut(&mut Store) -> steno_store::Result<()> + Send + 'static,
     ) -> Option<CallId> {
-        // Each of these has to be stored, because the next one builds on it.
-        let what = format!("Speakers {}", self.late.len());
-        self.keep(call, what, edit);
+        self.keep(call, String::new(), edit);
         self.change(call, Change::Speakers(speakers));
         Some(call)
     }
@@ -538,7 +553,8 @@ impl<P: Parts> Desk<P> {
     }
 
     /// Nothing is left to do for the Call itself. Its title comes from the Notes, unless the owner gave one.
-    fn completed(&mut self, call: CallId) {
+    fn completed(&mut self, call: CallId, wants_notes: bool) {
+        self.change(call, Change::WantsNotes(wants_notes));
         // What went wrong for good stays in sight.
         let status = self.pages.get(&call).and_then(|page| page.status.clone());
         let is_lasting = |trouble: &Trouble| matches!(trouble, Trouble::WordsMissing | Trouble::NotesUnfinished);
@@ -608,7 +624,7 @@ fn restore_in(value: &mut serde_json::Value, session: &Session) {
 
 /// A Call as the store has it.
 fn load(store: &Store, call: CallId) -> steno_store::Result<Page> {
-    let Call { id, title, started_at, sources, misses_words, .. } = store.call(call)?;
+    let Call { id, title, started_at, sources, misses_words, wants_notes, state, .. } = store.call(call)?;
     let transcripts = sources.iter().map(|source| Ok((source.id, store.transcript(call, source.id)?)));
     let transcripts: BTreeMap<_, _> = transcripts.collect::<steno_store::Result<_>>()?;
     let papers = store.artifacts(call)?.into_iter().filter_map(|artifact| {
@@ -627,6 +643,7 @@ fn load(store: &Store, call: CallId) -> steno_store::Result<Page> {
         papers: papers.collect::<steno_store::Result<_>>()?,
         status: misses_words.then(words_missing),
         is_late: false,
+        wants_notes: wants_notes && matches!(state, CallState::Complete(_)),
         people: Vec::new(),
         sources,
     };

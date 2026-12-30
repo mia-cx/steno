@@ -12,7 +12,7 @@ use std::{
 };
 use steno_core::{
     SAMPLE_RATE,
-    call::{Action, AppMute, Call, Event, Lost, MutedBy, Noted, Phase, Plan, Recorded, Room, Status},
+    call::{Action, AppMute, Call, Event, Lost, MutedBy, Noted, Phase, Plan, Recorded, Room, Status, Trouble},
     clean,
     transcript::{self, Checkpoint, SourceId, Transcript, TurnChange},
     turns::Turns,
@@ -71,6 +71,10 @@ pub struct Live {
     ended: Vec<(u32, SourceId, Option<Checkpoint>)>,
     is_disk_full: bool,
     saves_at: Duration,
+    /// Only the Notes are left, of a Call that was complete already.
+    pub is_only_notes: bool,
+    /// They can't be made, because there is no model for them.
+    lacks_notes: bool,
     /// Everything is done, except that the store doesn't know it. With whether all of it became text.
     completes: Option<bool>,
     is_complete: bool,
@@ -149,8 +153,13 @@ impl Live {
             desk.write("a turn can't be finished", |store| store.save_heard(id, source.id, &update))?;
             desk.change(id, Change::Heard(source.id, update));
         }
-        let (sources, uncleaned) =
+        let is_only_notes = matches!(stored.state, CallState::Complete(_));
+        let (mut sources, uncleaned) =
             desk.write("a Call can't go on", |store| Ok((store.recorded(id)?, store.uncleaned(id)?)))?;
+        if is_only_notes {
+            // All of it is text already.
+            sources.iter_mut().for_each(|source| source.sound.clear());
+        }
         // When the last click may be missing in the store, the microphone stays off.
         let is_running = stored.state == CallState::Running && (is_new || desk.sure.is_sure(id));
         let end = sources.iter().filter_map(|source| Some(source.sound.last()?.end)).max().unwrap_or(0);
@@ -209,12 +218,14 @@ impl Live {
             told: Allowed { is_muted, ..Allowed::default() },
             turns,
             streams: BTreeMap::new(),
-            kept: matches!(stored.state, CallState::Stopped(_)).then_some((stored.muted_by, true)),
+            kept: (stored.state != CallState::Running).then_some((stored.muted_by, true)),
             stopped_at: Some(stored.started_at + super::time(end)),
             unsaved: VecDeque::new(),
             ended: Vec::new(),
             is_disk_full: false,
             saves_at: now,
+            is_only_notes,
+            lacks_notes: false,
             completes: None,
             is_complete: false,
             noting: None,
@@ -243,6 +254,11 @@ impl Live {
     #[cfg(test)]
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// Whether its Notes still have to be made some other time.
+    pub fn wants_notes(&self) -> bool {
+        self.lacks_notes || self.rules.status().trouble.contains(&Trouble::NotesUnfinished)
     }
 
     /// Whether some of its sound is still on its way.
@@ -486,7 +502,10 @@ impl Live {
         let (state, sound, words) = (self.save_state(desk), self.save_sound(desk), self.save_words(desk, now));
         let mut result = state.and(sound).and(words);
         if let Some(is_whole) = self.completes.filter(|_| result.is_ok() && !desk.is_late(self.id)) {
-            result = if is_whole { desk.store.complete_call(self.id) } else { desk.store.set_misses_words(self.id) };
+            let notes = if self.wants_notes() { Ok(()) } else { desk.store.set_has_notes(self.id) };
+            let complete =
+                |()| if is_whole { desk.store.complete_call(self.id) } else { desk.store.set_misses_words(self.id) };
+            result = notes.and_then(complete);
             self.is_complete = result.is_ok();
         }
         self.saves_at = now + RETRY;
@@ -731,8 +750,12 @@ impl Live {
 
     fn note<P: Parts>(&mut self, ask: u64, is_last: bool, desk: &mut Desk<P>) -> Option<Event> {
         let nothing = Some(Event::Noted { ask, noted: Noted::Nothing });
-        let Some(model) = desk.settings.notes.clone() else { return nothing };
         let page = &desk.pages[&self.id];
+        let Some(model) = desk.settings.notes.clone() else {
+            self.lacks_notes = !page.turns().is_empty();
+            return nothing;
+        };
+        self.lacks_notes = false;
         let mut notes = page.notes.clone();
         let now = page.end();
         let request =

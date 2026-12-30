@@ -22,6 +22,8 @@ pub struct Page {
     pub papers: Vec<Paper>,
     /// `None` when there is nothing left to do.
     pub status: Option<Status>,
+    /// Everything else is done, and the Notes come once there is a model for them.
+    pub wants_notes: bool,
     /// The disk didn't take the last change yet.
     pub is_late: bool,
     /// Everybody who said something, in the order in which they came.
@@ -61,6 +63,7 @@ pub enum Change {
     Title(String),
     Status(Option<Status>),
     Late(bool),
+    WantsNotes(bool),
 }
 
 impl Page {
@@ -89,6 +92,7 @@ impl Page {
             Change::Title(title) => self.title = title,
             Change::Status(status) => self.status = status,
             Change::Late(is_late) => self.is_late = is_late,
+            Change::WantsNotes(wants_notes) => self.wants_notes = wants_notes,
         }
     }
 

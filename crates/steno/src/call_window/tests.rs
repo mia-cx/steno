@@ -319,6 +319,7 @@ fn the_line_says_only_what_matters_most(cx: &mut TestAppContext) {
         ("call-tidying", "Finishing the Notes…"),
         ("call-done", ""),
         ("call-unfinished", "The Notes aren't finished"),
+        ("call-waits", "The Notes aren't made yet"),
     ] {
         assert_eq!(now(scene, cx), text, "{scene}");
     }

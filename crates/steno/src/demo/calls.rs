@@ -124,6 +124,7 @@ fn empty(id: CallId, title: &str, took: u64) -> Page {
         papers: Vec::new(),
         status: None,
         is_late: false,
+        wants_notes: false,
         people: Vec::new(),
     }
 }
@@ -205,6 +206,14 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
             page.status = Some(Status { reminds: true, ..status(Phase::Recording) });
         }
         "remind" => now.reminds = true,
+        "waits" => {
+            page = garden(CallId(1), "Garden plans");
+            (page.notes, page.wants_notes) = (Notes::default(), true);
+            state.update(cx, |state, cx| {
+                state.downloaded.remove(&Package::Notes);
+                cx.notify();
+            });
+        }
         "muted" => now.muted_by = Some(MutedBy::Steno),
         "dictates" => {
             now.muted_by = Some(MutedBy::Dictation);
