@@ -1,7 +1,7 @@
 //! Tab's suggestion on the screen, and the keys that take it.
 use crate::{
     Press, Shortcut, Shortcuts,
-    accept::{Accept, Keys, Take},
+    accept::{self, Accept, Keys, Take},
     field::Around,
     ghost::{self, Drawing},
     keys,
@@ -12,7 +12,11 @@ use objc2_app_kit::{
     NSStringDrawingOptions, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize};
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 define_class!(
     /// Draws one line of grey text.
@@ -61,6 +65,8 @@ pub struct Taken {
 }
 
 impl Suggestion {
+    pub const LASTS: Duration = accept::LASTS;
+
     /// `all` takes the whole suggestion and `word` its next word. Send every press of the two to
     /// [`pressed`](Self::pressed).
     pub fn new(shortcuts: Rc<Shortcuts>, all: Shortcut, word: Shortcut, mtm: MainThreadMarker) -> Self {
@@ -125,6 +131,14 @@ impl Suggestion {
         self.panel.orderOut(None);
         self.ghost.ivars().replace(None);
         self.accept.borrow_mut().hide();
+    }
+
+    /// Hides it when nobody called [`show`](Self::show) for [`LASTS`](Self::LASTS). Call this so long after each `show`, and
+    /// the owner has their keys back also when whoever suggests is stuck.
+    pub fn expire(&self) {
+        if self.accept.borrow_mut().expire(Instant::now()) {
+            self.hide();
+        }
     }
 
     /// What a press of one of the two keys means. `None` when it isn't for the suggestion. Then the app in front got

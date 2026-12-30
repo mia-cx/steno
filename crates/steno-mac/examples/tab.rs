@@ -54,7 +54,7 @@ fn now() -> f64 {
 
 fn read() -> Result<(App, Around), Refusal> {
     let place = Destination::at_cursor()?;
-    Ok((place.app().clone(), place.around().ok_or(Refusal::NoField)?))
+    Ok((place.app().clone(), place.around()?))
 }
 
 fn focus(app: &App, around: &Around) -> Option<Focus> {

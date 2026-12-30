@@ -42,12 +42,18 @@ const TOO_SOON: Duration = Duration::from_millis(120);
 /// After the app got a key back, it stays off for this long, or else Steno would catch the very key that it sends.
 const PAUSE: Duration = Duration::from_millis(300);
 
+/// Whoever shows a suggestion says so again before this is over. Otherwise something is wrong with them, and nobody may
+/// lose their keys to that.
+pub const LASTS: Duration = Duration::from_secs(2);
+
 pub struct Accept {
     keys: Box<dyn Keys>,
     all: Shortcut,
     word: Shortcut,
     /// The text that shows, and since when.
     shown: Option<(String, Instant)>,
+    /// When somebody last said that it shows.
+    said: Instant,
     is_on: bool,
     /// The key that is down now after it took something.
     down: Option<Shortcut>,
@@ -56,13 +62,14 @@ pub struct Accept {
 
 impl Accept {
     pub fn new(keys: Box<dyn Keys>, all: Shortcut, word: Shortcut) -> Self {
-        Self { keys, all, word, shown: None, is_on: false, down: None, paused: None }
+        Self { keys, all, word, shown: None, said: Instant::now(), is_on: false, down: None, paused: None }
     }
 
     pub fn show(&mut self, text: &str, now: Instant) {
         // The rest of a suggestion, or one that got longer, is still the one that somebody was looking at.
         let since = self.shown.take().filter(|(old, _)| old.ends_with(text) || text.starts_with(old.as_str()));
         self.shown = Some((text.into(), since.map_or(now, |(_, since)| since)));
+        self.said = now;
         if !self.is_on && self.paused.is_none_or(|paused| now.saturating_duration_since(paused) >= PAUSE) {
             self.paused = None;
             self.is_on = true;
@@ -77,6 +84,16 @@ impl Accept {
         if self.down.is_none() {
             self.turn_off();
         }
+    }
+
+    /// Gives the keys back when nobody said for a while that the suggestion still shows. Says whether that was so.
+    pub fn expire(&mut self, now: Instant) -> bool {
+        let is_over = self.shown.is_some() && now.saturating_duration_since(self.said) >= LASTS;
+        if is_over {
+            (self.shown, self.down) = (None, None);
+            self.turn_off();
+        }
+        is_over
     }
 
     pub fn press(&mut self, shortcut: Shortcut, press: Press, now: Instant) -> Option<Take> {
@@ -190,6 +207,22 @@ mod tests {
         accept.hide();
         assert_eq!(accept.press(all, Press::Down, after(2_000)), None);
         assert_eq!(mac.borrow().reached, [all; 3]);
+    }
+
+    #[test]
+    fn a_suggestion_that_nobody_cares_for_any_more_gives_the_keys_back() {
+        let ((_, word), (mut accept, mac), start) = (keys(), accept(), Instant::now());
+        let after = |time| start + Duration::from_millis(time);
+        accept.show("een twee", after(0));
+        accept.show("een twee", after(1_500));
+        assert!(!accept.expire(after(2_100)));
+        assert_eq!(accept.press(word, Press::Down, after(2_200)), Some(Take::Word));
+        // Whoever took the press says nothing more, and the key is still down.
+        assert!(accept.expire(after(3_600)));
+        assert!(mac.borrow().taken.is_empty());
+        accept.press(word, Press::Up, after(3_700));
+        assert_eq!(accept.press(word, Press::Down, after(3_800)), None);
+        assert_eq!(mac.borrow().reached, [word]);
     }
 
     /// Numbers that look random and are the same in every run.

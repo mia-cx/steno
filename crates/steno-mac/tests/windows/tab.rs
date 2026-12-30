@@ -395,9 +395,10 @@ pub fn speed(model: &str) {
     let front = app.clone();
     let _watch = FieldWatch::with_front_app(
         move || Some(front.clone()),
+        |_| true,
         move || {
-            let around = Destination::with_hands(hands()).ok().and_then(|place| place.around());
-            let _ = send.send(around);
+            let around = Destination::with_hands(hands()).and_then(|place| place.around());
+            let _ = send.send(around.ok());
         },
     );
     other.tell("takes Een");

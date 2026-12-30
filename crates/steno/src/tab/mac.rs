@@ -109,7 +109,7 @@ impl Fields for Apps {
     }
 
     fn read(&self, field: &Destination) -> Option<Around> {
-        field.around()
+        field.around().ok()
     }
 }
 
@@ -187,8 +187,8 @@ impl Parts for Mac {
         } else if watch.is_none() {
             let (eyes, for_front, inbox) = (self.eyes.clone(), self.eyes.clone(), self.links.inbox.clone());
             // An app that the owner keeps out isn't even asked to say when something changes in it.
-            let front = move || App::in_front().filter(|app| for_front.may_see(&app.id));
-            *watch = Some(FieldWatch::with_front_app(front, move || look(&eyes, &inbox)));
+            let may_hear = move |app: &App| for_front.may_see(&app.id);
+            *watch = Some(FieldWatch::new(may_hear, move || look(&eyes, &inbox)));
         }
         drop(watch);
         self.look();
