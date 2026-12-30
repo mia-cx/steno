@@ -50,7 +50,7 @@ impl Kept {
 
     pub fn paper(self, name: String) -> Option<Paper> {
         let sheet = self.draft.map(Sheet::Document).or(self.board.map(Sheet::Board))?;
-        Some(Paper { name, sheet, hidden: self.hidden, work: Work::Done })
+        Some(Paper { name, sheet, hidden: self.hidden, work: Work::Done, steps: 0 })
     }
 }
 
@@ -74,7 +74,11 @@ impl Papers {
         let names = (1..).map(|n| if n == 1 { format!("{first}{end}") } else { format!("{first} {n}{end}") });
         let name = names.into_iter().find(|name| page.papers.iter().all(|paper| paper.name != *name));
         let name = name.expect("there is always a next number");
-        desk.save_paper(call, Paper { name: name.clone(), sheet, hidden: Vec::new(), work: Work::Waits }, None);
+        desk.save_paper(
+            call,
+            Paper { name: name.clone(), sheet, hidden: Vec::new(), work: Work::Waits, steps: 0 },
+            None,
+        );
         self.waiting.push_back((call, name));
     }
 
@@ -101,8 +105,9 @@ impl Papers {
         }
         let Some(mut paper) = desk.paper(call, name) else { return };
         let Sheet::Board(board) = &mut paper.sheet else { return };
+        paper.steps += u64::from(file.is_none());
         if let Err(error) = step.apply_to(board) {
-            return desk.log.write(&format!("a change of a whiteboard is of no use: {error}"));
+            desk.log.write(&format!("a change of a whiteboard is of no use: {error}"));
         }
         desk.save_paper(call, paper, file);
     }

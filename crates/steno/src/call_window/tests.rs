@@ -286,7 +286,7 @@ fn panes_move_by_keyboard_and_stay_there(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_draft_is_asked_for_in_one_line_and_can_be_edited(cx: &mut TestAppContext) {
     let shown = screen("call-done", cx);
-    shown.tab_to("New Draft", cx);
+    shown.tab_to("New", cx);
     shown.press("enter", cx);
     shown.step(cx, |window, cx| window.input("a list for Robin", cx));
     shown.press("enter", cx);

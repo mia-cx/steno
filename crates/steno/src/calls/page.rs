@@ -39,6 +39,8 @@ pub struct Paper {
     /// The private details that a model only knows as stand-ins. They stay that in every later question.
     pub hidden: Vec<(Kind, String)>,
     pub work: Work,
+    /// How many changes of the owner are on it, for a window that already shows more.
+    pub steps: u64,
 }
 
 /// What is on a paper.

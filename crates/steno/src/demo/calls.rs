@@ -182,7 +182,7 @@ fn named(speakers: &Speakers, speaker: u32, name: &str) -> Speakers {
 fn paper(text: &str, work: Work) -> Paper {
     let mut draft = Draft::new("a mail to Sam");
     draft.edit(text);
-    Paper { name: "a mail to Sam.md".into(), sheet: Sheet::Document(draft), hidden: Vec::new(), work }
+    Paper { name: "a mail to Sam.md".into(), sheet: Sheet::Document(draft), hidden: Vec::new(), work, steps: 0 }
 }
 
 /// A whiteboard as a model draws it, with everything in the place that the real one gets.
@@ -215,7 +215,7 @@ fn board(work: Work) -> Paper {
     let request = board.next(&call, &Notes::default()).expect("something was said");
     board.take(&request, &answer).expect("a good answer");
     let name = "how the water gets to the beds.canvas".into();
-    Paper { name, sheet: Sheet::Board(board), hidden: Vec::new(), work }
+    Paper { name, sheet: Sheet::Board(board), hidden: Vec::new(), work, steps: 0 }
 }
 
 const MAIL: &str = "# The garden\n\nHi Sam,\n\nThis is what we decided:\n\n- The beds go **along the wall**, so the path stays free.\n- I order larch for three beds before Friday.\n- The pond waits until next year.\n\nCould you keep track of the sun in that corner every weekend?\n";
@@ -415,6 +415,7 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
                 sheet: Sheet::Document(Draft::new(&asked)),
                 hidden: Vec::new(),
                 work: Work::Runs,
+                steps: 0,
             };
             change_call(call, Change::Paper(new.clone()), cx);
             cx.spawn(async move |cx| {
@@ -445,6 +446,7 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             |paper| {
                 if let Sheet::Board(board) = &mut paper.sheet {
                     let _ = step.apply_to(board);
+                    paper.steps += 1;
                 }
             },
             cx,
