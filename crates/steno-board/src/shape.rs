@@ -1,6 +1,6 @@
 //! Points, boxes and outlines. `y` goes down, and angles go clockwise, as in the file.
 
-use std::f64::consts::TAU;
+use std::{f64::consts::TAU, sync::OnceLock};
 
 /// From the left and from the top.
 pub type Point = [f64; 2];
@@ -15,11 +15,16 @@ pub struct Rect {
 }
 
 /// The edge of something. A closed one has an inside.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Outline {
     pub points: Vec<Point>,
     pub is_closed: bool,
+    /// The box around every few points, because most of a long stroke is far from wherever somebody looks.
+    boxes: OnceLock<Vec<Rect>>,
 }
+
+/// So many pieces have one box.
+const FEW: usize = 64;
 
 /// An ellipse counts as this many short lines.
 const ROUND: usize = 64;
@@ -83,12 +88,12 @@ impl Rect {
 
     /// The box itself, a diamond in it, or an ellipse in it.
     pub fn box_outline(self) -> Outline {
-        Outline { points: self.corners().into(), is_closed: true }
+        Outline::new(self.corners().into(), true)
     }
 
     pub fn diamond(self) -> Outline {
         let points = [[0.5, 0.], [1., 0.5], [0.5, 1.], [0., 0.5]].map(|part| self.at(part));
-        Outline { points: points.into(), is_closed: true }
+        Outline::new(points.into(), true)
     }
 
     pub fn ellipse(self) -> Outline {
@@ -96,23 +101,46 @@ impl Rect {
             let (down, across) = (step as f64 / ROUND as f64 * TAU).sin_cos();
             self.at([0.5 + across / 2., 0.5 + down / 2.])
         };
-        Outline { points: (0..ROUND).map(point).collect(), is_closed: true }
+        Outline::new((0..ROUND).map(point).collect(), true)
     }
 }
 
 impl Outline {
+    pub fn new(points: Vec<Point>, is_closed: bool) -> Self {
+        Self { points, is_closed, boxes: OnceLock::new() }
+    }
+
+    /// Its straight pieces, but for some of which the box is not wanted.
+    fn lines_in(&self, is_wanted: impl Fn(Rect) -> bool) -> impl Iterator<Item = [Point; 2]> {
+        let boxes = self.boxes.get_or_init(|| {
+            let around = |at: usize| {
+                let end = (at + FEW + 1).min(self.points.len());
+                Rect::around(self.points[at..end].iter().copied()).unwrap_or_default()
+            };
+            (0..self.points.len()).step_by(FEW).map(around).collect()
+        });
+        let wanted = boxes.iter().enumerate().filter(move |(_, rect)| is_wanted(**rect)).map(|(at, _)| at * FEW);
+        let lines = wanted.flat_map(|at| self.points[at..(at + FEW + 1).min(self.points.len())].windows(2));
+        lines.map(|pair| [pair[0], pair[1]]).chain(self.last_line())
+    }
+
+    /// The one from the end back to the start.
+    fn last_line(&self) -> Option<[Point; 2]> {
+        let last = self.points.last().filter(|_| self.is_closed && self.points.len() > 1);
+        last.map(|last| [*last, self.points[0]])
+    }
+
     pub fn turned(mut self, angle: f64, around: Point) -> Self {
         if angle != 0. {
             self.points.iter_mut().for_each(|point| *point = turn(*point, angle, around));
+            self.boxes = OnceLock::new();
         }
         self
     }
 
     /// Its straight pieces.
     pub fn lines(&self) -> impl Iterator<Item = [Point; 2]> {
-        let last = self.points.last().filter(|_| self.is_closed && self.points.len() > 1);
-        let back = last.map(|last| [*last, self.points[0]]);
-        self.points.windows(2).map(|pair| [pair[0], pair[1]]).chain(back)
+        self.points.windows(2).map(|pair| [pair[0], pair[1]]).chain(self.last_line())
     }
 
     pub fn holds(&self, [x, y]: Point) -> bool {
@@ -126,6 +154,27 @@ impl Outline {
         let least = self.lines().map(to).fold(f64::INFINITY, f64::min);
         // Something of one point has no lines.
         self.points.first().map_or(least, |first| least.min(distance(point, *first)))
+    }
+
+    /// Whether it comes this near to a straight line.
+    pub fn is_near(&self, line: [Point; 2], near: f64) -> bool {
+        let way = Rect::new(line[0], [0., 0.]).with(Rect::new(line[1], [0., 0.])).wider(near + 1e-6);
+        let is_beside = |[a, b]: [Point; 2]| {
+            a[0].max(b[0]) < way.x
+                || a[0].min(b[0]) > way.right
+                || a[1].max(b[1]) < way.y
+                || a[1].min(b[1]) > way.bottom
+        };
+        let is_near = |other: [Point; 2]| {
+            let ends = |ends: [Point; 2], line| ends.map(|end| distance(end, nearest(end, line)));
+            if is_beside(other) {
+                return false;
+            }
+            crossing(line, other).is_some()
+                || ends(line, other).into_iter().chain(ends(other, line)).any(|far| far <= near)
+        };
+        let is_first_near = self.points.first().is_some_and(|first| distance(*first, nearest(*first, line)) <= near);
+        is_first_near || self.lines_in(|rect| rect.wider(1e-6).overlaps(way)).any(is_near)
     }
 
     /// Where a straight line goes through it, as parts of the way.
@@ -196,4 +245,10 @@ pub fn bends(points: &[Point]) -> impl Iterator<Item = [Point; 4]> {
         let handle = |from: Point, a: Point, b: Point| [from[0] + (b[0] - a[0]) / 6., from[1] + (b[1] - a[1]) / 6.];
         [from, handle(from, before, to), handle(to, after, from), to]
     })
+}
+
+/// A path around these points with round corners, as Excalidraw draws the edge of a stroke. Each piece bends around one of the
+/// points, to a place halfway the next one. The path starts at the first point.
+pub fn round(edge: &[Point]) -> impl Iterator<Item = [Point; 2]> {
+    (0..edge.len()).map(|at| [edge[at], along([edge[at], edge[(at + 1) % edge.len()]], 0.5)])
 }

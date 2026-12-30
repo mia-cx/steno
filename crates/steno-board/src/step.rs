@@ -59,7 +59,7 @@ fn stands(thing: &Thing) -> (Rect, f64, Kind) {
 pub(crate) fn same_but(a: &Thing, b: &Thing, fields: &[&str]) -> bool {
     let is_seen = |field: &str| !BOOKS.contains(&field) && !fields.contains(&field);
     let has_all =
-        |a: &Thing, b: &Thing| a.0.iter().all(|(field, value)| !is_seen(field) || b.get(field) == Some(value));
+        |a: &Thing, b: &Thing| a.fields().iter().all(|(field, value)| !is_seen(field) || b.get(field) == Some(value));
     has_all(a, b) && has_all(b, a)
 }
 
@@ -188,12 +188,14 @@ impl Step {
 
     /// The fields that are different, unless somebody changed them since.
     fn merge(&self, there: &mut Thing, before: &Thing, after: &Thing) {
-        for field in before.0.keys().chain(after.0.keys()).filter(|field| !BOOKS.contains(&field.as_str())) {
+        for field in
+            before.fields().keys().chain(after.fields().keys()).filter(|field| !BOOKS.contains(&field.as_str()))
+        {
             let is_newer = self.gives_way && there.get(field) != before.get(field);
             match after.get(field) {
                 now if is_newer || before.get(field) == now => {}
                 Some(now) => there.set(field, now.clone()),
-                None => drop(there.0.shift_remove(field)),
+                None => drop(there.fields_mut().shift_remove(field)),
             }
         }
     }
@@ -311,7 +313,7 @@ impl Drawing {
 
     fn unbind(&mut self, id: &str, holder: &str) {
         self.change(holder, |holder| {
-            if let Some(Value::Array(bound)) = holder.0.get_mut("boundElements") {
+            if let Some(Value::Array(bound)) = holder.fields_mut().get_mut("boundElements") {
                 bound.retain(|bound| bound["id"] != id);
             }
         });

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     drawing::{Drawing, new_text},
+    ink::{self, Nib},
     shape::{Point, Rect, turn},
     thing::{Kind, Thing, number},
     words::Font,
@@ -52,6 +53,12 @@ pub enum Weight {
     #[default]
     Medium,
     Bold,
+}
+
+impl Weight {
+    pub fn width(self) -> f64 {
+        [1., 2., 4.][self as usize]
+    }
 }
 
 /// How something looks. What is `None` stays as it is.
@@ -108,6 +115,57 @@ pub enum Grip {
     Turn,
     /// A point of a line or an arrow.
     Point(usize),
+}
+
+/// A stroke that somebody draws by hand right now. It keeps every point of the hand, as Excalidraw does, and what makes it smooth
+/// is only in how it is drawn. So nothing about it waits, and it looks the same there.
+#[derive(Clone, Debug)]
+pub struct Pen {
+    points: Vec<Point>,
+    pressures: Vec<f64>,
+    weight: Weight,
+}
+
+impl Pen {
+    /// `pressure` is between 0 and 1, from a pen that measures it.
+    pub fn new(weight: Weight, at: Point, pressure: Option<f64>) -> Self {
+        let mut pen = Self { points: Vec::new(), pressures: Vec::new(), weight };
+        pen.points.push(at);
+        pen.pressures.extend(pressure);
+        pen
+    }
+
+    pub fn pull(&mut self, to: Point, pressure: Option<f64>) {
+        if self.points.last() != Some(&to) {
+            self.points.push(to);
+            // Either all points have one or none.
+            if !self.pressures.is_empty() {
+                self.pressures.push(pressure.or(self.pressures.last().copied()).unwrap_or(0.5));
+            }
+        }
+    }
+
+    /// The edge of its ink so far, as from [`Thing::ink`].
+    pub fn ink(&self) -> Vec<Point> {
+        let nib = Nib { size: self.weight.width() * 4.25, behind: ink::BEHIND, varies: true };
+        ink::edge(&self.points, &self.pressures, nib)
+    }
+
+    /// Puts it on the board. A single point becomes a dot.
+    pub fn lift(mut self, drawing: &mut Drawing, id: &str) {
+        if let [[x, y]] = self.points[..] {
+            self.pull([x + 1e-4, y + 1e-4], None);
+        }
+        let mut thing = Thing::new(id, Kind::Stroke, Rect::default());
+        thing.set_points(&self.points);
+        thing.set("strokeWidth", self.weight.width());
+        if !self.pressures.is_empty() {
+            thing.set("simulatePressure", false);
+            thing.set("pressures", self.pressures.iter().map(|pressure| number(*pressure)).collect::<Vec<_>>());
+        }
+        drawing.add(thing, None);
+        drawing.join(id);
+    }
 }
 
 /// The keys that somebody holds.
@@ -170,7 +228,7 @@ impl Drawing {
                         thing.set("strokeStyle", line.expect("all are there").1);
                     }
                     if let Some(weight) = look.weight {
-                        thing.set("strokeWidth", [1, 2, 4][weight as usize]);
+                        thing.set("strokeWidth", number(weight.width()));
                     }
                 });
             }
@@ -242,7 +300,7 @@ impl Drawing {
             |thing: &&Thing| thing.bound().any(|bound| bound == id) && !arrow.ends().contains(&Some(thing.id()));
         for holder in self.things().filter(has_let_go).map(|thing| thing.id().to_owned()).collect::<Vec<_>>() {
             self.change(&holder, |holder| {
-                let bound = holder.0.get_mut("boundElements").and_then(Value::as_array_mut);
+                let bound = holder.fields_mut().get_mut("boundElements").and_then(Value::as_array_mut);
                 bound.expect("the arrow is in it").retain(|bound| bound["id"] != id);
             });
         }
@@ -351,7 +409,7 @@ impl Drawing {
         let (kind, rect, angle) = (thing.kind(), thing.rect(), thing.angle());
         let to = |[x, y]: Point| [anchor[0] + (x - anchor[0]) * across, anchor[1] + (y - anchor[1]) * down];
         if kind.has_points() {
-            let points: Vec<_> = thing.points().into_iter().map(to).collect();
+            let points: Vec<_> = thing.points().iter().copied().map(to).collect();
             return self.change(id, |thing| thing.set_points(&points));
         }
         // Something that is turned can't be skewed, so each of its sides grows by what the pull does along it.
@@ -392,7 +450,7 @@ impl Drawing {
     /// Pulls a point of a line or an arrow. The end of an arrow attaches to the shape under it, or comes loose.
     pub fn pull_end(&mut self, id: &str, at: usize, to: Point) {
         let Some(thing) = self.thing(id).filter(|thing| thing.kind().has_points()) else { return };
-        let mut points = thing.points();
+        let mut points = thing.points().to_vec();
         let middle = thing.rect().middle();
         let (angle, last, is_arrow) = (thing.angle(), points.len().saturating_sub(1), thing.kind() == Kind::Arrow);
         if at > last {
@@ -418,7 +476,9 @@ impl Drawing {
             if let Some((_, field)) = field {
                 thing.set(field, binding.unwrap_or_default());
                 // From now on it is where they put it.
-                if let Some(aims) = thing.0.get_mut("customData").and_then(|data| data["steno"].as_object_mut()) {
+                if let Some(aims) =
+                    thing.fields_mut().get_mut("customData").and_then(|data| data["steno"].as_object_mut())
+                {
                     aims.insert("aims".into(), false.into());
                 }
             }

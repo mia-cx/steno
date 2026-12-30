@@ -1,6 +1,8 @@
 //! What is under the pointer, and what a press selects. These are the rules of Markup in Wadjet, which has them from
 //! Illustrator.
 
+use std::collections::HashSet;
+
 use crate::{
     drawing::Drawing,
     hand::Grip,
@@ -29,7 +31,7 @@ impl Drawing {
     /// Whether a point is on something: on its line, or inside when that is painted or has a text. The empty middle of a shape
     /// is empty board. `near` is how far next to a line still counts.
     pub fn is_on(&self, thing: &Thing, point: Point, near: f64) -> bool {
-        let near = near + thing.number_of("strokeWidth") / 2.;
+        let near = near + thing.reach();
         let is_arrow = thing.kind() == Kind::Arrow;
         if is_arrow && self.label(thing.id()).is_some_and(|label| label.rect().has(point)) {
             return true;
@@ -37,13 +39,17 @@ impl Drawing {
         if !thing.bounds().wider(near).has(point) {
             return false;
         }
-        let outline = thing.outline();
+        self.is_in(thing, point) || thing.outline().is_near([point, point], near)
+    }
+
+    /// Whether a point is inside something that is painted or has a text.
+    fn is_in(&self, thing: &Thing, point: Point) -> bool {
         let is_whole = match thing.kind() {
             Kind::Text | Kind::Picture | Kind::Other => true,
             Kind::Group | Kind::Arrow => false,
             _ => thing.is_filled() || self.label(thing.id()).is_some(),
         };
-        is_whole && outline.holds(point) || outline.distance_to(point) <= near
+        is_whole && thing.outline().holds(point)
     }
 
     /// What can be selected, from the top. A text in something stands for that.
@@ -105,7 +111,13 @@ impl Drawing {
         let one = if let [id] = selected { self.thing(id) } else { None };
         if let Some(line) = one.filter(|thing| matches!(thing.kind(), Kind::Arrow | Kind::Line)) {
             let turned = |point| crate::shape::turn(point, line.angle(), line.rect().middle());
-            return line.points().into_iter().enumerate().map(|(at, point)| (Grip::Point(at), turned(point))).collect();
+            return line
+                .points()
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(at, point)| (Grip::Point(at), turned(point)))
+                .collect();
         }
         let angle = one.map_or(0., Thing::angle);
         let Some(rect) = one.map(Thing::rect).or_else(|| self.bounds(selected)) else { return Vec::new() };
@@ -121,5 +133,70 @@ impl Drawing {
     pub fn grip_at(&self, point: Point, near: f64, selected: &[String], above: f64) -> Option<Grip> {
         let grips = self.grips(selected, above).into_iter().map(|(grip, at)| (grip, distance(at, point)));
         grips.filter(|(_, far)| *far <= near).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(grip, _)| grip)
+    }
+}
+
+/// One pull of the eraser. It takes whole things, and all that it touched is one step in the end.
+///
+/// The window shows [`Self::touched`] in a paler color, and takes them away with [`Drawing::delete`] when the owner lets go. A
+/// group only goes with a click on its frame. Whoever cleans up inside doesn't mean that.
+#[derive(Clone, Debug)]
+pub struct Eraser {
+    size: f64,
+    start: Point,
+    last: Point,
+    has_moved: bool,
+    touched: Vec<String>,
+    /// The same, to find one quickly.
+    known: HashSet<String>,
+}
+
+/// A hand that trembles this much still clicks.
+const TREMBLE: f64 = 2.;
+
+impl Eraser {
+    /// `size` is how far it reaches to every side.
+    pub fn new(drawing: &Drawing, at: Point, size: f64) -> Self {
+        let mut eraser =
+            Self { size, start: at, last: at, has_moved: false, touched: Vec::new(), known: HashSet::new() };
+        // A click only takes the topmost thing.
+        let mut under = drawing.choices().rev().filter(|thing| eraser.is_on(drawing, thing, [at, at]));
+        eraser.touched = under.next().map(|thing| thing.id().to_owned()).into_iter().collect();
+        eraser.known.extend(eraser.touched.iter().cloned());
+        eraser
+    }
+
+    pub fn pull(&mut self, drawing: &Drawing, to: Point) {
+        if !self.has_moved && distance(self.start, to) < TREMBLE {
+            return;
+        }
+        if !std::mem::replace(&mut self.has_moved, true) {
+            let is_group = |id: &String| drawing.thing(id).is_some_and(|thing| thing.kind() == Kind::Group);
+            self.touched.retain(|id| !is_group(id));
+        }
+        // All the way from the last place, so that a fast hand leaves nothing out.
+        let line = [std::mem::replace(&mut self.last, to), to];
+        for thing in drawing.choices().filter(|thing| thing.kind() != Kind::Group) {
+            if !self.known.contains(thing.id()) && self.is_on(drawing, thing, line) {
+                self.known.insert(thing.id().to_owned());
+                self.touched.push(thing.id().to_owned());
+            }
+        }
+    }
+
+    pub fn touched(&self) -> &[String] {
+        &self.touched
+    }
+
+    fn is_on(&self, drawing: &Drawing, thing: &Thing, line: [Point; 2]) -> bool {
+        let near = self.size + thing.reach();
+        let way = Rect::new(line[0], [0., 0.]).with(Rect::new(line[1], [0., 0.])).wider(near);
+        // The text in a box is inside of that anyway.
+        let label = Some(thing).filter(|thing| thing.kind() == Kind::Arrow).and_then(|thing| drawing.label(thing.id()));
+        if label.is_some_and(|label| label.rect().box_outline().is_near(line, self.size)) {
+            return true;
+        }
+        way.overlaps(thing.bounds().wider(0.5))
+            && (thing.outline().is_near(line, near) || drawing.is_in(thing, line[1]))
     }
 }

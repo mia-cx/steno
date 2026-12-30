@@ -24,6 +24,7 @@ mod board;
 mod canvas;
 mod drawing;
 mod hand;
+mod ink;
 mod place;
 mod press;
 mod shape;
@@ -34,9 +35,9 @@ mod words;
 
 pub use board::{Agent, ArrowChange, Board, BoxChange, Change, Outcome};
 pub use drawing::{Drawing, FONT_SIZE, HEIGHT, PAD, WIDTH};
-pub use hand::{Color, Fill, Grip, Keys, Line, Look, Weight};
-pub use press::{Drag, Press};
-pub use shape::{Outline, Point, Rect};
+pub use hand::{Color, Fill, Grip, Keys, Line, Look, Pen, Weight};
+pub use press::{Drag, Eraser, Press};
+pub use shape::{Outline, Point, Rect, bends, round};
 pub use step::{Step, Typing};
 pub use thing::{Kind, Thing};
 

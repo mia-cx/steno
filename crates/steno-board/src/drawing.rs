@@ -88,7 +88,7 @@ impl Drawing {
 
     fn to_value(&self) -> Value {
         let mut file = self.rest();
-        file.insert("elements".into(), self.things.iter().map(|thing| Value::Object(thing.0.clone())).collect());
+        file.insert("elements".into(), self.things.iter().map(|thing| Value::Object(thing.fields().clone())).collect());
         file.into()
     }
 
@@ -195,7 +195,7 @@ impl Drawing {
         let is_gone = |id: &str| gone.iter().any(|gone| gone == id);
         for thing in &mut self.things {
             if thing.bound().any(is_gone) {
-                let bound = Arc::make_mut(thing).0.get_mut("boundElements").and_then(Value::as_array_mut);
+                let bound = Arc::make_mut(thing).fields_mut().get_mut("boundElements").and_then(Value::as_array_mut);
                 bound.expect("it has some").retain(|bound| !bound["id"].as_str().is_some_and(is_gone));
             }
             if thing.group().is_some_and(is_gone) {
@@ -211,7 +211,7 @@ impl Drawing {
         for holder in thing.needs().map(str::to_owned).collect::<Vec<_>>() {
             if self.thing(&holder).is_some_and(|holder| holder.bound().all(|bound| bound != id)) {
                 let entry = json!({ "id": id, "type": kind });
-                self.change(&holder, |holder| match holder.0.get_mut("boundElements") {
+                self.change(&holder, |holder| match holder.fields_mut().get_mut("boundElements") {
                     Some(Value::Array(bound)) => bound.push(entry),
                     _ => holder.set("boundElements", vec![entry]),
                 });
@@ -377,7 +377,7 @@ impl Drawing {
         let Some((thing, label)) = self.thing(holder).zip(self.label(holder)) else { return };
         let (font, rect, kind) = (label.font(), thing.rect(), thing.kind());
         let (most, middle) = if kind == Kind::Arrow {
-            (f64::max(rect.size()[0] * 0.7, font.size * 11.), halfway(&thing.points()))
+            (f64::max(rect.size()[0] * 0.7, font.size * 11.), halfway(thing.points()))
         } else {
             (rect.size()[0] * room(kind)[0] - 2. * MARGIN, rect.middle())
         };
@@ -436,7 +436,7 @@ impl Drawing {
             let (sides, points) = self.way(arrow, [from, to]);
             self.change(id, |arrow| {
                 for (field, side) in ["startBinding", "endBinding"].into_iter().zip(sides) {
-                    arrow.0[field]["fixedPoint"] = json!(side);
+                    arrow.fields_mut()[field]["fixedPoint"] = json!(side);
                 }
                 arrow.set_points(&points);
             });
@@ -482,7 +482,7 @@ impl Drawing {
     /// Lets both ends of an arrow stop right before the things that they belong to.
     fn meet(&mut self, id: &str) {
         let Some(arrow) = self.thing(id) else { return };
-        let mut points = arrow.points();
+        let mut points = arrow.points().to_vec();
         if points.len() < 2 {
             return;
         }
@@ -503,12 +503,12 @@ impl Drawing {
             let Some((thing, spot, is_inside)) = end else { continue };
             let gap = GAP + thing.number_of("strokeWidth") / 2.;
             let line = [*spot, aimed[next]];
-            let last = |outline: Outline| outline.crossings(line).reduce(f64::max);
+            let last = |outline: &Outline| outline.crossings(line).reduce(f64::max);
             // The corners of a diamond are sharp, and a line around it would be far away there.
             let part = if thing.kind() == Kind::Diamond {
                 Some(last(thing.outline()).unwrap_or_default() + gap / distance(line[0], line[1]).max(gap))
             } else {
-                last(thing.outline_with(gap))
+                last(&thing.outline_with(gap))
             };
             if let Some(part) = part.filter(|_| !is_inside) {
                 points[at] = along(line, part);
@@ -551,7 +551,7 @@ pub(crate) fn new_text(id: &str, text: &str) -> Thing {
     }) else {
         unreachable!()
     };
-    thing.0.extend(fields);
+    thing.fields_mut().extend(fields);
     thing
 }
 

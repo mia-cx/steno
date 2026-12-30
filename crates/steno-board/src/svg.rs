@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use crate::{
     drawing::Drawing,
-    shape::{Point, Rect, bends, turn},
+    shape::{Point, Rect, bends, round, turn},
     thing::{Kind, Thing},
 };
 
@@ -69,13 +69,30 @@ impl Drawing {
                 height / 2.
             ),
             Kind::Diamond => writeln!(svg, "<path d=\"{} Z\" {look}/>", path(&rect.diamond().points)),
-            Kind::Arrow | Kind::Line | Kind::Stroke => {
+            Kind::Stroke => {
+                if inside(thing) != "none" {
+                    _ = writeln!(
+                        svg,
+                        "<path d=\"{}\" fill=\"{}\"/>",
+                        path(&thing.outline().points),
+                        escape(inside(thing))
+                    );
+                }
+                let steps =
+                    round(thing.ink()).map(|[a, to]| format!(" Q{:.1},{:.1} {:.1},{:.1}", a[0], a[1], to[0], to[1]));
+                let steps: String = steps.collect();
+                let start = path(thing.ink().get(..1).unwrap_or_default());
+                let [color, clear] =
+                    [escape(color(thing, "strokeColor")), (thing.number_of("opacity") / 100.).to_string()];
+                writeln!(svg, "<path d=\"{start}{steps} Z\" fill=\"{color}\" opacity=\"{clear}\"/>")
+            }
+            Kind::Arrow | Kind::Line => {
                 let points = thing.points();
                 let is_curved = thing.is_round() && points.len() > 2;
-                let line = if is_curved { curve(&points) } else { path(&points) };
+                let line = if is_curved { curve(points) } else { path(points) };
                 let round = "stroke-linecap=\"round\" stroke-linejoin=\"round\"";
                 _ = writeln!(svg, "<path d=\"{line}\" {look} {round}/>");
-                self.draw_heads(svg, thing, &points, &look)
+                self.draw_heads(svg, thing, points, &look)
             }
             Kind::Text => self.draw_text_of(svg, thing, &look),
             Kind::Group => {
@@ -94,7 +111,7 @@ impl Drawing {
     }
 
     fn draw_heads(&self, svg: &mut String, thing: &Thing, points: &[Point], look: &str) -> std::fmt::Result {
-        let outline = thing.outline().points;
+        let outline = &thing.outline().points;
         let turned = turn([0., 0.], thing.angle(), [0., 0.]);
         debug_assert!(turned == [0., 0.]);
         let ends = [
