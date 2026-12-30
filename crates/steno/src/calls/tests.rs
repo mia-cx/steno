@@ -2,6 +2,7 @@
 use super::{made_up::*, *};
 use crate::made_up::Disk;
 use core::prelude::v1::test;
+use serde_json::json;
 use std::fs;
 use steno_core::{
     call::{Lost, MutedBy, Trouble},
@@ -352,15 +353,122 @@ fn a_document_hides_names_from_a_service_and_keeps_what_the_owner_wrote() {
     assert!(!asked.contains("Pieter") && asked.contains("[person 1]") && asked.contains("friday"), "{asked}");
     let paper = |room: &Room| room.seen.as_ref().unwrap().papers[0].clone();
     assert_eq!((paper(&room).name.as_str(), paper(&room).work), ("a mail to Sam.md", Work::Done));
-    assert!(paper(&room).draft.text().contains("Pieter Jansen"), "{}", paper(&room).draft.text());
+    assert!(paper(&room).sheet.text().contains("Pieter Jansen"), "{}", paper(&room).sheet.text());
 
     room.wish(Wish::EditDraft(call, "a mail to Sam.md".into(), "Hello Sam,\n\nWe meet.".into()));
     room.wish(Wish::Stop);
     room.wait(seconds(10));
-    assert_eq!(room.page(call).papers[0].draft.text(), "Hello Sam,\n\nWe meet.\n");
+    assert_eq!(room.page(call).papers[0].sheet.text(), "Hello Sam,\n\nWe meet.\n");
     // The same words again give another document.
     room.wish(Wish::Draft(call, "a mail to Sam".into()));
     assert_eq!(room.page(call).papers.len(), 2);
+}
+
+/// The words on the first whiteboard, as this shows it.
+fn on_board(page: &Page) -> Vec<String> {
+    let board = page.papers.iter().find_map(|paper| paper.sheet.board()).expect("a whiteboard");
+    step::things(&step::file(board), "nodes").map(|node| step::text(node, "text").to_owned()).collect()
+}
+
+#[test]
+fn a_whiteboard_grows_during_the_call_and_hides_names_from_a_service() {
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.settings.hides = vec![steno_redact::Kind::Name];
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Name(call, SpeakerId { source: SourceId(1), number: 0 }, "Pieter Jansen".into()));
+    room.fake().asked.clear();
+    room.wish(Wish::Board(call, "who does what".into()));
+    let seen = |room: &Room| on_board(room.seen.as_ref().unwrap());
+    // The model only knows a stand-in, and the owner sees who it is.
+    assert_eq!(seen(&room), ["Friday", "Pieter Jansen"]);
+    assert_eq!(room.seen.as_ref().unwrap().papers[0].name, "who does what.canvas");
+
+    // The owner makes one of the boxes theirs, and the model goes on around it.
+    let board = room.seen.as_ref().unwrap().papers[0].sheet.board().unwrap().clone();
+    let before = step::file(&board);
+    let id = step::text(step::things(&before, "nodes").next().unwrap(), "id").to_owned();
+    let after = step::owner::writes(&before, &id, "Friday at ten");
+    room.wish(Wish::EditBoard(call, "who does what.canvas".into(), step::Step::between(&before, &after)));
+    room.talk("", "and then lunch on friday with the team ... ... ...", "");
+    room.wait(seconds(60));
+    room.talk("at ten on friday ... ... ...", "", "");
+    assert_eq!(seen(&room), ["Friday at ten", "Pieter Jansen", "Lunch"]);
+    let asked = |room: &mut Room| -> Vec<String> {
+        room.fake().asked.iter().filter(|text| text.contains("who does what")).cloned().collect()
+    };
+    let during = asked(&mut room).len();
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert!(asked(&mut room).len() > during, "it reads everything once more after the Call");
+    assert!(asked(&mut room).iter().all(|text| !text.contains("Pieter")), "{:#?}", asked(&mut room));
+    assert_eq!(on_board(&room.page(call)), ["Friday at ten", "Pieter Jansen", "Lunch"]);
+}
+
+#[test]
+fn a_whiteboard_and_its_file_follow_each_other() {
+    let mut room = Room::new();
+    let folder = tempfile::tempdir().unwrap();
+    room.settings.folder = Some(folder.path().into());
+    room.settings.drafts = Some(TextModel::Codex);
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Board(call, "the plan".into()));
+    room.write_files();
+    let file = || {
+        let all = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().path());
+        all.into_iter().find(|path| path.extension().is_some_and(|end| end == "canvas")).expect("a canvas")
+    };
+    let path = file();
+    let seen = |room: &Room| on_board(room.seen.as_ref().unwrap());
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("Friday"), "{text}");
+
+    // A half-written file is no change, and nothing is written over it.
+    let changed = text.replace("Friday", "Friday in Obsidian");
+    for half in ["", &changed[..changed.len() / 2]] {
+        fs::write(&path, half).unwrap();
+        room.talk("", "and then lunch on friday with the team ... ... ...", "");
+        room.wait(seconds(60));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(fs::read_to_string(&path).unwrap(), half);
+        assert_eq!(seen(&room)[0], "Friday");
+    }
+    // The model added something meanwhile. Now the file is whole, so both get what they miss.
+    fs::write(&path, &changed).unwrap();
+    room.read_files();
+    assert_eq!(seen(&room), ["Friday in Obsidian", "Lunch"]);
+    room.write_files();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("Friday in Obsidian") && text.contains("Lunch"), "{text}");
+
+    // Somebody changed it while Steno was gone.
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    room.write_files();
+    room.calls = None;
+    fs::write(&path, fs::read_to_string(&path).unwrap().replace("Lunch", "Late lunch")).unwrap();
+    room.start();
+    room.wish(Wish::Open(call));
+    room.read_files();
+    assert_eq!(on_board(&room.page(call)), ["Friday in Obsidian", "Late lunch"]);
+    assert_eq!(file(), path);
+}
+
+#[test]
+fn a_document_from_before_there_were_whiteboards_still_opens() {
+    let old = json!({ "draft": steno_notes::Draft::new("a mail"), "hidden": [["Name", "Will"]] });
+    let kept: papers::Kept = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&kept).unwrap(), old);
+    let paper = kept.paper("a mail.md".into()).unwrap();
+    assert!(matches!(paper.sheet, Sheet::Document(_)) && paper.hidden.len() == 1);
 }
 
 #[test]
@@ -691,7 +799,7 @@ fn a_draft_that_ends_after_its_window_closed_leaves_the_call_alone() {
     room.wish(Wish::Stop);
     room.wait(seconds(10));
     assert_eq!(words(&room.said(call)), ["we", "meet", "on", "friday", "at", "ten"]);
-    assert!(room.page(call).papers[0].draft.text().contains("friday"));
+    assert!(room.page(call).papers[0].sheet.text().contains("friday"));
 }
 
 /// "Will" is a name here, and nothing else in the text says so.
@@ -715,7 +823,7 @@ fn a_later_version_of_a_document_shows_no_more_than_the_first() {
     let asked: Vec<_> = room.fake().asked.iter().filter(|text| text.contains("a mail to")).cloned().collect();
     assert!(asked.len() > 1, "it was read again");
     assert!(asked.iter().all(|text| !text.contains("Will")), "{asked:#?}");
-    assert!(room.page(call).papers[0].draft.text().contains("Will"));
+    assert!(room.page(call).papers[0].sheet.text().contains("Will"));
 }
 
 /// A model may write any letter of its JSON as a number. Whatever comes back into the document that way is hidden again in
@@ -756,7 +864,7 @@ fn a_detail_behind_escaped_letters_is_hidden_from_the_next_question() {
         room.talk("", "and then lunch on friday with the team ... ... ...", "");
         room.wait(seconds(60));
         room.talk("at ten on friday ... ... ...", "", "");
-        let document = room.page(call).papers[0].draft.text();
+        let document = room.page(call).papers[0].sheet.text();
         assert!(document.contains(&format!("{secret} is for lunch")), "{document}");
 
         // Nothing but the document says it now, and a new start only knows what was stored.
@@ -794,7 +902,7 @@ fn a_setting_that_changes_during_an_answer_loses_no_detail() {
         room.think();
     }
     for paper in room.page(call).papers {
-        assert!(paper.draft.text().contains("Pieter Jansen"), "{}", paper.draft.text());
+        assert!(paper.sheet.text().contains("Pieter Jansen"), "{}", paper.sheet.text());
     }
 }
 
@@ -873,7 +981,7 @@ fn what_the_owner_writes_on_a_full_disk_is_kept_later() {
     disk.make_room();
     room.wait(seconds(5));
     let page = room.page(call);
-    assert_eq!((page.title.as_str(), page.papers[0].draft.text().as_str()), ("Plans", "Hello Sam\n"));
+    assert_eq!((page.title.as_str(), page.papers[0].sheet.text().as_str()), ("Plans", "Hello Sam\n"));
     assert!(page.notes.lines().iter().any(|line| line.text == "Call Sam"));
     assert_eq!(said(&page)[0].0, "Noor");
     // The file has the last of it too.

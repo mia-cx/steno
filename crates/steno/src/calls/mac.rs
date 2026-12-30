@@ -130,6 +130,10 @@ impl Parts for Mac {
         SystemTime::now()
     }
 
+    fn inbox(&self) -> Sender<Input> {
+        self.inbox.clone()
+    }
+
     fn record(&mut self, call: u64, app: Option<&str>) -> Result<u64, steno_mac::Error> {
         // Ready before the first word.
         self.speech.load(self.file(&ModelFile::WORDS));

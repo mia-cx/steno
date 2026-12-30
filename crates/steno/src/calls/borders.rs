@@ -85,6 +85,10 @@ fn now(clock: &AtomicU64) -> u64 {
 }
 
 impl Parts for Numbers {
+    fn inbox(&self) -> std::sync::mpsc::Sender<Input> {
+        std::sync::mpsc::channel().0
+    }
+
     fn time(&self) -> SystemTime {
         let restores = self.busy.lock().unwrap().restores.take();
         match restores {

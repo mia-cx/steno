@@ -4,19 +4,21 @@
 //! `call-forbidden`, `call-full`, `call-small`, `call-ending`, `call-tidying`, `call-done`, `call-unfinished`, `call-draft`, `call-writing`,
 //! `call-failed` and `call-no-model`. `call-long` has two hours, and more words every moment.
 use crate::{
-    calls::{Change, Page, Paper, Wish, Work},
+    calls::{Change, Page, Paper, Sheet, Wish, Work},
     change_call,
     models::Package,
     state::State,
 };
 use gpui_kit::{App, Entity};
+use serde_json::json;
 use std::time::{Duration, SystemTime};
+use steno_core::word_lists::WordLists;
 use steno_core::{
     SAMPLE_RATE,
     call::{Lost, MutedBy, Phase, Room, Status, Trouble},
     transcript::{Checkpoint, SourceId, SpeakerId, Turn, TurnChange, TurnId, Update},
 };
-use steno_notes::{Draft, Kind, Notes};
+use steno_notes::{Draft, Kind, Notes, Said, Whiteboard};
 use steno_store::{CallId, Gap, Source, Speakers};
 
 const OWNER: u32 = 0;
@@ -180,7 +182,40 @@ fn named(speakers: &Speakers, speaker: u32, name: &str) -> Speakers {
 fn paper(text: &str, work: Work) -> Paper {
     let mut draft = Draft::new("a mail to Sam");
     draft.edit(text);
-    Paper { name: "a mail to Sam.md".into(), draft, hidden: Vec::new(), work }
+    Paper { name: "a mail to Sam.md".into(), sheet: Sheet::Document(draft), hidden: Vec::new(), work }
+}
+
+/// A whiteboard as a model draws it, with everything in the place that the real one gets.
+fn board(work: Work) -> Paper {
+    let mut board = Whiteboard::new("how the water gets to the beds");
+    let said = Said { turn: TurnId { source: SourceId(OWNER), number: 0 }, start: 0, speaker: "You", text: "Water." };
+    let lists = WordLists::default();
+    let call = steno_notes::Call { turns: &[said], lists: &lists, language: None, room: 4_096 };
+    let boxes = [
+        ("a", "Rain on the shed roof", "Shed"),
+        ("b", "Two barrels, 200 litres each", "Shed"),
+        ("c", "Pump on a timer", "Shed"),
+        ("d", "Tap in the kitchen", ""),
+        ("e", "Three larch beds along the wall", "Garden"),
+        ("f", "Herbs in the corner", "Garden"),
+        ("g", "Pond waits until next year", ""),
+    ];
+    let arrows = [
+        ("a", "b", "gutter"),
+        ("b", "c", ""),
+        ("c", "e", "at 6:00"),
+        ("c", "f", "at 6:15"),
+        ("d", "b", "when it is dry"),
+    ];
+    let boxes: Vec<_> =
+        boxes.iter().map(|(id, text, group)| json!({ "id": id, "text": text, "group": group })).collect();
+    let arrows: Vec<_> =
+        arrows.iter().map(|(from, to, text)| json!({ "from": from, "to": to, "text": text })).collect();
+    let answer = json!({ "boxes": boxes, "arrows": arrows, "remove": [] }).to_string();
+    let request = board.next(&call, &Notes::default()).expect("something was said");
+    board.take(&request, &answer).expect("a good answer");
+    let name = "how the water gets to the beds.canvas".into();
+    Paper { name, sheet: Sheet::Board(board), hidden: Vec::new(), work }
 }
 
 const MAIL: &str = "# The garden\n\nHi Sam,\n\nThis is what we decided:\n\n- The beds go **along the wall**, so the path stays free.\n- I order larch for three beds before Friday.\n- The pond waits until next year.\n\nCould you keep track of the sun in that corner every weekend?\n";
@@ -244,6 +279,14 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
                 "-draft" => paper(MAIL, Work::Done),
                 "-writing" => paper("", Work::Runs),
                 _ => paper("", Work::Failed),
+            }];
+        }
+        "board" | "drawing" => {
+            page = garden(CallId(1), "Garden plans");
+            let empty = Sheet::Board(Whiteboard::new(""));
+            page.papers = vec![match moment {
+                "-board" => board(Work::Done),
+                _ => Paper { sheet: empty, ..board(Work::Runs) },
             }];
         }
         "no-model" => {
@@ -367,8 +410,12 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
         Wish::EditNote(call, line) => edit_notes(call, |notes| notes.edit(*line), cx),
         Wish::RemoveNote(call, line) => edit_notes(call, |notes| notes.remove(line), cx),
         Wish::Draft(call, asked) => {
-            let new =
-                Paper { name: format!("{asked}.md"), draft: Draft::new(&asked), hidden: Vec::new(), work: Work::Runs };
+            let new = Paper {
+                name: format!("{asked}.md"),
+                sheet: Sheet::Document(Draft::new(&asked)),
+                hidden: Vec::new(),
+                work: Work::Runs,
+            };
             change_call(call, Change::Paper(new.clone()), cx);
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -378,7 +425,30 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             })
             .detach();
         }
-        Wish::EditDraft(call, name, text) => edit_paper(call, &name, |paper| paper.draft.edit(&text), cx),
+        Wish::Board(call, asked) => {
+            let new = Paper { name: format!("{asked}.canvas"), ..board(Work::Done) };
+            change_call(call, Change::Paper(new), cx);
+        }
+        Wish::EditDraft(call, name, text) => edit_paper(
+            call,
+            &name,
+            |paper| {
+                if let Sheet::Document(draft) = &mut paper.sheet {
+                    draft.edit(&text);
+                }
+            },
+            cx,
+        ),
+        Wish::EditBoard(call, name, step) => edit_paper(
+            call,
+            &name,
+            |paper| {
+                if let Sheet::Board(board) = &mut paper.sheet {
+                    let _ = step.apply_to(board);
+                }
+            },
+            cx,
+        ),
         Wish::DraftAgain(call, name) => edit_paper(call, &name, |paper| paper.work = Work::Runs, cx),
     }
 }

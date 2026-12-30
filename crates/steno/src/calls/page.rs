@@ -4,7 +4,7 @@ use steno_core::{
     call::Status,
     transcript::{SourceId, SpeakerId, Transcript, Turn, TurnChange, TurnId, Update},
 };
-use steno_notes::{Draft, Notes};
+use steno_notes::{Call, Draft, Notes, Request, Whiteboard};
 use steno_redact::Kind;
 use steno_store::{CallId, Gap, Source, Speakers};
 
@@ -30,15 +30,60 @@ pub struct Page {
     pub people: Vec<SpeakerId>,
 }
 
-/// An Artifact: a document that the owner asked for.
+/// An Artifact: a document or a whiteboard that the owner asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paper {
     /// Its file name, such as "a mail to Sam.md".
     pub name: String,
-    pub draft: Draft,
+    pub sheet: Sheet,
     /// The private details that a model only knows as stand-ins. They stay that in every later question.
     pub hidden: Vec<(Kind, String)>,
     pub work: Work,
+}
+
+/// What is on a paper.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sheet {
+    Document(Draft),
+    Board(Whiteboard),
+}
+
+impl Sheet {
+    /// The content of its file.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Document(draft) => draft.text(),
+            Self::Board(board) => board.canvas(str::to_owned),
+        }
+    }
+
+    pub fn board(&self) -> Option<&Whiteboard> {
+        match self {
+            Self::Document(_) => None,
+            Self::Board(board) => Some(board),
+        }
+    }
+
+    pub fn read_again(&mut self) {
+        match self {
+            Self::Document(draft) => draft.read_again(),
+            Self::Board(board) => board.read_again(),
+        }
+    }
+
+    pub fn next(&self, call: &Call, notes: &Notes) -> Option<Request> {
+        match self {
+            Self::Document(draft) => draft.next(call, notes),
+            Self::Board(board) => board.next(call, notes),
+        }
+    }
+
+    pub fn take(&mut self, request: &Request, answer: &str, is_cut_off: bool) -> steno_notes::Result<()> {
+        match self {
+            Self::Document(draft) => draft.take(request, answer, is_cut_off),
+            Self::Board(board) => board.take(request, answer),
+        }
+    }
 }
 
 /// How far a model is with a paper.

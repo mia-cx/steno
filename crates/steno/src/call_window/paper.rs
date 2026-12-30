@@ -49,7 +49,7 @@ impl PaperPane {
     }
 
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.paper(cx).map(|paper| paper.draft.text()).unwrap_or_default();
+        let text = self.paper(cx).map(|paper| paper.sheet.text()).unwrap_or_default();
         let editor = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         // Every change is kept at once, so closing the window loses nothing.
@@ -65,7 +65,7 @@ impl PaperPane {
 
     fn controls(&self, cx: &mut Context<Self>) -> Option<Div> {
         let paper = self.paper(cx)?;
-        let (look, text) = (Look::of(cx), paper.draft.text());
+        let (look, text) = (Look::of(cx), paper.sheet.text());
         let is_writing = matches!(paper.work, Work::Waits | Work::Runs);
         let button = |id: &'static str, label| Button::new(id).xsmall().text_size(px(BODY)).label(label);
         let edit = match self.editor {
@@ -117,7 +117,7 @@ impl Render for PaperPane {
                 push("again", "Try Again").on_click(move |_, _, cx| steno.send(Action::Call(again.clone()), cx));
             Look::of(cx).row("It couldn't be written", "", [again.into_any_element()])
         });
-        let text = TextView::markdown("text", paper.draft.text()).selectable(true);
+        let text = TextView::markdown("text", paper.sheet.text()).selectable(true);
         // A heading as large as the kit's shouts in a pane.
         let text =
             text.style(TextViewStyle::default().heading_font_size(|level, _| px(if level == 1 { 17. } else { 14. })));

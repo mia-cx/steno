@@ -1,7 +1,7 @@
 //! Everything outside the Engine of a Call: the microphone and the app, the models and the window.
-use super::{Change, Input};
+use super::{Change, Input, step::Step};
 use serde_json::Value;
-use std::{path::PathBuf, time::SystemTime};
+use std::{path::PathBuf, sync::mpsc::Sender, time::SystemTime};
 use steno_core::{
     call::{MutedBy, Phase},
     transcript::SourceId,
@@ -13,6 +13,8 @@ use steno_store::CallId;
 /// What the Engine of a Call asks for. Nothing here may wait: the answers come later, as [`Input`]. A test brings its own.
 pub trait Parts {
     fn time(&self) -> SystemTime;
+    /// For whoever works beside the Engine and tells it something.
+    fn inbox(&self) -> Sender<Input>;
     /// Records the microphone, and this app when there is one. Gives the moment that every place in [`Input::Sound`] counts
     /// from, on the clock of the [`Gate`](super::Gate). [`Input::Stopped`] comes after the last of it. Both get this
     /// number.
@@ -162,6 +164,10 @@ pub enum Wish {
     /// Makes a document, from the owner's words for it.
     Draft(CallId, String),
     EditDraft(CallId, String, String),
+    /// Draws a whiteboard, from the owner's words for it.
+    Board(CallId, String),
+    /// What the owner did on the whiteboard with this name.
+    EditBoard(CallId, String, Step),
     /// Lets a model go on with it after a failure.
     DraftAgain(CallId, String),
 }

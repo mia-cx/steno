@@ -298,7 +298,7 @@ fn a_draft_is_asked_for_in_one_line_and_can_be_edited(cx: &mut TestAppContext) {
     shown.press("enter", cx);
     shown.press("cmd-a", cx);
     shown.step(cx, |window, cx| window.input("Bring gloves.", cx));
-    assert_eq!(shown.page(cx).papers[0].draft.text().trim(), "Bring gloves.");
+    assert_eq!(shown.page(cx).papers[0].sheet.text().trim(), "Bring gloves.");
 }
 
 #[gpui_kit::test]
