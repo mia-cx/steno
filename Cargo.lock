@@ -8259,6 +8259,7 @@ dependencies = [
  "serde_json",
  "steno-core",
  "steno-mac",
+ "steno-mcp",
  "steno-notes",
  "steno-redact",
  "steno-speech",
@@ -8319,6 +8320,14 @@ dependencies = [
  "steno-text",
  "thiserror 2.0.27",
  "tokio",
+]
+
+[[package]]
+name = "steno-mcp"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
