@@ -6,6 +6,7 @@
 //!   tries every move of the mouse on one.
 //!   [`Pen`] and [`Eraser`] follow the hand from the press until it lets go. [`Drawing::duplicate`], [`Drawing::layer`],
 //!   [`Drawing::bundle`], [`Drawing::corner`], [`Drawing::align`] and [`Drawing::spread`] are for what is selected.
+//!   [`Drawing::copy`], [`Drawing::cut`] and [`Drawing::paste`] are for the clipboard, also between here and Excalidraw.
 //!   [`Drawing::snap_shift`] and its like say where a move lines up, and which lines to show for that.
 //! - [`Step`] is what is different between two drawings. The owner's window sends steps and never a whole board, because an agent
 //!   can have changed that meanwhile. A step can be taken back, and then it gives way to whatever is newer.
@@ -26,6 +27,7 @@
 mod arrange;
 mod board;
 mod canvas;
+mod clipboard;
 mod corners;
 mod drawing;
 mod hand;
@@ -59,7 +61,7 @@ pub enum Error {
     NotABoard,
     #[error("this is not an image that a board can have")]
     NotAnImage,
-    #[error("this image is too big")]
+    #[error("this is too big for a board")]
     TooBig,
 }
 

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     drawing::Drawing,
@@ -25,31 +25,60 @@ impl Drawing {
     /// something else comes loose. `name` has to be new, and the ids of the copies begin with it. This gives those of what is
     /// selected then.
     pub fn duplicate(&mut self, ids: &[String], by: Point, name: &str) -> Vec<String> {
+        let olds: Vec<Thing> = self.taken(ids).into_iter().cloned().collect();
+        let top = olds.last().map(|thing| thing.id().to_owned());
+        let new = self.add_copies(&olds, by, name, top);
+        ids.iter().filter_map(|id| new.get(id).cloned()).collect()
+    }
+
+    /// All that belongs to a copy of these, from the bottom to the top: what goes along with them and their texts. An arrow is in
+    /// no frame itself, so one in a frame that is copied comes when both of its ends do.
+    pub(crate) fn taken(&self, ids: &[String]) -> Vec<&Thing> {
         let all = self.together(ids);
-        let known: HashSet<_> = all.iter().map(String::as_str).collect();
-        let is_in = |id: &str| known.contains(id);
-        let olds: Vec<Thing> = {
-            let goes_along = |thing: &&Thing| is_in(thing.holder().unwrap_or(thing.id()));
-            self.things().filter(goes_along).cloned().collect()
+        let mut known: HashSet<_> = all.iter().map(String::as_str).collect();
+        let is_with_frame = |thing: &&Thing| {
+            let [Some(from), Some(to)] = thing.ends() else { return false };
+            let is_in_one = |end| self.thing(end).and_then(Thing::group).is_some_and(|group| known.contains(group));
+            known.contains(from) && known.contains(to) && (is_in_one(from) || is_in_one(to))
         };
-        let Some(top) = olds.last().map(|thing| thing.id().to_owned()) else { return Vec::new() };
+        let arrows: Vec<_> = self.things().filter(is_with_frame).map(Thing::id).collect();
+        known.extend(arrows);
+        self.things().filter(|thing| known.contains(thing.holder().unwrap_or(thing.id()))).collect()
+    }
+
+    /// Adds copies of things from this board or from another one, on top or right above one that is named. The frames that they
+    /// come to lie in take them. This gives the new ids by the old ones.
+    pub(crate) fn add_copies(
+        &mut self,
+        olds: &[Thing],
+        by: Point,
+        name: &str,
+        above: Option<String>,
+    ) -> HashMap<String, String> {
         let mut new: HashMap<String, String> = HashMap::new();
-        for (at, old) in olds.iter().enumerate() {
-            let id = match old.holder().and_then(|holder| new.get(holder)) {
-                Some(holder) => format!("{holder}-text"),
-                None => format!("{name}-{}", at + 1),
-            };
-            new.insert(old.id().to_owned(), self.free_id(&id));
+        for (at, old) in olds.iter().enumerate().filter(|(_, old)| old.holder().is_none()) {
+            new.insert(old.id().to_owned(), self.free_id(&format!("{name}-{}", at + 1)));
+        }
+        // What each one is known by to its texts and arrows.
+        let mut bound: HashMap<&str, Vec<Value>> = HashMap::new();
+        for old in olds {
+            if let Some(id) = old.holder().and_then(|holder| new.get(holder)).map(|holder| format!("{holder}-text")) {
+                new.insert(old.id().to_owned(), self.free_id(&id));
+            }
+            let kind = if old.kind() == Kind::Text { "text" } else { "arrow" };
+            for holder in old.needs().collect::<HashSet<_>>() {
+                bound.entry(holder).or_default().push(json!({ "id": new[old.id()], "type": kind }));
+            }
         }
         let mut bundles: HashMap<String, String> = HashMap::new();
         let mut order = Vec::new();
-        let mut above = top;
-        for old in &olds {
+        let mut above = above;
+        for old in olds {
             let mut copy = old.clone();
             let id = new[old.id()].clone();
             copy.set("id", id.clone());
             copy.set("index", Value::Null);
-            copy.set("boundElements", Vec::<Value>::new());
+            copy.set("boundElements", bound.remove(old.id()).unwrap_or_default());
             for field in ["containerId", "frameId"] {
                 if let Some(same) = old.text_field(field).and_then(|there| new.get(there)) {
                     copy.set(field, same.clone());
@@ -70,17 +99,15 @@ impl Drawing {
             copy.set("groupIds", names);
             copy.shift(by);
             self.add(copy, None);
-            order.push((id.clone(), std::mem::replace(&mut above, id)));
+            if let Some(below) = above.as_mut() {
+                order.push((id.clone(), std::mem::replace(below, id)));
+            }
         }
         self.stack(&order);
-        for old in &olds {
-            self.bind(&new[old.id()]);
-        }
-        let copied: Vec<_> = all.iter().map(|id| new[id].clone()).collect();
-        let known: HashSet<_> = copied.iter().map(String::as_str).collect();
-        let is_apart = |id: &&String| self.thing(id).and_then(Thing::group).is_none_or(|group| !known.contains(group));
-        self.join_each(&copied.iter().filter(is_apart).cloned().collect::<Vec<_>>());
-        ids.iter().filter_map(|id| new.get(id).cloned()).collect()
+        let is_apart =
+            |old: &&Thing| old.holder().is_none() && !old.group().is_some_and(|group| new.contains_key(group));
+        self.join_each(&olds.iter().filter(is_apart).map(|old| &new[old.id()]).collect::<Vec<_>>());
+        new
     }
 
     /// Puts things over or under others. What is in the frame of a group stays in there, so it only goes over or under the rest
