@@ -348,6 +348,31 @@ fn a_key_takes_no_more_than_what_showed() {
     assert_eq!(desk.text(), format!("This is a{shown}"));
 }
 
+/// The first one takes all that showed, so nothing is left for the second, whatever the model adds meanwhile.
+#[test]
+fn a_second_quick_key_takes_nothing_and_goes_nowhere() {
+    // Both keys can be there before the text goes out, or the second one comes right after that.
+    for is_late in [false, true] {
+        let mut desk = Desk::new();
+        desk.fake().model = Model::Hangs;
+        desk.types("This is a");
+        let ask = desk.fake().asked.last().unwrap().0;
+        desk.send(Input::Answer { ask, piece: Some(" good answer".into()) });
+        let shown = desk.fake().shown.clone().unwrap();
+        let (first, second) = (desk.key(Take::All), desk.key(Take::All));
+        desk.fake().is_slow = true;
+        // The one before them is still out.
+        desk.tabs.spot.take_if(|_| !is_late);
+        desk.hears(Input::Pressed(Pressed::new(first)));
+        desk.hears(Input::Pressed(Pressed::new(second)));
+        desk.send(Input::Answer { ask, piece: Some(" to all of this".into()) });
+        desk.fake().look();
+        arrive(&mut desk);
+        assert_eq!((desk.text(), desk.fake().given_back), (format!("This is a{shown}"), 0), "{is_late}");
+        assert_eq!(desk.fake().shown.as_deref(), Some(" to all of this"));
+    }
+}
+
 /// Another app hangs, and with it the write or the look after it.
 #[test]
 fn a_key_behind_something_that_hangs_waits_only_for_a_moment() {
@@ -885,11 +910,13 @@ fn nothing_happens_that_the_owner_didnt_want() {
                 is_calm = dice.below(3) > 0;
             }
             let shown = desk.fake().shown.clone();
-            let roll = match dice.below(16) {
+            let roll = match dice.below(40) {
                 0 if last.is_some() => 5,
                 // Right while a text is on its way, they turn something off and on again.
                 0 if desk.fake().on_its_way.is_some() => 7,
-                _ => dice.below(if is_calm { 80 } else { 14 }),
+                // They don't wait until all of it is there.
+                1..=10 if shown.is_some() && !desk.fake().words.is_empty() => 8,
+                _ => dice.below(if is_calm { 120 } else { 14 }),
             };
             let is_moment = roll == 7 && desk.fake().on_its_way.is_some();
             match roll {
@@ -944,10 +971,14 @@ fn nothing_happens_that_the_owner_didnt_want() {
                     if let (Some(shown), Some(focus)) = (shown, desk.tabs.tab.focus()) {
                         let is_all = dice.below(3) == 0;
                         let text = focus.field.before.clone() + &shown;
-                        let key = desk.key(if is_all { Take::All } else { Take::Word });
-                        wishes.push(Wish { number: key.number, text, is_all, changes });
-                        // It comes behind everything that is on its way already.
-                        desk.fake().answers.push_back(Input::Pressed(Pressed::new(key)));
+                        // Now and then twice in a row, with the same key or with the other one.
+                        let more = (dice.below(2) == 0).then(|| dice.below(2) == 0);
+                        for is_all in [Some(is_all), more].into_iter().flatten() {
+                            let key = desk.key(if is_all { Take::All } else { Take::Word });
+                            wishes.push(Wish { number: key.number, text: text.clone(), is_all, changes });
+                            // It comes behind everything that is on its way already.
+                            desk.fake().answers.push_back(Input::Pressed(Pressed::new(key)));
+                        }
                     }
                 }
                 _ => {}
@@ -956,7 +987,11 @@ fn nothing_happens_that_the_owner_didnt_want() {
                 desk.fake().look();
             }
             for _ in 0..dice.below(4) {
-                match dice.below(5) {
+                match dice.below(7) {
+                    5 | 6 => {
+                        let word = desk.fake().words.pop_front();
+                        word.into_iter().for_each(|word| desk.hears(word));
+                    }
                     0 | 1 => {
                         // The owner doesn't wait for a look.
                         if dice.below(if is_calm { 30 } else { 3 }) == 0 {
@@ -1015,7 +1050,9 @@ fn nothing_happens_that_the_owner_didnt_want() {
                     }
                 }
             }
-            desk.pass(Duration::from_millis(dice.below(120) as u64));
+            // A write is quick, or nothing that waits for it would ever have its turn.
+            let most = if desk.tabs.writing.is_some() || !desk.tabs.pressed.is_empty() { 25 } else { 120 };
+            desk.pass(Duration::from_millis(dice.below(most) as u64));
             if desk.tabs.wake_at().is_some_and(|at| at <= desk.now) {
                 desk.hears(Input::Tick);
             }
