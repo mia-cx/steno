@@ -159,7 +159,7 @@ impl Parts for Fake {
             // The field shows it already.
             self.look();
         }
-        self.answers.push_back(Input::Written { result: self.result.clone(), key });
+        self.answers.push_back(Input::Written { result: self.result, key });
     }
 
     fn give_back(&mut self, _: KeyPress) {
@@ -170,7 +170,7 @@ impl Parts for Fake {
         self.asked.push((ask, prompt.clone(), most));
         match &mut self.model {
             Model::Says(text) => {
-                let pieces = [Some((*text).to_owned()).filter(|_| ask != READY), None];
+                let pieces = [(ask != READY).then(|| (*text).to_owned()), None];
                 self.answers.extend(pieces.into_iter().map(|piece| Input::Answer { ask, piece }));
             }
             Model::Hangs => {}

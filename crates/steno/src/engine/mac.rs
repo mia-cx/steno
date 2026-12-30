@@ -88,11 +88,18 @@ pub struct Mac {
     gate: Arc<Gate>,
 }
 
+/// Where things are on this Mac.
+pub struct Paths {
+    /// The program with the speech models.
+    pub helper: PathBuf,
+    /// The folder with the models.
+    pub models: PathBuf,
+    pub log: PathBuf,
+}
+
 impl Mac {
     pub fn new(
-        helper: PathBuf,
-        models: PathBuf,
-        log: PathBuf,
+        Paths { helper, models, log }: Paths,
         again: u32,
         gate: Arc<Gate>,
         tabs: (Sender<tab::Input>, Receiver<tab::Input>),

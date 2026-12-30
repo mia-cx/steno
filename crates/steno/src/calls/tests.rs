@@ -404,6 +404,30 @@ fn a_call_from_yesterday_is_over() {
     assert_eq!(room.page(call).gaps, [] as [Gap; 0]);
 }
 
+/// Words that come late give the Notes another title. What the owner wrote stays.
+#[test]
+fn the_title_follows_the_notes_until_the_owner_writes_one() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("we meet on friday ... ...", "", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert_eq!(room.page(call).title, "The next meeting");
+    let note = |room: &mut Room, title: &str| {
+        let desk = &mut room.calls.as_mut().unwrap().desk;
+        let mut notes = desk.pages[&call].notes.clone();
+        notes.title = title.into();
+        desk.save_notes(call, notes);
+    };
+    note(&mut room, "Lunch on friday");
+    assert_eq!(room.page(call).title, "Lunch on friday");
+    room.wish(Wish::Title(call, "Plans".into()));
+    note(&mut room, "The team");
+    assert_eq!(room.page(call).title, "Plans");
+}
+
 /// The age of a Call is that of its last sound, also when all of its sound is text already.
 #[test]
 fn a_long_call_goes_on_after_a_crash() {

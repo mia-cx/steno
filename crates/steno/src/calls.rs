@@ -618,8 +618,13 @@ impl<P: Parts> Desk<P> {
 
     fn save_notes(&mut self, call: CallId, notes: Notes) {
         let (text, kept) = (notes_text(&notes), notes.clone());
+        // Late words can give the Notes another title. The Call follows, unless the owner wrote its title.
+        let is_from_notes = |page: &Page| page.title == page.notes.title && page.title != notes.title;
+        let title = Some(notes.title.clone()).filter(|title| !title.is_empty());
+        let title = title.filter(|_| self.pages.get(&call).is_some_and(is_from_notes));
         self.keep(call, "Notes".into(), move |store| store.save_notes(call, &kept, &text));
         self.change(call, Change::Notes(Box::new(notes)));
+        title.into_iter().for_each(|title| self.rename(call, title));
     }
 
     /// Nothing is left to do for the Call itself. Its title comes from the Notes, unless the owner gave one.

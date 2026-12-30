@@ -336,7 +336,12 @@ async fn ask_harness(
     fs::create_dir(&project)?;
     fs::create_dir(&drafts)?;
     let how = match &schema {
-        Some(schema) => format!("Answer with nothing but JSON that follows this schema:\n{schema}"),
+        Some(schema) => {
+            // Asked to follow a schema, some models put their answer inside a copy of it.
+            format!(
+                "Answer with nothing but the JSON data itself, not the schema. This schema says which fields it has:\n{schema}"
+            )
+        }
         None => "Answer with nothing but the document itself.".into(),
     };
     let prompt = format!("{system}\n\nUse no tools and write no files. {how}\n\n{text}");

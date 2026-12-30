@@ -20,7 +20,10 @@ mod window;
 
 use call_window::CallWindow;
 use calls::{Change, Wish};
-use engine::{Engine, Folders, Input, Log, Update, mac::Mac};
+use engine::{
+    Engine, Folders, Input, Log, Update,
+    mac::{Mac, Paths},
+};
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{component::theme::Theme, *};
 use menu::Line;
@@ -247,7 +250,7 @@ fn real(again: u32, cx: &mut App) -> Steno {
         let _ = std::fs::create_dir_all(&folder);
         let log = folder.join("steno.log");
         let folders = Folders { log: Log::to(log.clone()), store: folder, models: models.clone() };
-        let world = Mac::new(helper(), models, log, again, for_engine, tabs, answers, window);
+        let world = Mac::new(Paths { helper: helper(), models, log }, again, for_engine, tabs, answers, window);
         let memory = NSProcessInfo::processInfo().physicalMemory() >> 30;
         Engine::new(world, folders, keys, memory).run(&input);
     });

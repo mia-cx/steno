@@ -38,7 +38,7 @@ fn only_what_was_surely_written_is_learned() {
     ] {
         for is_slow in [false, true] {
             let mut desk = Desk::new();
-            desk.fake().result = result.clone();
+            desk.fake().result = result;
             desk.fake().is_slow = is_slow;
             desk.types("This is a");
             desk.press(Take::Word);

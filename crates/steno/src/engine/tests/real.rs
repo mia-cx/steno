@@ -6,7 +6,10 @@
 //! export STENO_HELPER=<target>/release/steno-speech-helper STENO_MODELS=<folder> STENO_SOUNDS=<list of WAV files>
 //! ./scripts/cargo test -p steno real -- --ignored --nocapture --test-threads 1
 //! ```
-use super::{super::mac::Mac, *};
+use super::{
+    super::mac::{Mac, Paths},
+    *,
+};
 use crate::engine::world::World;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use std::{
@@ -180,9 +183,7 @@ impl Studio {
         let keys = Arc::new(Keys::new(folder.path().join("keys")));
         let engine = thread::spawn(move || {
             let mac = Mac::new(
-                helper,
-                models,
-                PathBuf::from("/dev/null"),
+                Paths { helper, models, log: "/dev/null".into() },
                 0,
                 Arc::default(),
                 channel(),
