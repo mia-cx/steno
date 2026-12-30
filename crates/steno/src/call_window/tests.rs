@@ -424,11 +424,16 @@ fn the_keyboard_changes_a_whiteboard_and_takes_it_back(cx: &mut TestAppContext) 
     shown.step(cx, |window, cx| window.input("Rake", cx));
     shown.press("escape", cx);
     assert!(place(&shown, "Rake", cx).is_some());
-    // One that stays empty was a mistake.
-    shown.tab_to("Add Box", cx);
-    shown.press("enter", cx);
-    shown.press("escape", cx);
-    assert_eq!(on_board(&shown, cx).len(), count + 1);
+    // One that stays empty was a mistake, and nothing of it is left to undo.
+    for text in ["", "  "] {
+        shown.tab_to("Add Box", cx);
+        shown.press("enter", cx);
+        shown.step(cx, |window, cx| window.input(text, cx));
+        shown.press("escape", cx);
+        assert_eq!(on_board(&shown, cx).len(), count + 1, "{text:?}");
+    }
+    shown.press("cmd-z", cx);
+    assert!(place(&shown, "Rake", cx).is_none() && on_board(&shown, cx).len() == count + 1);
 }
 
 /// Every letter is saved at once, and a model only ever hears of the text from before and the one from after.

@@ -85,7 +85,8 @@ impl Step {
 
     /// Does the same on a board that may look different by now.
     pub fn apply(&self, file: &mut Value) {
-        for edge in self.edges.iter().filter(|edge| edge.before.is_none()) {
+        // Undo brings no box back that somebody else took away since.
+        for edge in self.edges.iter().filter(|edge| edge.before.is_none() && !self.gives_way) {
             for end in ["fromNode", "toNode"].map(|end| text(edge.after.as_ref().expect("it is new"), end)) {
                 let is_there = things(file, "nodes").any(|node| text(node, "id") == end);
                 let node = self.ends.iter().find(|node| text(node, "id") == end);
@@ -417,6 +418,11 @@ mod tests {
         let mut now = owner::deletes(&wrote, "a");
         undone(&wrote).apply(&mut now);
         assert!(find(&now, "a").is_none());
+        // An arrow that they deleted comes back only between boxes that are still there.
+        let deleted = owner::deletes(&before, "e");
+        let mut now = owner::deletes(&deleted, "b");
+        undone(&deleted).apply(&mut now);
+        assert!(find(&now, "b").is_none() && find(&now, "e").is_none());
         // A box that they added, with a text since.
         let added = owner::adds_box(&before, "c", [0, 700]);
         let mut now = owner::writes(&added, "c", "Bank");

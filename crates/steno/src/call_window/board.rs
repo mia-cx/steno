@@ -287,17 +287,20 @@ impl BoardPane {
 
     fn finish(&mut self, cx: &mut Context<Self>) {
         let Some(Editor { typing, is_new, field, .. }) = self.editor.take() else { return };
-        // All letters together are one thing to undo.
-        if let Some(all) = typing.done() {
+        let all = typing.done();
+        if all.is_some() {
             self.send(Step::default(), cx);
-            if !all.is_empty() {
-                self.done.push(all);
-                self.undone.clear();
-            }
         }
+        let all = all.filter(|all| !all.is_empty());
         if is_new && field.read(cx).value().trim().is_empty() {
-            self.undo(cx);
-            self.undone.pop();
+            // It was a mistake, so nothing of it is left to undo.
+            for step in all.into_iter().chain(self.done.pop()) {
+                self.send(step.undone(), cx);
+            }
+        } else if let Some(all) = all {
+            // All letters together are one thing to undo.
+            self.done.push(all);
+            self.undone.clear();
         }
         cx.notify();
     }
