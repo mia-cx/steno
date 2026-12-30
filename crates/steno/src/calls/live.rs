@@ -502,7 +502,9 @@ impl Live {
         let (state, sound, words) = (self.save_state(desk), self.save_sound(desk), self.save_words(desk, now));
         let mut result = state.and(sound).and(words);
         if let Some(is_whole) = self.completes.filter(|_| result.is_ok() && !desk.is_late(self.id)) {
-            let notes = if self.wants_notes() { Ok(()) } else { desk.store.set_has_notes(self.id) };
+            // Words that still come can need Notes as well.
+            let has_notes = is_whole && !self.wants_notes();
+            let notes = if has_notes { desk.store.set_has_notes(self.id) } else { Ok(()) };
             let complete =
                 |()| if is_whole { desk.store.complete_call(self.id) } else { desk.store.set_misses_words(self.id) };
             result = notes.and_then(complete);

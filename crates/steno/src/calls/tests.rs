@@ -864,3 +864,25 @@ fn notes_come_later_once_their_model_is_there() {
     }
     assert!(calls(&room).iter().all(|call| !call.wants_notes));
 }
+
+#[test]
+fn a_call_whose_words_come_after_a_restart_still_gets_its_notes() {
+    let mut room = Room::new();
+    let model = room.settings.notes.take();
+    room.restart();
+    room.fake().is_broken = true;
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("", "we meet on friday ... ...", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(60));
+    assert!(room.last().misses_words && room.said(call).is_empty());
+    room.restart();
+    room.wait(seconds(10));
+    assert_eq!(words(&room.said(call)), ["we", "meet", "on", "friday"]);
+    room.settings.notes = model;
+    let settings = room.settings.clone();
+    room.send(Input::Settings(Box::new(settings)));
+    room.wait(seconds(10));
+    assert_eq!(room.page(call).notes.lines().len(), 1);
+}
