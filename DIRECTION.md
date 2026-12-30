@@ -96,6 +96,7 @@ Next come whiteboards in the Call window, PDF and automatic Speaker names. Train
 - It shows the transcript with a switch between raw and cleaned, live Notes, and Artifacts.
 - The Raw Transcript never changes. The Cleaned Transcript keeps every turn. Notes and Artifacts settle contradictions.
 - The owner or the agent can start an Artifact during a Call. Each one gets a last pass against the full transcript afterwards.
+- A whiteboard grows into a real drawing board, as in Excalidraw and tldraw, with drawing tools from Wadjet's Markup. Agents can work on it over MCP, and people can use their own tldraw. How is being decided ([issue 77](https://github.com/mia-cx/steno/issues/77)).
 - An agent reads the transcript, the Notes and one project folder picked for the Call. It is asked for drafts only. Saving to a repo, filing issues or sending waits for a click.
 - Call audio is deleted after 30 days. Transcripts stay.
 
