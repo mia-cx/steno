@@ -296,6 +296,46 @@ fn joined_speakers_share_a_name_and_the_turns_keep_their_own() {
     assert_eq!([0, 1, 2].map(|number| speakers.name(speaker(number))), [Some("Bob"), Some("Anna"), Some("Bob")]);
 }
 
+/// An open window changes its own copy, and shows the same as the next time that somebody opens the Call.
+#[test]
+fn names_and_people_change_the_same_with_and_without_a_store() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder);
+    let call = store.start_call("Plan", day(0)).unwrap();
+    let mic = store.add_source(call, common::steady("Mic")).unwrap();
+    let mut random = 1_u64;
+    let mut below = |most: u64| {
+        random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (random >> 33) % most
+    };
+    let mut speakers = store.speakers(call).unwrap();
+    let mut done = Vec::new();
+    for _ in 0..150 {
+        let [one, other] = [below(4), below(4)].map(|number| SpeakerId { source: mic, number: number as u32 });
+        speakers = match below(4) {
+            0 | 1 => {
+                let name = ["Anna", "Bob", "Kim", ""][below(4) as usize];
+                done.push(format!("{} is called {name:?}", one.number));
+                store.name_speaker(call, one, name).unwrap();
+                speakers.with_name(one, name)
+            }
+            2 => {
+                done.push(format!("{} is {}", one.number, other.number));
+                store.join_speakers(call, one, other).unwrap();
+                speakers.with_person(one, Some(other))
+            }
+            _ => {
+                done.push(format!("{} is on their own", one.number));
+                // Nobody can split somebody who isn't joined.
+                let _ = store.split_speaker(call, one);
+                speakers.with_person(one, None)
+            }
+        };
+        let last = &done[done.len().saturating_sub(6)..];
+        assert_eq!(speakers, store.speakers(call).unwrap(), "after {last:#?}");
+    }
+}
+
 #[test]
 fn search_finds_dictations_and_turns_by_words() {
     let folder = tempfile::tempdir().unwrap();
