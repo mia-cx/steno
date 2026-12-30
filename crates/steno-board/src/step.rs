@@ -197,6 +197,14 @@ impl Step {
         self.pieces.iter().filter_map(|piece| piece.before.as_ref().or(piece.after.as_ref())).map(|thing| thing.id())
     }
 
+    /// Whether all that it is about is on this board as it was. Then nobody did anything to it since.
+    pub fn fits(&self, drawing: &Drawing) -> bool {
+        self.pieces.iter().all(|piece| match (&piece.before, drawing.thing(piece.id())) {
+            (Some(before), Some(there)) => same_but(before, there, &[]),
+            (before, there) => before.is_none() && there.is_none(),
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.pieces.is_empty() && self.moved[1].is_empty()
     }

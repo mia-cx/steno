@@ -1,7 +1,7 @@
 //! All things on a board, as in its file. The things at the bottom come first.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -177,9 +177,9 @@ impl Drawing {
         files.into_iter().for_each(|file| self.add_file(file));
     }
 
-    /// The ids of those that are only somewhere else.
-    pub fn missing_files(&self) -> impl Iterator<Item = &str> {
-        self.file_ids().filter(|id| self.file_of(id).is_none())
+    /// The ids of those that are only somewhere else, each once.
+    pub fn missing_files(&self) -> BTreeSet<&str> {
+        self.file_ids().filter(|id| self.file_of(id).is_none()).collect()
     }
 
     /// The ids of the images that are on the board, whether they are in here or somewhere else.

@@ -658,3 +658,74 @@ fn images_can_be_kept_somewhere_else() {
 fn change_text(board: &mut Board, id: &str) -> Vec<String> {
     change(board, json!({ "boxes": [{ "id": id, "text": "Something else" }] })).refused
 }
+
+/// The names of an agent are about the board that it saw, whatever has them by now.
+#[test]
+fn a_second_try_never_touches_what_somebody_else_did_since() {
+    let seen = shop();
+    let since = |seen: &Board, board: &Board, change: Value| {
+        let mut board = board.clone();
+        let done = board.change_since(seen, serde_json::from_value(change).unwrap());
+        check(board.drawing(), &board.read());
+        done.map(|outcome| (board, outcome))
+    };
+    // Somebody else's new box got the name that the agent has for its own one, and has the text of another one.
+    let mut now = seen.clone();
+    change(&mut now, json!({ "boxes": [{ "id": "x", "text": "Shed" }, { "id": "y", "text": "Pond" }] }));
+    let boxes = json!([{ "id": "b4", "text": "Lamp", "color": "red" }, { "id": "z", "text": "Pond", "color": "red" }]);
+    let all = json!({ "boxes": boxes, "arrows": [{ "from": "b1", "to": "b4" }], "remove": ["b5"] });
+    let (board, outcome) = since(&seen, &now, all).unwrap();
+    assert_eq!(outcome.names, [["b4", "b8"], ["z", "b9"]]);
+    assert_eq!(outcome.refused, ["b5 isn't there"]);
+    for id in ["b4", "b5"] {
+        assert_eq!(board.drawing().thing(id), now.drawing().thing(id), "{id} is as it was");
+    }
+    assert!(board.drawing().arrow(["b1", "b8"]).is_some());
+
+    // Nothing happens to what somebody changed, and the agent hears what is different.
+    let mut now = seen.clone();
+    edit(&mut now, |drawing| drawing.write("b1", "Our shop"));
+    edit(&mut now, |drawing| drawing.shift(&ids(["b2"]), [500., 0.]));
+    edit(&mut now, |drawing| drawing.delete(&ids(["b3"])));
+    edit(&mut now, |drawing| {
+        drawing.draw("group", Kind::Group, Rect::new([3_000., 0.], [400., 300.]));
+        drawing.write("group", "Office");
+    });
+    for (change, why) in [
+        (json!({ "boxes": [{ "id": "b1", "color": "red" }] }), "b1 says \"Our shop\" now"),
+        (
+            json!({ "boxes": [{ "id": "x", "text": "Mail server" }] }),
+            "Mail server looks different or is somewhere else now",
+        ),
+        (json!({ "remove": ["b3"] }), "b3 is gone"),
+        (json!({ "remove": ["b1>b3"] }), "b1>b3 is gone"),
+        (json!({ "boxes": [{ "id": "x", "text": "Lamp", "group": "Office" }] }), "Office is there now"),
+    ] {
+        assert_eq!(since(&seen, &now, change).map(|_| ()).unwrap_err(), [why]);
+    }
+    let mut now = seen.clone();
+    edit(&mut now, |drawing| drawing.connect("new", ["b2", "b3"]));
+    let arrows = json!({ "arrows": [{ "from": "b2", "to": "b3", "text": "mail" }] });
+    assert_eq!(since(&seen, &now, arrows).map(|_| ()).unwrap_err(), ["b2>b3 is there now"]);
+    // An arrow doesn't change the boxes that it goes to.
+    assert!(since(&seen, &now, json!({ "boxes": [{ "id": "b2", "color": "red" }] })).is_ok());
+}
+
+#[test]
+fn a_text_on_a_cleared_board_counts_once_it_says_something() {
+    let mut board = shop();
+    edit(&mut board, |drawing| drawing.delete(&ids(["b1", "b2", "b3"])));
+    for text in ["", "Pond"] {
+        board.begin("new");
+        edit(&mut board, |drawing| drawing.draw_text("new", "", [0., 0.]));
+        assert!(board.is_emptied());
+        if text.is_empty() {
+            edit(&mut board, |drawing| drawing.delete(&ids(["new"])));
+        } else {
+            let step = Typing::new("new").types(board.drawing(), text);
+            board.edit(&step);
+        }
+        board.end();
+        assert_eq!(board.is_emptied(), text.is_empty(), "{text:?}");
+    }
+}
