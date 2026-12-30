@@ -78,7 +78,7 @@ impl Drawing {
         serde_json::to_string_pretty(&self.to_value()).expect("it is always JSON")
     }
 
-    fn from_value(file: Value) -> Result<Self> {
+    pub(crate) fn from_value(file: Value) -> Result<Self> {
         let Value::Object(mut rest) = file else { return Err(Error::NotABoard) };
         let things = match rest.get_mut("elements").map(Value::take) {
             None => Vec::new(),

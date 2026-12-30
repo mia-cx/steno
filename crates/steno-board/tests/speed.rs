@@ -190,6 +190,22 @@ fn everything_at_once_answers_in_time() {
     on_all("everything in one bundle", 16., &|new| new.bundle(&all, "all"));
     on_all("everything twice", 16., &|new| drop(new.duplicate(&all, [40., 40.], "copy")));
     on_all("everything away", 16., &|new| new.delete(&all));
+    let copied = drawing.copy(&all).unwrap().unwrap();
+    slowest_of(20, "copying everything", 48., || assert!(drawing.copy(&all).unwrap().is_some()));
+    on_all("cutting everything", 96., &|new| assert!(new.cut(&all).unwrap().is_some()));
+    on_all("pasting everything", 96., &|new| assert!(new.paste(&copied, [0., 0.], "new").unwrap().len() > 400));
+    // Somebody made this one to take long: all arrows are at one box.
+    let arrow = r#"{"type":"arrow","points":[[0,0],[9,9]],"startBinding":{"elementId":"a"},"id":"#;
+    let arrows: String = (0..4_999).map(|at| format!(",{arrow}\"{at}\"}}")).collect();
+    let trap = format!(r#"{{"type":"excalidraw/clipboard","elements":[{{"type":"rectangle","id":"a"}}{arrows}]}}"#);
+    on_all("a trap with 5,000 arrows", 200., &|new| {
+        assert_eq!(new.paste(&trap, [0., 0.], "new").unwrap().len(), 5_000)
+    });
+    let mut trapped = drawing.clone();
+    trapped.paste(&trap, [0., 0.], "new").unwrap();
+    slowest_of(20, "the step of that", 100., || drop(Step::between(&drawing, &trapped)));
+    let trap = Step::between(&drawing, &trapped);
+    slowest_of(20, "that step on the board, with its arrows", 1_000., || trap.apply(&mut drawing.clone()));
     slowest_of(20, "a press on everything", 2., || drop(drawing.press([100., 45.], 4., &all, false)));
     slowest_of(20, "a box around everything", 8., || {
         assert!(drawing.select([[-900., -900.], [90_000., 90_000.]], &[], false).len() > 1_000);
