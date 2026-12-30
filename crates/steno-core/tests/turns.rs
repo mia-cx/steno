@@ -186,6 +186,17 @@ fn words_that_a_crashed_model_gives_again_come_once() {
 }
 
 #[test]
+fn a_new_word_isnt_a_repeat_when_a_crash_took_the_sound_of_the_old_one() {
+    // "two" was stored, but the crash took the last second of the sound before it was on the disk.
+    let stored = [turn(0, 0, 1.0, 1.8, "One two")];
+    let mut turns = Turns::one_person(MIC).resume(&stored, Checkpoint { moment: 0, words: 2 });
+    let mut after = Transcript::default();
+    after.apply(turns.hear_words(&[token("▁One", 1.0, 1.4), token("▁three", 9.0, 9.4)], at(12.0)));
+    after.apply(turns.finish());
+    assert_eq!(after.turns, [turn(1, 0, 9.0, 9.4, "three")]);
+}
+
+#[test]
 fn after_a_crash_a_word_that_overlaps_a_stored_turn_keeps_its_own_speaker() {
     // Bob begins while Ann's last word still sounds, and his first word waits for its Speaker when the app crashes.
     let voices = [voice(0, 0.85, 3.85), voice(0, 7.85, 8.07), voice(1, 8.07, 8.3)];

@@ -46,6 +46,8 @@ pub struct Turns {
     words_in_turns: u64,
     /// How many of the next words are in a turn already, because their audio is heard once more.
     repeats: u64,
+    /// Where the last word in a turn ends. A repeat isn't later than that.
+    last_end: u64,
     /// The turn that can still grow, and when its last word ended.
     turn: Option<(TurnId, u64)>,
     turn_count: u32,
@@ -81,6 +83,7 @@ impl Turns {
             starts: VecDeque::from([Start { moment: 0, first_word: 0 }]),
             words_in_turns: 0,
             repeats: 0,
+            last_end: 0,
             turn: None,
             turn_count: 0,
         }
@@ -118,7 +121,7 @@ impl Turns {
         self.voices.restart(moment);
         self.words_heard = moment;
         self.starts = VecDeque::from([Start { moment, first_word: 0 }]);
-        (self.words_in_turns, self.repeats) = (words, words);
+        (self.words_in_turns, self.repeats, self.last_end) = (words, words, last_end);
         self
     }
 
@@ -200,6 +203,10 @@ impl Turns {
         while let Some(word) = self.waiting.front() {
             let start = word.start;
             let is_open = self.is_open && self.waiting.len() == 1;
+            if start >= self.last_end + SILENCE {
+                // The sound of the other repeats is gone. A crash can take the last second of it, with words from there.
+                self.repeats = 0;
+            }
             if !is_open && self.repeats > 0 {
                 self.waiting.pop_front();
                 self.repeats -= 1;
@@ -245,6 +252,7 @@ impl Turns {
         if text.is_empty() {
             return;
         }
+        self.last_end = end;
         let is_same_person = std::mem::replace(&mut self.last_person, person) == person;
         if let Some((id, last_end)) = &mut self.turn {
             if is_same_person {
