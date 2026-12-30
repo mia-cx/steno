@@ -187,6 +187,11 @@ impl Step {
         Self { pieces, around, files, moved: moved(before, after), ..Self::default() }
     }
 
+    /// Everything that it adds, changes or takes away.
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &str> {
+        self.pieces.iter().filter_map(|piece| piece.before.as_ref().or(piece.after.as_ref())).map(|thing| thing.id())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.pieces.is_empty() && self.moved[1].is_empty()
     }

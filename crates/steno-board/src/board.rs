@@ -183,6 +183,38 @@ impl Board {
         self.typing.as_ref().filter(|[typing, _]| typing == id).map_or(self.drawing.words(id), |[_, before]| before)
     }
 
+    /// The same board as somebody else may see it: with other texts, and without what is in its images. `words` gets the id of a
+    /// thing and its text, as from [`Self::words`]. What the owner decided and is busy with stays, so whatever [`Self::change`]
+    /// does and says on this copy gives nothing away that isn't in the texts.
+    pub fn with_words(&self, mut words: impl FnMut(&str, &str) -> String) -> Self {
+        let mut copy = Self { removed: Vec::new(), ..self.clone() };
+        copy.drawing.drop_files();
+        for thing in self.drawing.things().filter(|thing| thing.holder().is_none()) {
+            let (id, old) = (thing.id(), self.words(thing.id()));
+            let new = if old.is_empty() { String::new() } else { words(id, old) };
+            if new != self.drawing.words(id) {
+                copy.drawing.write(id, &new);
+            }
+            if let Some([_, before]) = copy.typing.as_mut().filter(|[typing, _]| typing == id) {
+                *before = new;
+            }
+        }
+        copy
+    }
+
+    /// Takes over a step that an agent worked out on another copy, because somebody asked it to. When the owner is busy with any
+    /// of it, nothing happens, and this is false.
+    pub fn take(&mut self, step: &Step) -> bool {
+        let is_busy = step.ids().any(|id| self.is_busy(self.drawing.thing(id).and_then(Thing::holder).unwrap_or(id)));
+        if !is_busy {
+            // The owner goes on typing somewhere else.
+            let mut step = step.clone();
+            step.typing = self.typing.clone();
+            self.decide(&step, true);
+        }
+        !is_busy
+    }
+
     /// The owner holds these with the mouse, until this gets an empty list. No agent touches them meanwhile.
     pub fn hold(&mut self, ids: &[String]) {
         self.held = self.drawing.together(ids);

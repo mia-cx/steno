@@ -524,3 +524,53 @@ fn new_boxes_go_around_what_is_there() {
     assert_eq!((outcome.names.len(), outcome.refused.len()), (12, 0));
     is_tidy(board.drawing());
 }
+
+/// Somebody else sees another text for what is private. What a change of theirs says and does is about that text, so they never
+/// hear whether something with the real one is there.
+#[test]
+fn a_copy_for_somebody_else_gives_no_real_text_away() {
+    let mut board = shop();
+    edit(&mut board, |drawing| drawing.write("b1", "Pieter Jansen"));
+    edit(&mut board, |drawing| drawing.draw_image("photo", "Pieter", b"\x89PNG", [40., 40.], [2_000., 0.]).unwrap());
+    let mut typing = Typing::new("b2", "Mail server");
+    let step = typing.types(board.drawing(), "Mail 4111");
+    board.edit(&step);
+    let copy = board.with_words(|_, text| text.replace("Pieter Jansen", "[person 1]").replace("Pieter", "[person 2]"));
+    assert_eq!(copy.read().replace("[person 1]", "Pieter Jansen").replace("[person 2]", "Pieter"), board.read());
+    for all in [copy.read(), copy.drawing().file(), copy.drawing().picture(&[])] {
+        assert!(!all.contains("Pieter") && !all.contains("4111") && !all.contains("base64"), "{all}");
+    }
+    let tried = |text: &str| {
+        let mut copy = copy.clone();
+        let boxes = json!([{ "id": "x", "text": text }, { "id": text, "color": "red" }]);
+        let outcome = by(&mut copy, Agent::Asked, json!({ "boxes": boxes, "remove": [format!("{text}>b3")] }));
+        (outcome.names, outcome.refused.join("|").replace(text, "it"), copy.drawing().things().count())
+    };
+    assert_eq!(tried("Pieter Jansen"), tried("Somebody Else"));
+}
+
+#[test]
+fn a_step_from_a_copy_waits_for_what_the_owner_is_busy_with() {
+    let mut board = shop();
+    let mut copy = board.clone();
+    let change = json!({ "boxes": [{ "id": "b1", "text": "Store" }, { "id": "n", "text": "Van" }], "remove": ["b3"] });
+    let step = by(&mut copy, Agent::Asked, change).step;
+    for held in ["b1", "b3"] {
+        board.hold(&ids([held]));
+        let before = board.drawing().clone();
+        assert!(!board.take(&step) && board.drawing().is_like(&before), "{held}");
+    }
+    board.hold(&ids(["b2"]));
+    assert!(board.take(&step) && board.drawing().is_like(copy.drawing()));
+    // It counts as if the owner did it, and they can take it back.
+    let refused = change_text(&mut board, "b1");
+    assert_eq!(refused, ["b1 keeps its text, because the owner chose it"]);
+    board.edit(&step.undone());
+    assert!(
+        board.read().contains("b1| Shop\n") && board.read().contains("Stock list") && !board.read().contains("Van")
+    );
+}
+
+fn change_text(board: &mut Board, id: &str) -> Vec<String> {
+    change(board, json!({ "boxes": [{ "id": id, "text": "Something else" }] })).refused
+}

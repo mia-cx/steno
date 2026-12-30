@@ -163,6 +163,11 @@ impl Drawing {
         self.places.contains_key(id)
     }
 
+    /// Forgets the bytes of all images. Their places stay.
+    pub(crate) fn drop_files(&mut self) {
+        self.files = Arc::default();
+    }
+
     pub fn is_empty(&self) -> bool {
         self.things().next().is_none()
     }
