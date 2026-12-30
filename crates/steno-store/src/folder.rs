@@ -20,7 +20,7 @@ use std::{
 };
 
 use rusqlite::Connection;
-use tempfile::TempDir;
+use tempfile::{NamedTempFile, TempDir};
 
 use crate::{CallId, Error, Result, Store, key::Id};
 
@@ -209,26 +209,16 @@ impl Store {
     ) -> Result<bool> {
         let path = std::path::absolute(path)?;
         let folder = path.parent().ok_or(io::Error::from(io::ErrorKind::InvalidFilename))?;
-        // Its name is known before it is there, so that a kill at any moment leaves nothing that the next start doesn't find.
-        let mut name = String::new();
-        let mut result = Ok(());
-        let file = tempfile::Builder::new().prefix(TEMPORARY).make_in(folder, |path| {
-            name = path.to_str().ok_or(io::ErrorKind::InvalidFilename)?.to_owned();
-            result = self.db.execute("INSERT INTO unfinished_files (path) VALUES (?1)", [&name]).map(drop);
-            if result.is_err() {
-                return Err(io::ErrorKind::Other.into());
+        let (name, mut file) = loop {
+            let (name, file) = self.unfinished_file(folder)?;
+            // The lock says that somebody still works on it. The next start removes it when nobody does.
+            file.as_file().lock()?;
+            // Another connection can have taken it for abandoned before that.
+            if file.path().exists() {
+                self.db.execute("INSERT OR IGNORE INTO unfinished_files (path) VALUES (?1)", [&name])?;
+                break (name, file);
             }
-            let mut options = File::options();
-            // Nobody else on this Mac may read it.
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let file = options.read(true).write(true).create_new(true).open(path);
-            file.inspect_err(|_| drop(self.forget_file(&name)))
-        });
-        result?;
-        let mut file = file?;
-        // The lock says that somebody still works on it. The next start removes it when nobody does.
-        file.as_file().lock()?;
+        };
         let written = write(file.as_file_mut()).and_then(|()| Ok(file.as_file().sync_all()?));
         let result = written.and_then(|()| {
             let result = if replaces { file.persist(&path) } else { file.persist_noclobber(&path) };
@@ -242,6 +232,27 @@ impl Store {
         let is_written = result?;
         forgotten?;
         Ok(is_written)
+    }
+
+    /// Its name is known before it is there, so that a kill at any moment leaves nothing that the next start doesn't find.
+    fn unfinished_file(&self, folder: &Path) -> Result<(String, NamedTempFile)> {
+        let mut name = String::new();
+        let mut noted = Ok(());
+        let file = tempfile::Builder::new().prefix(TEMPORARY).make_in(folder, |path| {
+            name = path.to_str().ok_or(io::ErrorKind::InvalidFilename)?.to_owned();
+            noted = self.db.execute("INSERT INTO unfinished_files (path) VALUES (?1)", [&name]).map(drop);
+            if noted.is_err() {
+                return Err(io::ErrorKind::Other.into());
+            }
+            let mut options = File::options();
+            // Nobody else on this Mac may read it.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let file = options.read(true).write(true).create_new(true).open(path);
+            file.inspect_err(|_| drop(self.forget_file(&name)))
+        });
+        noted?;
+        Ok((name, file?))
     }
 
     fn forget_file(&self, name: &str) -> Result<()> {
@@ -258,16 +269,14 @@ impl Store {
         }
         for name in unfinished_files(&self.db)? {
             let path = Path::new(&name);
-            let is_abandoned = match File::open(path) {
-                Ok(file) => is_locked(&file)?,
-                // On a disk that isn't there now, it can still come back.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => path.parent().is_some_and(Path::exists),
-                Err(_) => false,
-            };
-            if is_abandoned {
-                crate::remove_if_there(path)?;
-                self.forget_file(&name)?;
+            match File::open(path) {
+                Ok(file) if is_locked(&file)? => crate::remove_if_there(path)?,
+                // Somebody can be about to make it, so nothing is removed here. On a disk that isn't there now, it can
+                // still come back.
+                Err(error) if error.kind() == io::ErrorKind::NotFound && path.parent().is_some_and(Path::exists) => {}
+                _ => continue,
             }
+            self.forget_file(&name)?;
         }
         Ok(())
     }

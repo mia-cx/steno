@@ -1,6 +1,12 @@
 mod common;
 
-use std::{fs, path::Path, thread, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
+};
 
 use common::{Keys, SECOND, day, files, turn};
 use steno_core::transcript::{SpeakerId, TurnId};
@@ -93,4 +99,30 @@ fn a_file_that_steno_did_not_write_stays() {
     let paths = [twin, last].map(|call| store.write_markdown(call, &vault, || true).unwrap().unwrap());
     assert_ne!(paths[0], paths[1]);
     assert_eq!(files(&vault).len(), 4);
+}
+
+/// Every connection that opens looks for files that nobody finished. One that is being written isn't one of those.
+#[test]
+fn a_file_is_written_while_other_connections_open() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, call) = example(folder.path());
+    let vault = folder.path().join("vault");
+    let is_over = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        for _ in 0..3 {
+            threads.spawn(|| {
+                while !is_over.load(Ordering::Relaxed) {
+                    Store::open(&folder.path().join("store"), &Keys(folder.path().join("keys"))).unwrap();
+                }
+            });
+        }
+        for number in 0..200 {
+            store.rename_call(call, &format!("Plan {number}")).unwrap();
+            let written = store.write_markdown(call, &vault, || true);
+            is_over.store(written.is_err() || number == 199, Ordering::Relaxed);
+            let text = fs::read_to_string(written.unwrap().unwrap()).unwrap();
+            assert!(text.contains(&format!("# Plan {number}\n")));
+        }
+    });
+    assert_eq!(files(&vault).len(), 1);
 }
