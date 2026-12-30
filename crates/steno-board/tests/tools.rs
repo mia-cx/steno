@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Random, add_box, check, ids};
+use common::{Random, add_box, check, ids, rect};
 use serde_json::Value;
 use steno_board::{Color, Drawing, Eraser, Fill, Kind, Look, Pen, Point, Rect, Step, Weight};
 
@@ -425,4 +425,150 @@ fn an_arrow_with_corners_from_excalidraw_goes_on_here() {
     let drawing = step(&start, |drawing| drawing.shift(&ids(["paid"]), [40., 60.]));
     check_corners(&drawing, "back", "from Excalidraw");
     assert_eq!(drawing.thing("back").unwrap().points().len(), 3);
+}
+
+/// Where the hand turned sharply, the ink cuts the corner, so the way of the hand and the ink are far apart.
+#[test]
+fn a_stroke_is_where_its_ink_is() {
+    let mut drawing = Drawing::default();
+    let mut pen = Pen::new(Weight::Medium, [0., 0.], None);
+    [[100., 0.], [100., 100.], [200., 100.]].into_iter().for_each(|to| pen.pull(to, None));
+    pen.lift(&mut drawing, "s");
+    let rubbed = |from: Point, to: Point| {
+        let mut eraser = Eraser::new(&drawing, from, 2.);
+        eraser.pull(&drawing, to);
+        !eraser.touched().is_empty()
+    };
+    let marked = |[x, y]: Point| !drawing.select([[x - 1., y - 1.], [x + 1., y + 1.]], &[], false).is_empty();
+    // On the ink, and at the corner where the hand was.
+    for (point, is_ink) in [([84.3, 55.7], true), ([100., 2.], false)] {
+        assert_eq!(drawing.hit(point, 4.).is_some(), is_ink, "a press at {point:?}");
+        assert_eq!(
+            !Eraser::new(&drawing, point, 2.).touched().is_empty(),
+            is_ink,
+            "a click of the eraser at {point:?}"
+        );
+        assert_eq!(rubbed([point[0] + 0.5, point[1] - 2.5], point), is_ink, "a pull of the eraser to {point:?}");
+        assert_eq!(marked(point), is_ink, "a box around {point:?}");
+    }
+
+    // Thick ink counts all the way to its middle, also where it lies over itself.
+    let mut drawing = Drawing::default();
+    let mut pen = Pen::new(Weight::Bold, [0., 0.], Some(1.));
+    (1..=80).for_each(|at| pen.pull([f64::from(at) / 20. * 100., f64::from(at % 2) * 3.], Some(1.)));
+    pen.pull([0., 0.], Some(1.));
+    pen.lift(&mut drawing, "thick");
+    for x in 1..40 {
+        for y in [-8., 0., 1.5, 8.] {
+            assert_eq!(drawing.hit([f64::from(x) * 10., y], 0.).map(|thing| thing.id()), Some("thick"), "{x}, {y}");
+        }
+    }
+}
+
+#[test]
+fn an_arrow_in_a_group_keeps_both_its_boxes() {
+    let mut start = shop();
+    start.bundle(&ids(["shop", "f"]), "pair");
+    let press = start.press([50., 30.], 4., &[], false);
+    assert_eq!(press.selected.len(), 2);
+    let drawing = step(&start, |drawing| drawing.shift(&press.selected, [120., 40.]));
+    assert_eq!(drawing.thing("f").unwrap().ends(), [Some("shop"), Some("bank")]);
+    // It still follows the one outside.
+    let tip = |drawing: &Drawing| *drawing.thing("f").unwrap().points().last().unwrap();
+    let after = step(&drawing, |drawing| drawing.shift(&ids(["bank"]), [0., 90.]));
+    assert_eq!(tip(&after)[1], tip(&drawing)[1] + 90.);
+    // By itself, it lets go.
+    let alone = step(&shop(), |drawing| drawing.shift(&ids(["f"]), [120., 40.]));
+    assert_eq!(alone.thing("f").unwrap().ends(), [None, None]);
+
+    // An end that is attached to nothing goes along with the group.
+    let mut start = shop();
+    start.draw_line("loose", Kind::Arrow, [[420., 100.], [420., 250.]]);
+    start.pull(&ids(["loose"]), steno_board::Grip::Point(0), [[0., 0.], [450., 30.]], Default::default());
+    start.bundle(&ids(["shop", "loose"]), "pair");
+    let drawing = step(&start, |drawing| drawing.shift(&ids(["shop", "loose"]), [30., 40.]));
+    let loose = drawing.thing("loose").unwrap();
+    assert_eq!((loose.ends(), loose.points().last()), ([Some("mail"), None], Some(&[450., 290.])));
+}
+
+#[test]
+fn an_eraser_takes_an_arrow_by_its_text() {
+    let mut drawing = shop();
+    drawing.write("e", "order\nand pay\nand wait\nand get\nit all");
+    let text = drawing.label("e").unwrap().rect();
+    let point = [text.x + text.size()[0] / 2., text.y + 25.];
+    assert_eq!(Eraser::new(&drawing, point, 2.).touched(), ["e"]);
+    let mut eraser = Eraser::new(&drawing, [point[0], -400.], 2.);
+    eraser.pull(&drawing, point);
+    assert!(eraser.touched().iter().any(|id| id == "e"));
+}
+
+#[test]
+fn an_arrow_goes_around_boxes_however_many_there_are() {
+    let mut start = Drawing::default();
+    add_box(&mut start, "a", "a", [0., 0.]);
+    add_box(&mut start, "b", "b", [1_200., 0.]);
+    for at in 0..8 {
+        add_box(&mut start, &format!("aside-{at}"), "x", [150. + f64::from(at) * 120., 90.]);
+    }
+    add_box(&mut start, "wall", "wall", [600., 0.]);
+    start.connect("e", ["a", "b"]);
+    let drawing = step(&start, |drawing| drawing.corner(&ids(["e"]), true));
+    check_corners(&drawing, "e", "many");
+    assert!(!goes_through(&drawing, "e"), "{:?}", drawing.thing("e").unwrap().points());
+
+    // One around the box that it starts at can't be in its way, and the others still are.
+    let mut start = start.clone();
+    start.draw("yard", Kind::Box, Rect::new([-60., -100.], [220., 260.]));
+    let drawing = step(&start, |drawing| drawing.corner(&ids(["e"]), true));
+    let (arrow, wall) = (drawing.thing("e").unwrap(), rect(&drawing, "wall"));
+    assert!(!arrow.outline().touches(wall), "{:?}", arrow.points());
+}
+
+#[test]
+fn an_arrow_that_was_turned_has_straight_corners() {
+    let mut start = shop();
+    start.draw_line("loose", Kind::Arrow, [[700., 0.], [900., 40.]]);
+    start.draw("x", Kind::Box, Rect::new([700., 200.], [100., 60.]));
+    let ends = |drawing: &Drawing| {
+        let outline = drawing.thing("loose").unwrap().outline();
+        [outline.points[0], *outline.points.last().unwrap()]
+    };
+    let near = |a: [Point; 2], b: [Point; 2]| (0..2).all(|at| (a[at][0] - b[at][0]).hypot(a[at][1] - b[at][1]) < 0.01);
+    let is_straight = |drawing: &Drawing| {
+        let lines = drawing.thing("loose").unwrap().outline().lines();
+        lines.into_iter().all(|[a, b]| (a[0] - b[0]).abs() < 0.01 || (a[1] - b[1]).abs() < 0.01)
+    };
+    let turned = step(&start, |drawing| drawing.turn(&ids(["loose", "x"]), 0.7));
+    let drawing = step(&turned, |drawing| drawing.corner(&ids(["loose"]), true));
+    assert!(is_straight(&drawing) && near(ends(&drawing), ends(&turned)), "{:?}", ends(&drawing));
+    // The other way around too.
+    let cornered = step(&start, |drawing| drawing.corner(&ids(["loose"]), true));
+    let drawing = step(&cornered, |drawing| drawing.turn(&ids(["loose", "x"]), 0.7));
+    assert!(is_straight(&drawing) && near(ends(&drawing), ends(&turned)), "{:?}", ends(&drawing));
+}
+
+/// Two that change places look the same, whichever of them somebody moved. Undo still knows.
+#[test]
+fn undo_of_the_order_knows_what_was_moved() {
+    use steno_board::Layer::*;
+    let start = pile();
+    for (id, layer, newer) in
+        [("a", Forward, Front), ("b", Forward, Front), ("c", Backward, Back), ("d", Backward, Back)]
+    {
+        let mut after = start.clone();
+        after.layer(&ids([id]), layer);
+        let undone = Step::between(&start, &after).undone();
+        // Somebody moved the same one again since, so that stays.
+        let mut now = after.clone();
+        now.layer(&ids([id]), newer);
+        assert_ne!(names(&now), names(&after));
+        let wanted = names(&now).join(" ");
+        undone.apply(&mut now);
+        assert_eq!(names(&now).join(" "), wanted, "{id}, {layer:?}");
+        // Nobody did, so it goes back.
+        let mut now = after.clone();
+        undone.apply(&mut now);
+        assert_eq!(names(&now), names(&start), "{id}, {layer:?}");
+    }
 }

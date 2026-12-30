@@ -151,10 +151,22 @@ impl Outline {
         self.points.windows(2).map(|pair| [pair[0], pair[1]]).chain(self.last_line())
     }
 
-    pub fn holds(&self, [x, y]: Point) -> bool {
-        let crosses =
-            |[a, b]: &[Point; 2]| (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0];
-        self.is_closed && self.lines().filter(crosses).count() % 2 == 1
+    pub fn holds(&self, point: Point) -> bool {
+        self.is_closed && self.crossed(point).count() % 2 == 1
+    }
+
+    /// The same for ink, which has no holes where it lies over itself.
+    pub(crate) fn covers(&self, point: Point) -> bool {
+        self.is_closed && self.crossed(point).sum::<i32>() != 0
+    }
+
+    /// The pieces to the right of a point, as 1 for each that goes down and -1 for each that goes up.
+    fn crossed(&self, [x, y]: Point) -> impl Iterator<Item = i32> {
+        let is_right = move |[a, b]: &[Point; 2]| {
+            (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]
+        };
+        let lines = self.lines_in(move |rect| rect.y <= y && y <= rect.bottom && x <= rect.right);
+        lines.filter(is_right).map(|[a, b]| if a[1] < b[1] { 1 } else { -1 })
     }
 
     pub fn distance_to(&self, point: Point) -> f64 {

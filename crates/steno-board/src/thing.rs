@@ -25,10 +25,11 @@ pub struct Thing {
 /// What it takes some time to read from the fields.
 #[derive(Debug, Default)]
 struct Drawn {
+    kind: OnceLock<Kind>,
     points: OnceLock<Vec<Point>>,
     outline: OnceLock<Outline>,
     bounds: OnceLock<Rect>,
-    ink: OnceLock<Vec<Point>>,
+    ink: OnceLock<Outline>,
 }
 
 /// Whoever takes a copy wants to change something, so it starts without what was worked out.
@@ -153,7 +154,7 @@ impl Thing {
     }
 
     pub fn kind(&self) -> Kind {
-        match self.text_of("type") {
+        *self.drawn.kind.get_or_init(|| match self.text_of("type") {
             "rectangle" | "stickynote" => Kind::Box,
             "ellipse" => Kind::Ellipse,
             "diamond" => Kind::Diamond,
@@ -164,7 +165,7 @@ impl Thing {
             "image" => Kind::Picture,
             "frame" | "magicframe" => Kind::Group,
             _ => Kind::Other,
-        }
+        })
     }
 
     /// A field of the file.
@@ -309,10 +310,25 @@ impl Thing {
         self.set("points", points.collect::<Vec<_>>());
     }
 
-    /// How far its line reaches to both sides.
-    pub(crate) fn reach(&self) -> f64 {
+    /// Whether it comes this near to a straight line. Its inside only counts where that `is_whole`, but ink always does.
+    pub(crate) fn is_touched(&self, line: [Point; 2], near: f64, is_whole: impl Fn() -> bool) -> bool {
         let width = self.number_of("strokeWidth");
-        if self.kind() == Kind::Stroke { width * 2.1 } else { width / 2. }
+        let is_ink = self.kind() == Kind::Stroke;
+        // The ink reaches at most this far from where the hand was, and only its own edge says where it is.
+        let [most, near] = if is_ink { [near + width * 4.25 + 3., near] } else { [near + width / 2.; 2] };
+        let way = Rect::new(line[0], [0., 0.]).with(Rect::new(line[1], [0., 0.]));
+        way.wider(most + 0.5).overlaps(self.bounds())
+            && (self.outline().holds(line[1]) && is_whole()
+                || is_ink && self.edge().covers(line[1])
+                || self.edge().is_near(line, near))
+    }
+
+    /// Has the angle in its points from now on, so that they are where they are seen.
+    pub(crate) fn lay_flat(&mut self) {
+        let (angle, middle) = (self.angle(), self.rect().middle());
+        let points: Vec<_> = self.points().iter().map(|point| turn(*point, angle, middle)).collect();
+        self.set_angle(0.);
+        self.set_points(&points);
     }
 
     /// Whether its corners are round.
@@ -327,10 +343,15 @@ impl Thing {
 
     /// The edge of the ink of a stroke, to be filled with its color. Its corners are meant to be round, see [`round`](crate::round).
     pub fn ink(&self) -> &[Point] {
+        if self.kind() == Kind::Stroke { &self.edge().points } else { &[] }
+    }
+
+    /// The edge of what is painted, where a hand touches it. Of a stroke it is the ink, and that is not where the hand was.
+    pub(crate) fn edge(&self) -> &Outline {
+        if self.kind() != Kind::Stroke {
+            return self.outline();
+        }
         self.drawn.ink.get_or_init(|| {
-            if self.kind() != Kind::Stroke {
-                return Vec::new();
-            }
             let numbers = |field: &str| self.get(field).and_then(Value::as_array).into_iter().flatten();
             let is_measured = self.get("simulatePressure") == Some(&Value::Bool(false));
             let pressures = numbers("pressures").filter(|_| is_measured).filter_map(Value::as_f64).collect::<Vec<_>>();
@@ -340,7 +361,7 @@ impl Thing {
             let size = self.number_of("strokeWidth") * if varies { 4.25 } else { 2.8 };
             let behind = options.and_then(|options| options["streamline"].as_f64()).unwrap_or(ink::BEHIND);
             let edge = ink::edge(self.points(), &pressures, Nib { size, behind, varies });
-            Outline::new(edge, true).turned(self.angle(), self.rect().middle()).points
+            Outline::new(edge, true).turned(self.angle(), self.rect().middle())
         })
     }
 

@@ -558,13 +558,15 @@ impl Drawing {
             points
         } else {
             let own = bound.into_iter().flatten().map(Thing::bounds);
-            let between = Rect::around([start, stop]).unwrap_or_default().wider(2. * AROUND);
+            // Nobody gets around a box from the inside.
+            let is_around = |rect: Rect| rect.wider(1.).has(start) || rect.wider(1.).has(stop);
+            let ends = arrow.ends();
             let others = self.things().filter(|thing| {
-                let is_box = thing.kind().is_shape() || thing.kind() == Kind::Picture;
-                is_box && !arrow.ends().contains(&Some(thing.id())) && between.overlaps(thing.bounds())
+                let kind = thing.kind();
+                (kind.is_shape() || kind == Kind::Picture) && !ends.contains(&Some(thing.id()))
             });
-            let boxes: Vec<_> = own.chain(others.map(Thing::bounds).take(6)).collect();
-            corners::way([start, stop], [leaves, arrives], &boxes)
+            let others = others.map(Thing::bounds).filter(|rect| !is_around(*rect)).collect();
+            corners::way([start, stop], [leaves, arrives], own.collect(), others)
         };
         self.change(id, |arrow| {
             for (field, part) in ["startBinding", "endBinding"].into_iter().zip([start_part, stop_part]) {

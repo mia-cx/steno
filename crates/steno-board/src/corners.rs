@@ -15,24 +15,41 @@ const CORNER: f64 = 60.;
 pub(crate) type Way = usize;
 pub(crate) const WAYS: [Point; 4] = [[1., 0.], [0., 1.], [-1., 0.], [0., -1.]];
 
-/// The corners from one point to another, both included. It starts and ends straight away from its boxes, and goes around those
-/// and whatever else is in between.
-pub(crate) fn way([from, to]: [Point; 2], [leaves, arrives]: [Way; 2], boxes: &[Rect]) -> Vec<Point> {
+/// So many boxes are enough to go around. With more, it takes too long to find a way.
+const MOST: usize = 16;
+
+/// The corners from one point to another, both included. It starts and ends straight away from its `own` boxes, and goes around
+/// those and `others`.
+pub(crate) fn way(ends: [Point; 2], ways: [Way; 2], own: Vec<Rect>, mut others: Vec<Rect>) -> Vec<Point> {
+    let mut boxes = own;
+    let mut best = None;
+    // Most of the others are never in the way. So it only looks again with those that it ran through.
+    while let Some(points) = around(ends, ways, &boxes) {
+        let runs_through =
+            |rect: &mut Rect| points.windows(2).any(|part| line(part[0], part[1]).overlaps_strictly(*rect));
+        let hit: Vec<_> = others.extract_if(.., runs_through).collect();
+        best = Some(points);
+        if hit.is_empty() || boxes.len() + hit.len() > MOST {
+            break;
+        }
+        boxes.extend(hit);
+    }
+    // Without a way around everything, it runs through what is left.
+    best.or_else(|| around(ends, ways, &[])).unwrap_or(ends.into())
+}
+
+fn around([from, to]: [Point; 2], [leaves, arrives]: [Way; 2], boxes: &[Rect]) -> Option<Vec<Point>> {
     // Both ends go straight for a bit, so that the tip of the arrow has room. In a narrow place there is less.
-    let find = |boxes: &[Rect]| {
-        [NEAR, NEAR / 2., 0.].into_iter().find_map(|room| {
-            let off = |end: Point, way: Way| [end[0] + WAYS[way][0] * room, end[1] + WAYS[way][1] * room];
-            let (start, stop) = (off(from, leaves), off(to, arrives));
-            let is_free = |a, b| boxes.iter().all(|rect| !line(a, b).overlaps_strictly(rect.wider(1.)));
-            if room > 0. && !(is_free(from, start) && is_free(stop, to)) {
-                return None;
-            }
-            let between = find([start, stop], [leaves, arrives], boxes)?;
-            Some(straightened([from].into_iter().chain(between).chain([to]).collect()))
-        })
-    };
-    // Without a way around everything, it only has to go around nothing.
-    find(boxes).or_else(|| find(&[])).unwrap_or(vec![from, to])
+    [NEAR, NEAR / 2., 0.].into_iter().find_map(|room| {
+        let off = |end: Point, way: Way| [end[0] + WAYS[way][0] * room, end[1] + WAYS[way][1] * room];
+        let (start, stop) = (off(from, leaves), off(to, arrives));
+        let is_free = |a, b| boxes.iter().all(|rect| !line(a, b).overlaps_strictly(rect.wider(1.)));
+        if room > 0. && !(is_free(from, start) && is_free(stop, to)) {
+            return None;
+        }
+        let between = find([start, stop], [leaves, arrives], boxes)?;
+        Some(straightened([from].into_iter().chain(between).chain([to]).collect()))
+    })
 }
 
 fn line(a: Point, b: Point) -> Rect {

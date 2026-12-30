@@ -54,7 +54,8 @@ struct Layered {
 /// So many of the things below one are enough to find its place again when some of those are gone.
 const BELOW: usize = 8;
 
-/// What has to move to get from one order to the other. As few as possible, because the others were in nobody's hand.
+/// What has to move to get from one order to the other. As few as possible, because the others were in nobody's hand. When two
+/// change places, the one that is still the very same thing stays.
 fn moved<'a>(before: &'a Drawing, after: &'a Drawing) -> [Vec<Layered>; 2] {
     let both = |of: &'a Drawing, other: &Drawing| -> Vec<&'a str> {
         of.things().map(Thing::id).filter(|id| other.thing(id).is_some()).collect()
@@ -63,6 +64,19 @@ fn moved<'a>(before: &'a Drawing, after: &'a Drawing) -> [Vec<Layered>; 2] {
     if old == new {
         return Default::default();
     }
+    // How many of the untouched ones lie below each of the others. Where that changed, it was moved.
+    let is_same =
+        |id: &str| before.shared_thing(id).zip(after.shared_thing(id)).is_some_and(|(a, b)| Arc::ptr_eq(a, b));
+    let gaps = |order: &[&'a str]| -> HashMap<&'a str, usize> {
+        let mut below = 0;
+        let count = |id: &&'a str| {
+            below += usize::from(is_same(id));
+            (*id, below)
+        };
+        order.iter().map(count).collect()
+    };
+    let (old_gaps, new_gaps) = (gaps(&old), gaps(&new));
+    let new: Vec<_> = new.into_iter().filter(|id| old_gaps[id] == new_gaps[id]).collect();
     let places: HashMap<_, _> = old.iter().enumerate().map(|(at, id)| (*id, at)).collect();
     // The longest part that is still in the same order.
     let mut ends: Vec<usize> = Vec::new();

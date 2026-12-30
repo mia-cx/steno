@@ -273,7 +273,7 @@ impl Drawing {
         self.things().filter(goes_along).map(|thing| thing.id().to_owned()).collect()
     }
 
-    /// Moves things. Their arrows stay attached, and an arrow that is moved by itself comes loose.
+    /// Moves things. Their arrows stay attached, and only an arrow that is moved by itself comes loose.
     pub fn shift(&mut self, ids: &[String], by: Point) {
         let all = self.together(ids);
         let has = |id: &str| all.iter().any(|other| other == id);
@@ -281,7 +281,7 @@ impl Drawing {
         let (mut led, mut whole) = (Vec::new(), Vec::new());
         for id in &all {
             let Some(thing) = self.thing(id) else { continue };
-            if is_led(thing) && !ids.contains(id) {
+            if is_led(thing) && all.len() > 1 {
                 led.push(id.clone())
             } else {
                 whole.push(id.clone())
@@ -310,7 +310,23 @@ impl Drawing {
                 self.change(&label, |label| label.shift(by));
             }
         }
-        led.iter().for_each(|id| self.lead(id));
+        for id in &led {
+            // An end that is attached to nothing goes along.
+            if has(id) {
+                self.change(id, |arrow| {
+                    arrow.lay_flat();
+                    let mut points = arrow.points().to_vec();
+                    let last = points.len().saturating_sub(1);
+                    for (at, end) in [0, last].into_iter().zip(arrow.ends()) {
+                        if let Some(point) = points.get_mut(at).filter(|_| end.is_none()) {
+                            *point = [point[0] + by[0], point[1] + by[1]];
+                        }
+                    }
+                    arrow.set_points(&points);
+                });
+            }
+            self.lead(id);
+        }
         for id in &all {
             if self.thing(id).and_then(Thing::group).is_none_or(|group| !has(group)) {
                 self.join(id);
@@ -402,7 +418,15 @@ impl Drawing {
             self.change(id, |thing| {
                 thing.shift([new[0] - old[0], new[1] - old[1]]);
                 thing.set_angle(angle);
+                // Its pieces go straight across and down again, between the same two ends.
+                if thing.has_corners() {
+                    thing.lay_flat();
+                    thing.set("fixedSegments", Value::Null);
+                }
             });
+            if self.thing(id).is_some_and(Thing::has_corners) {
+                self.lead(id);
+            }
         }
         ids.iter().for_each(|id| self.settle(id));
     }
@@ -547,13 +571,13 @@ impl Drawing {
     /// Lets arrows go only straight across and down, or straight to where they point again.
     pub fn corner(&mut self, ids: &[String], has_corners: bool) {
         for id in ids {
-            let Some(arrow) =
-                self.thing(id).filter(|thing| thing.kind() == Kind::Arrow && thing.has_corners() != has_corners)
-            else {
+            let is_other = |thing: &&Thing| thing.kind() == Kind::Arrow && thing.has_corners() != has_corners;
+            if self.thing(id).filter(is_other).is_none() {
                 continue;
-            };
-            let ends = [arrow.points().first().copied(), arrow.points().last().copied()].map(Option::unwrap_or_default);
+            }
             self.change(id, |arrow| {
+                arrow.lay_flat();
+                let ends = [arrow.points().first(), arrow.points().last()].map(|end| end.copied().unwrap_or_default());
                 arrow.set("elbowed", has_corners);
                 arrow.set_points(&ends);
                 if has_corners {

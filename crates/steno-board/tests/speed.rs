@@ -98,14 +98,20 @@ fn strokes_with_thousands_of_points_answer_in_time() {
     let start = Instant::now();
     assert!(drawing.hit([-90_000., 0.], 4.).is_none());
     println!("the first hit of all: {:.2} ms", start.elapsed().as_secs_f64() * 1_000.);
-    drawing.things().for_each(|thing| assert!(!thing.outline().points.is_empty()));
-    slowest("a hit among strokes", 2., || assert!(drawing.hit([2_000., 90_000.], 4.).is_none()));
+    // The window has drawn them all by now.
+    drawing.things().for_each(|thing| assert_eq!(thing.ink().is_empty(), thing.kind() != Kind::Stroke));
+    let mut hits = 0;
+    slowest("a hit among strokes", 2., || {
+        let point = [random.below(4_000) as f64, random.below(2_000) as f64];
+        hits += usize::from(drawing.hit(point, 4.).is_some_and(|thing| thing.kind() == Kind::Stroke));
+    });
+    assert!(hits > 20, "{hits}");
     let one = ids(["stroke-100"]);
     let mut moved = drawing.clone();
     slowest("a move of a stroke", 2., || {
         moved = drawing.clone();
         moved.shift(&one, [10., 10.]);
-        assert!(moved.hit([-90_000., 0.], 4.).is_none());
+        assert!(moved.thing("stroke-100").unwrap().ink().len() > 100);
     });
     slowest("the step of a stroke", 2., || assert!(!Step::between(&drawing, &moved).is_empty()));
     let mut eraser = Eraser::new(&drawing, [0., 0.], 8.);

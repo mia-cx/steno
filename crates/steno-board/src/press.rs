@@ -31,28 +31,24 @@ impl Drawing {
     /// Whether a point is on something: on its line, or inside when that is painted or has a text. The empty middle of a shape
     /// is empty board. `near` is how far next to a line still counts.
     pub fn is_on(&self, thing: &Thing, point: Point, near: f64) -> bool {
-        let near = near + thing.reach();
-        let is_arrow = thing.kind() == Kind::Arrow;
-        if is_arrow && self.label(thing.id()).is_some_and(|label| label.rect().has(point)) {
-            return true;
-        }
-        if !thing.bounds().wider(near).has(point) {
-            return false;
-        }
-        self.is_in(thing, point) || thing.outline().is_near([point, point], near)
+        self.is_touched(thing, [point, point], near)
     }
 
-    /// Whether a point is inside something that is painted or has a text.
-    fn is_in(&self, thing: &Thing, point: Point) -> bool {
-        let is_whole = match thing.kind() {
+    /// Whether a straight pull comes this near to a thing or to its text.
+    fn is_touched(&self, thing: &Thing, line: [Point; 2], near: f64) -> bool {
+        // The text in a box is inside of that anyway.
+        let label = Some(thing).filter(|thing| thing.kind() == Kind::Arrow).and_then(|thing| self.label(thing.id()));
+        if label.is_some_and(|label| label.is_touched(line, near, || true)) {
+            return true;
+        }
+        let is_whole = || match thing.kind() {
             Kind::Text | Kind::Picture | Kind::Other => true,
             Kind::Group | Kind::Arrow => false,
             _ => thing.is_filled() || self.label(thing.id()).is_some(),
         };
-        is_whole && thing.outline().holds(point)
+        thing.is_touched(line, near, is_whole)
     }
 
-    /// What can be selected, from the top. A text in something stands for that.
     fn choices(&self) -> impl DoubleEndedIterator<Item = &Thing> {
         self.things().filter(|thing| !thing.is_locked() && thing.holder().is_none())
     }
@@ -97,9 +93,10 @@ impl Drawing {
     pub fn select(&self, [from, to]: [Point; 2], selected: &[String], shift: bool) -> Vec<String> {
         let rect = Rect::new(from, [0., 0.]).with(Rect::new(to, [0., 0.]));
         let touches = |thing: &&Thing| {
-            let outline = thing.outline();
+            let edge = thing.edge();
             let is_whole = thing.is_filled() || matches!(thing.kind(), Kind::Text | Kind::Picture | Kind::Other);
-            outline.touches(rect) || is_whole && outline.holds(rect.middle())
+            let is_ink = thing.kind() == Kind::Stroke && edge.covers(rect.middle());
+            edge.touches(rect) || is_ink || is_whole && thing.outline().holds(rect.middle())
         };
         let touched = self.choices().filter(touches).map(|thing| thing.id().to_owned());
         let mut all = if shift { selected.to_vec() } else { Vec::new() };
@@ -166,7 +163,7 @@ impl Eraser {
         let mut eraser =
             Self { size, start: at, last: at, has_moved: false, touched: Vec::new(), known: HashSet::new() };
         // A click only takes the topmost thing.
-        let mut under = drawing.choices().rev().filter(|thing| eraser.is_on(drawing, thing, [at, at]));
+        let mut under = drawing.choices().rev().filter(|thing| drawing.is_touched(thing, [at, at], size));
         eraser.touched = under.next().map(|thing| thing.id().to_owned()).into_iter().collect();
         eraser.known.extend(eraser.touched.iter().cloned());
         eraser
@@ -183,7 +180,7 @@ impl Eraser {
         // All the way from the last place, so that a fast hand leaves nothing out.
         let line = [std::mem::replace(&mut self.last, to), to];
         for thing in drawing.choices().filter(|thing| thing.kind() != Kind::Group) {
-            if !self.known.contains(thing.id()) && self.is_on(drawing, thing, line) {
+            if !self.known.contains(thing.id()) && drawing.is_touched(thing, line, self.size) {
                 self.known.insert(thing.id().to_owned());
                 self.touched.push(thing.id().to_owned());
             }
@@ -192,17 +189,5 @@ impl Eraser {
 
     pub fn touched(&self) -> &[String] {
         &self.touched
-    }
-
-    fn is_on(&self, drawing: &Drawing, thing: &Thing, line: [Point; 2]) -> bool {
-        let near = self.size + thing.reach();
-        let way = Rect::new(line[0], [0., 0.]).with(Rect::new(line[1], [0., 0.])).wider(near);
-        // The text in a box is inside of that anyway.
-        let label = Some(thing).filter(|thing| thing.kind() == Kind::Arrow).and_then(|thing| drawing.label(thing.id()));
-        if label.is_some_and(|label| label.rect().box_outline().is_near(line, self.size)) {
-            return true;
-        }
-        way.overlaps(thing.bounds().wider(0.5))
-            && (thing.outline().is_near(line, near) || drawing.is_in(thing, line[1]))
     }
 }
