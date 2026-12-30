@@ -15,7 +15,7 @@ pub use log::Log;
 pub use world::{Chore, Folders, Update, World};
 
 use crate::{
-    models,
+    models::{self, Package},
     state::{
         Action, AppRule, AppSwitch, Deleted, Entry, Export, Kind, Mode, ModelTrouble, Now, Pairs, Permission, State,
         Switch, Trouble,
@@ -43,14 +43,8 @@ use steno_mac::{
     microphone::{self, Loudness},
     permissions::{Control, Microphone, Permissions},
 };
-use steno_speech::ModelFile;
 use steno_store::{Audio, Dictation, DictationId, Error, KeyStore, Recorder, Store};
 
-/// The model that Talk hears with, and its files.
-pub const SPEECH_MODEL: &str = "Nemotron Labs Unified 0.6B";
-/// The one that is part of macOS.
-const CLEANING_MODEL: &str = "Apple On-Device";
-const SPEECH_FILES: &[ModelFile] = &[ModelFile::WORDS, ModelFile::VOICE];
 /// A longer gap in the sound is this long for the models, and as long as it was in the recording.
 const GAP: u64 = SAMPLE_RATE as u64;
 /// What couldn't be cleared or saved gets another try after this long.
@@ -120,8 +114,10 @@ pub enum Input {
     },
 
     Permissions(Permissions),
+    /// From the download with this number.
     Download {
-        model: String,
+        number: u64,
+        package: Package,
         progress: Progress,
     },
     /// How many bytes the store takes, after something slow was done with it.
@@ -166,12 +162,15 @@ pub struct Engine<W> {
     unfinished: VecDeque<DictationId>,
     recovery: Option<Recovery>,
     /// Dictations whose text misses a part. The next start tries those again.
-    incomplete: BTreeSet<i64>,
+    /// Each has the number of words that were heard in the fullest of its texts so far.
+    incomplete: BTreeMap<i64, usize>,
     /// The dictation that the microphone records now.
     recording: Option<Id>,
     /// Until when Steno may still finish what it does before it quits.
     leaves_by: Option<Duration>,
     clear_at: Duration,
+    /// The number of the last download, or of the stop after it.
+    downloads: u64,
     /// Entries on Home that aren't in the store yet, and when to try again.
     unsaved: BTreeSet<u64>,
     save_at: Duration,
@@ -186,7 +185,7 @@ struct Row {
     cleans: bool,
 }
 
-const INCOMPLETE: &str = "incomplete dictations";
+const INCOMPLETE: &str = "texts that miss a part";
 /// Entries on Home that the store doesn't know at all are numbered down from the last number.
 const UNSAVED: u64 = u64::MAX / 2;
 
@@ -217,8 +216,6 @@ pub fn new_installation(memory: u64) -> State {
     let mut state = State {
         memory,
         later: [Mode::Call, Mode::Tab].into(),
-        usable: Some([SPEECH_MODEL, CLEANING_MODEL].map(String::from).into()),
-        downloaded: [CLEANING_MODEL.into()].into(),
         modes: [(Mode::Talk, Now::NoModel)].into(),
         ..State::default()
     };
@@ -247,10 +244,11 @@ impl<W: World> Engine<W> {
             is_speech_loaded: false,
             unfinished: VecDeque::new(),
             recovery: None,
-            incomplete: BTreeSet::new(),
+            incomplete: BTreeMap::new(),
             recording: None,
             leaves_by: None,
             clear_at: Duration::ZERO,
+            downloads: 0,
             unsaved: BTreeSet::new(),
             save_at: Duration::ZERO,
         }
@@ -267,7 +265,7 @@ impl<W: World> Engine<W> {
         self.world.wake_cleaner();
         self.look_for_speech();
         if !self.has_speech {
-            self.download();
+            self.download(Package::Speech);
         }
         self.turn_talk(now);
         self.settle(now);
@@ -362,7 +360,11 @@ impl<W: World> Engine<W> {
                 self.state.granted = granted;
                 self.is_changed = true;
             }
-            Input::Download { model, progress } => self.downloaded(model, progress, now),
+            // Only the last one counts, because one that was stopped still has something to say.
+            Input::Download { number, package, progress } if number == self.downloads => {
+                self.downloaded(package, progress, now);
+            }
+            Input::Download { .. } => {}
             Input::Stored { bytes, trouble } => {
                 self.state.stored_bytes = bytes;
                 self.is_changed = true;
@@ -543,7 +545,7 @@ impl<W: World> Engine<W> {
             FindPlace { id } => self.world.find_place(id),
             Save { id, raw, cleaned, is_whole } => {
                 let saved = self.rows.get(&id).and_then(|row| row.saved).filter(|_| !is_whole);
-                saved.into_iter().for_each(|saved| self.set_incomplete(saved, true));
+                saved.into_iter().for_each(|saved| self.set_incomplete(saved, Some(count_words(&raw))));
                 return self.keep(id, raw, cleaned, now);
             }
             Keep { id } => {
@@ -790,12 +792,15 @@ impl<W: World> Engine<W> {
                     return;
                 }
             }
-            Action::StopDownload(_) => self.world.stop_download(),
+            Action::StopDownload(_) => {
+                self.downloads += 1;
+                self.world.stop_download();
+            }
             Action::Set(Switch::LaunchAtLogin, is_on) => self.world.launch_at_login(*is_on),
             _ => {}
         }
-        let (is_talk, is_download) =
-            (matches!(action, Action::Set(Switch::Mode(Mode::Talk), _)), matches!(action, Action::Download(_)));
+        let is_talk = matches!(action, Action::Set(Switch::Mode(Mode::Talk), _));
+        let to_download = if let Action::Download(package) = &action { Some(*package) } else { None };
         let is_keep = matches!(action, Action::Keep(..));
         let is_deleting = matches!(action, Action::DeleteEntry(_) | Action::DeleteApp(_));
         let is_undo = matches!(action, Action::Undo);
@@ -811,8 +816,8 @@ impl<W: World> Engine<W> {
         if is_talk {
             self.turn_talk(now);
         }
-        if is_download {
-            self.download();
+        if let Some(package) = to_download {
+            self.download(package);
         }
         if is_keep {
             self.clear_at = now;
@@ -840,7 +845,7 @@ impl<W: World> Engine<W> {
         };
         let running: Vec<_> = self.rows.values().filter_map(|row| row.saved).collect();
         let is_unfinished = |dictation: &&Dictation| {
-            let is_open = dictation.raw.is_empty() || self.incomplete.contains(&dictation.id.0);
+            let is_open = dictation.raw.is_empty() || self.incomplete.contains_key(&dictation.id.0);
             is_alone && is_open && dictation.memo.is_none() && !running.contains(&dictation.id)
         };
         self.unfinished = dictations.iter().filter(is_unfinished).map(|dictation| dictation.id).collect();
@@ -879,11 +884,13 @@ impl<W: World> Engine<W> {
         Ok(())
     }
 
-    /// Remembers whether the text of this dictation misses a part.
-    fn set_incomplete(&mut self, dictation: DictationId, is_incomplete: bool) {
-        let has_changed =
-            if is_incomplete { self.incomplete.insert(dictation.0) } else { self.incomplete.remove(&dictation.0) };
-        if has_changed
+    /// Remembers that the text of this dictation misses a part, and how many words were heard. With `None` it is whole.
+    fn set_incomplete(&mut self, dictation: DictationId, heard: Option<usize>) {
+        let before = match heard {
+            Some(heard) => self.incomplete.insert(dictation.0, heard),
+            None => self.incomplete.remove(&dictation.0),
+        };
+        if before != heard
             && let Some(Err(error)) = self.store.as_ref().map(|store| store.set_setting(INCOMPLETE, &self.incomplete))
         {
             self.folders.log.write(&format!("nobody remembers that a text misses a part: {error}"));
@@ -967,36 +974,37 @@ impl<W: World> Engine<W> {
     }
 
     fn look_for_speech(&mut self) {
-        self.has_speech = SPEECH_FILES.iter().all(|file| self.folders.models.join(file.name).exists());
+        self.has_speech = Package::Speech.files().iter().all(|file| self.folders.models.join(file.name).exists());
         if self.has_speech {
-            self.state.downloaded.insert(SPEECH_MODEL.into());
+            self.state.downloaded.insert(Package::Speech);
         }
         self.is_changed = true;
     }
 
-    fn download(&mut self) {
-        self.state.apply(Action::Download(SPEECH_MODEL.into()));
-        self.world.download(SPEECH_FILES, self.folders.models.clone(), SPEECH_MODEL.into());
+    fn download(&mut self, package: Package) {
+        self.downloads += 1;
+        self.state.apply(Action::Download(package));
+        self.world.download(self.downloads, package, self.folders.models.clone());
     }
 
-    fn downloaded(&mut self, model: String, progress: Progress, now: Duration) {
+    fn downloaded(&mut self, package: Package, progress: Progress, now: Duration) {
         self.is_changed = true;
         match progress {
             Progress::Bytes(bytes) => {
-                let all: u64 = SPEECH_FILES.iter().map(|file| file.bytes).sum();
-                if let Some(done) = self.state.downloading.get_mut(&model) {
+                let all: u64 = package.files().iter().map(|file| file.bytes).sum();
+                if let Some(done) = self.state.downloading.get_mut(&package) {
                     *done = bytes as f32 / all as f32;
                 }
             }
             Progress::Done => {
-                self.state.downloading.remove(&model);
+                self.state.downloading.remove(&package);
                 self.look_for_speech();
                 self.turn_talk(now);
             }
             Progress::Failed(reason) => {
                 self.folders.log.write(&format!("the download stopped: {reason}"));
-                if self.state.downloading.remove(&model).is_some() {
-                    self.state.download_failed.insert(model);
+                if self.state.downloading.remove(&package).is_some() {
+                    self.state.download_failed.insert(package);
                 }
             }
         }
@@ -1013,6 +1021,10 @@ impl Sound {
         let was_failing = std::mem::replace(&mut self.is_failing, result.is_err());
         result.err().filter(|_| !was_failing)
     }
+}
+
+fn count_words(text: &str) -> usize {
+    text.split_whitespace().count()
 }
 
 /// What an error of the store means to the owner.

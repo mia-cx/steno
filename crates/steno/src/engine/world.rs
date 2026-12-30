@@ -1,9 +1,11 @@
 //! Everything outside the Engine: the microphone, the models, other apps and the window.
 use super::{Input, log::Log};
-use crate::state::{AppRule, Permission, State};
+use crate::{
+    models::Package,
+    state::{AppRule, Permission, State},
+};
 use std::path::{Path, PathBuf};
 use steno_core::talk::{Bar, Id};
-use steno_speech::ModelFile;
 
 /// Work for a thread of its own. What it gives comes back as input.
 pub type Chore = Box<dyn FnOnce() -> Option<Input> + Send>;
@@ -51,8 +53,8 @@ pub trait World {
     fn watch_field(&mut self, id: Id);
     fn stop_watching(&mut self);
 
-    /// Gives [`Input::Download`].
-    fn download(&mut self, files: &'static [ModelFile], folder: PathBuf, model: String);
+    /// Gives [`Input::Download`] with the same number. When an earlier download still ends, this one waits for that.
+    fn download(&mut self, number: u64, package: Package, folder: PathBuf);
     fn stop_download(&mut self);
 
     fn ask_for(&mut self, permission: Permission);

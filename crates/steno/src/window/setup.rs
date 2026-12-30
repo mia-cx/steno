@@ -2,7 +2,7 @@
 use super::Main;
 use crate::{
     look::{Look, push, symbol},
-    models::Job,
+    models::Package,
     state::{Action, Mode, Permission, State},
 };
 use gpui_kit::{
@@ -67,29 +67,31 @@ impl Main {
 
     fn speech_model(&self, state: &State) -> AnyElement {
         let look = self.look;
-        let Some(name) = state.chosen.get(&Job::TalkSpeech) else { return div().into_any_element() };
-        let has_failed = state.download_failed.contains(name);
+        let (package, name) = (Package::Speech, Package::Speech.model());
+        let has_failed = state.download_failed.contains(&package);
         let (icon, tint, detail) = match () {
-            () if state.downloaded.contains(name) => ("checkmark.circle.fill", look.green, "Ready"),
-            () if state.downloading.contains_key(name) => ("arrow.down.circle.fill", look.accent_ink, "Downloading"),
+            () if state.downloaded.contains(&package) => ("checkmark.circle.fill", look.green, "Ready"),
+            () if state.downloading.contains_key(&package) => {
+                ("arrow.down.circle.fill", look.accent_ink, "Downloading")
+            }
             () if has_failed => ("exclamationmark.circle.fill", look.secondary, "The download stopped"),
             () => ("arrow.down.circle", look.secondary, "Not downloaded"),
         };
-        let control = if let Some(done) = state.downloading.get(name) {
-            Some(self.downloading(name, *done).into_any_element())
-        } else if state.downloaded.contains(name) {
+        let control = if let Some(done) = state.downloading.get(&package) {
+            Some(self.downloading(package, *done).into_any_element())
+        } else if state.downloaded.contains(&package) {
             None
         } else {
             let label = if has_failed { "Try Again" } else { "Download" };
             let button = push("download", label).primary().accessibility_label(format!("{label}: {name}"));
-            Some(button.on_click(self.sends(Action::Download(name.clone()))).into_any_element())
+            Some(button.on_click(self.sends(Action::Download(package))).into_any_element())
         };
         div()
             .flex()
             .items_center()
             .gap(px(14.))
             .child(symbol(icon, 18., tint))
-            .child(look.row(name.clone(), detail, control).flex_1())
+            .child(look.row(name, detail, control).flex_1())
             .into_any_element()
     }
 

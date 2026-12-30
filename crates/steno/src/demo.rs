@@ -1,7 +1,7 @@
 //! Made-up data and answers, to look at the app without its Engine. Nothing here touches the Mac.
 use crate::{
-    engine::{SPEECH_MODEL, new_installation},
-    models,
+    engine::new_installation,
+    models::{self, Package},
     state::*,
 };
 use gpui_kit::{App, Entity};
@@ -128,8 +128,7 @@ pub fn state() -> State {
         ].into(),
         deleted: None,
         memory: 16,
-        downloaded: chosen.values().cloned().collect(),
-        downloading: [("Cohere Transcribe 2.0 Nano".to_string(), 0.42)].into(),
+        downloaded: [Package::Speech].into(),
         chosen,
         server: Server::Automatic,
         about_me: "I write short messages, in Dutch with friends and in English at work.".into(),
@@ -140,11 +139,10 @@ pub fn state() -> State {
     }
 }
 
-/// A new installation: nothing allowed, said or saved yet.
-/// While the speech model comes in.
+/// A new installation, while the speech model comes in.
 pub fn first_start() -> State {
     let mut state = new_installation(24);
-    state.downloading.insert(SPEECH_MODEL.into(), 0.4);
+    state.downloading.insert(Package::Speech, 0.4);
     state
 }
 
@@ -180,20 +178,20 @@ pub fn answer(state: &Entity<State>, shown: &Entity<Shown>, action: Action, cx: 
         state.apply(action.clone());
         cx.notify();
     });
-    if let Action::Download(model) = action {
+    if let Action::Download(package) = action {
         let state = state.downgrade();
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
                 let running = state.update(cx, |state, cx| {
                     cx.notify();
-                    let Some(done) = state.downloading.get_mut(&model) else { return false };
+                    let Some(done) = state.downloading.get_mut(&package) else { return false };
                     *done += 0.04;
                     if *done < 1. {
                         return true;
                     }
-                    state.downloading.remove(&model);
-                    state.downloaded.insert(model.clone());
+                    state.downloading.remove(&package);
+                    state.downloaded.insert(package);
                     false
                 });
                 if !running.unwrap_or(false) {

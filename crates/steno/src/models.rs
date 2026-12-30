@@ -5,6 +5,7 @@
 //! Models that first need an adapter for a job are left out of that job.
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::LazyLock};
+use steno_speech::ModelFile;
 
 /// One kind of model work in a Mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -60,6 +61,34 @@ static CATALOG: LazyLock<(Vec<Mac>, Vec<Model>)> = LazyLock::new(|| {
     let macs: Macs = serde_json::from_str(first).expect("the line about Macs");
     (macs.macs, rest.lines().map(|line| serde_json::from_str(line).expect("a model")).collect())
 });
+
+/// The model that is part of macOS, so it needs no download.
+pub const BUILT_IN: &str = "Apple On-Device";
+
+/// A model that this version of Steno can download and use. The table has many more, and those come later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Package {
+    /// What Talk hears with.
+    Speech,
+}
+
+impl Package {
+    pub fn of(model: &str) -> Option<Self> {
+        [Self::Speech].into_iter().find(|package| package.model() == model)
+    }
+
+    pub fn model(self) -> &'static str {
+        match self {
+            Self::Speech => "Nemotron Labs Unified 0.6B",
+        }
+    }
+
+    pub fn files(self) -> &'static [ModelFile] {
+        match self {
+            Self::Speech => &[ModelFile::WORDS, ModelFile::VOICE],
+        }
+    }
+}
 
 /// One model as the page shows it for a job on this Mac.
 pub struct Row {
@@ -206,5 +235,13 @@ mod tests {
     fn learning_needs_more_memory_than_running() {
         let learns = |memory| rows(Job::Tab, memory).into_iter().filter(|row| row.learns).count();
         assert!(learns(8) > 0 && learns(8) < learns(16));
+    }
+
+    #[test]
+    fn everything_to_download_is_in_the_table() {
+        let names: Vec<_> = CATALOG.1.iter().map(|model| model.name.as_str()).collect();
+        assert!(names.contains(&Package::Speech.model()) && names.contains(&BUILT_IN));
+        assert_eq!(Package::of(Package::Speech.model()), Some(Package::Speech));
+        assert_eq!(Package::of("Breeze ASR 25"), None);
     }
 }

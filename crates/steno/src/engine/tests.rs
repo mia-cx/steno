@@ -97,7 +97,8 @@ struct Fake {
     landed: Vec<(String, String)>,
     prompts: Vec<String>,
     is_watching: bool,
-    downloads: usize,
+    /// The number of every download that was asked for.
+    downloads: Vec<u64>,
     asked_for: Vec<Permission>,
     state: State,
     bars: Vec<Option<Bar>>,
@@ -238,14 +239,11 @@ impl World for Fake {
         self.is_watching = false;
     }
 
-    fn download(&mut self, _: &'static [ModelFile], _: PathBuf, _: String) {
-        self.downloads += 1;
+    fn download(&mut self, number: u64, _: Package, _: PathBuf) {
+        self.downloads.push(number);
     }
 
-    fn stop_download(&mut self) {
-        self.answers
-            .push_back(Input::Download { model: SPEECH_MODEL.into(), progress: Progress::Failed("stopped".into()) });
-    }
+    fn stop_download(&mut self) {}
 
     fn ask_for(&mut self, permission: Permission) {
         self.asked_for.push(permission);
@@ -317,7 +315,7 @@ impl Desk {
     fn get_models(&self) {
         let models = self.folder.path().join("models");
         fs::create_dir_all(&models).unwrap();
-        SPEECH_FILES.iter().for_each(|file| fs::write(models.join(file.name), []).unwrap());
+        Package::Speech.files().iter().for_each(|file| fs::write(models.join(file.name), []).unwrap());
     }
 
     fn start(&mut self) {
@@ -342,7 +340,7 @@ impl Desk {
             landed: Vec::new(),
             prompts: Vec::new(),
             is_watching: false,
-            downloads: 0,
+            downloads: Vec::new(),
             asked_for: Vec::new(),
             state: State::default(),
             bars: Vec::new(),
@@ -448,6 +446,12 @@ impl Desk {
         self.press();
         self.talk(text);
         self.release();
+    }
+
+    /// The last download gets this far.
+    fn downloads(&mut self, progress: Progress) {
+        let number = *self.world().downloads.last().expect("a download");
+        self.send(Input::Download { number, package: Package::Speech, progress });
     }
 
     fn act(&mut self, action: Action) {
@@ -830,28 +834,35 @@ fn the_same_change_twice_makes_the_bar_ask() {
 fn a_new_installation_gets_its_model_and_then_talk_works() {
     let mut desk = Desk::empty();
     desk.start();
-    assert_eq!((desk.world().downloads, desk.state().modes[&Mode::Talk]), (1, Now::NoModel));
+    assert_eq!((desk.world().downloads.len(), desk.state().modes[&Mode::Talk]), (1, Now::NoModel));
     assert!(desk.state().needs_setup());
     for state in [desk.state(), &new_installation(16)] {
-        assert_eq!(state.chosen[&models::Job::TalkSpeech], SPEECH_MODEL);
+        assert_eq!(state.chosen[&models::Job::TalkSpeech], Package::Speech.model());
     }
     desk.press();
     assert_eq!(desk.bar(), Some(&Bar::Notice(Notice::ModelNotThere)));
-    let half = SPEECH_FILES.iter().map(|file| file.bytes).sum::<u64>() / 2;
-    desk.send(Input::Download { model: SPEECH_MODEL.into(), progress: Progress::Bytes(half) });
-    assert!((desk.state().downloading[SPEECH_MODEL] - 0.5).abs() < 0.01);
+    let half = Package::Speech.files().iter().map(|file| file.bytes).sum::<u64>() / 2;
+    desk.downloads(Progress::Bytes(half));
+    assert!((desk.state().downloading[&Package::Speech] - 0.5).abs() < 0.01);
 
     // Who stops it isn't told that it failed, and can go on later.
-    desk.act(Action::StopDownload(SPEECH_MODEL.into()));
+    let first = desk.world().downloads[0];
+    let from_first = |progress| Input::Download { number: first, package: Package::Speech, progress };
+    desk.act(Action::StopDownload(Package::Speech));
     assert!(desk.state().downloading.is_empty() && desk.state().download_failed.is_empty());
-    desk.act(Action::Download(SPEECH_MODEL.into()));
-    desk.send(Input::Download { model: SPEECH_MODEL.into(), progress: Progress::Failed("no network".into()) });
-    assert!(desk.state().download_failed.contains(SPEECH_MODEL));
-    desk.act(Action::Download(SPEECH_MODEL.into()));
-    assert_eq!(desk.world().downloads, 3);
+    desk.act(Action::Download(Package::Speech));
+    // The one that was stopped only ends now, and that says nothing about the new one.
+    desk.send(from_first(Progress::Bytes(half)));
+    desk.send(from_first(Progress::Failed("the download was stopped".into())));
+    assert_eq!(desk.state().downloading[&Package::Speech], 0.);
+    assert!(desk.state().download_failed.is_empty());
+    desk.downloads(Progress::Failed("no network".into()));
+    assert!(desk.state().download_failed.contains(&Package::Speech));
+    desk.act(Action::Download(Package::Speech));
+    assert_eq!(desk.world().downloads.len(), 3);
 
     desk.get_models();
-    desk.send(Input::Download { model: SPEECH_MODEL.into(), progress: Progress::Done });
+    desk.downloads(Progress::Done);
     assert_eq!(desk.state().modes[&Mode::Talk], Now::Ready);
     // Steno may not control other apps yet, and still the text can be copied.
     desk.play().place = Some(Err(Why::NoPermission));
@@ -1257,7 +1268,7 @@ fn another_try_never_takes_words_away() {
     let save = |desk: &Desk, raw: &str| {
         let store = Store::open(&desk.store, &*desk.keys).unwrap();
         store.save_dictation(id, raw, raw).unwrap();
-        store.set_setting(INCOMPLETE, &BTreeSet::from([id.0])).unwrap();
+        store.set_setting(INCOMPLETE, &BTreeMap::from([(id.0, count_words(raw))])).unwrap();
     };
     let longer = "we meet at ten on friday with the team";
     save(&desk, longer);
@@ -1277,4 +1288,30 @@ fn another_try_never_takes_words_away() {
     let stored = desk.stored().remove(0);
     assert_eq!(stored.raw, "we");
     assert!(stored.cleaned.starts_with("we meet") && desk.home()[0].0 == stored.cleaned, "{}", stored.cleaned);
+}
+
+#[test]
+fn a_long_text_replacement_doesnt_beat_more_words() {
+    let mut desk = Desk::new();
+    let address = "Voorbeeldstraat 12, 1234 AB Utrecht, the Netherlands";
+    desk.act(Action::SavePair(Pairs::Replacements, None, "my address".into(), address.into()));
+    desk.press();
+    desk.talk("my address ...");
+    desk.play().helper = Part::Fails;
+    desk.talk("on friday at ten");
+    desk.release();
+    assert_eq!(desk.home(), [(address, false)]);
+    desk.restart();
+    assert_eq!(desk.home(), [(&format!("{address} on friday at ten")[..], false)]);
+
+    // A fuller text that went beside the old one isn't lost to a shorter one either.
+    let mut desk = Desk::new();
+    desk.dictate("we meet on friday");
+    let id = desk.stored()[0].id;
+    let store = Store::open(&desk.store, &*desk.keys).unwrap();
+    store.save_dictation(id, "we", "we meet at ten on friday with the team").unwrap();
+    store.set_setting(INCOMPLETE, &BTreeMap::from([(id.0, 9)])).unwrap();
+    drop(store);
+    desk.restart();
+    assert_eq!(desk.stored()[0].cleaned, "we meet at ten on friday with the team");
 }

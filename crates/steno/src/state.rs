@@ -1,7 +1,7 @@
 //! What the app shows, and everything the owner can ask for.
 //!
 //! Views draw from `State` and send an `Action`. They never learn who answers: made-up data now, the Engine later.
-use crate::models::{self, Job};
+use crate::models::{self, Job, Package};
 use gpui_kit::{App, Entity};
 use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
@@ -24,8 +24,6 @@ pub struct State {
     /// The app in front, by the ID it has in `apps`.
     pub front: Option<String>,
     pub apps: Vec<AppRule>,
-    /// The models that this version can use. `None` for all of them.
-    pub usable: Option<BTreeSet<String>>,
     /// Newest first. Shared, because the whole state is copied to the window at every change.
     pub history: Arc<Vec<Entry>>,
     pub dictionary: BTreeSet<String>,
@@ -35,11 +33,11 @@ pub struct State {
     /// This Mac's memory in GB.
     pub memory: u64,
     pub chosen: BTreeMap<Job, String>,
-    pub downloaded: BTreeSet<String>,
+    pub downloaded: BTreeSet<Package>,
     /// How far each running download is, from 0 to 1.
-    pub downloading: BTreeMap<String, f32>,
+    pub downloading: BTreeMap<Package, f32>,
     /// Downloads that stopped by themselves.
-    pub download_failed: BTreeSet<String>,
+    pub download_failed: BTreeSet<Package>,
     /// What keeps the clean-up model from working.
     pub model_trouble: Option<ModelTrouble>,
     pub trouble: Option<Trouble>,
@@ -253,8 +251,8 @@ pub enum Action {
     Forget,
     UseModel(Job, String),
     PickModels,
-    Download(String),
-    StopDownload(String),
+    Download(Package),
+    StopDownload(Package),
     SetServer(Server),
     SetAboutMe(String),
     SetCallFolder(Option<PathBuf>),
@@ -387,11 +385,11 @@ impl State {
             Action::Forget => self.deleted = None,
             Action::UseModel(job, model) => drop(self.chosen.insert(job, model)),
             Action::PickModels => self.chosen = models::pick(self.memory),
-            Action::Download(model) => {
-                self.download_failed.remove(&model);
-                self.downloading.insert(model, 0.);
+            Action::Download(package) => {
+                self.download_failed.remove(&package);
+                self.downloading.insert(package, 0.);
             }
-            Action::StopDownload(model) => drop(self.downloading.remove(&model)),
+            Action::StopDownload(package) => drop(self.downloading.remove(&package)),
             Action::SetServer(server) => self.server = server,
             Action::SetAboutMe(text) => self.about_me = text,
             Action::SetCallFolder(folder) => self.call_folder = folder,

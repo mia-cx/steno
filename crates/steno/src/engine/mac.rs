@@ -1,6 +1,9 @@
 //! The real microphone, models and apps.
 use super::{Chore, Input, Progress, Update, World, speech::Speech};
-use crate::state::{AppRule, Permission};
+use crate::{
+    models::Package,
+    state::{AppRule, Permission},
+};
 use futures::channel::mpsc::UnboundedSender;
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::NSWorkspace;
@@ -27,7 +30,7 @@ use steno_mac::{
     microphone::Recording,
     permissions::{self, Microphone, Pane, Permissions},
 };
-use steno_speech::{Helper, ModelFile, download};
+use steno_speech::{Helper, download};
 
 /// Apple's model falls asleep about 5 seconds after it did something.
 const AWAKE: Duration = Duration::from_secs(3);
@@ -54,6 +57,8 @@ pub struct Mac {
     field: String,
     watch: Option<FieldWatch>,
     stops_download: Arc<AtomicBool>,
+    /// The last download, which can take a moment to end after a stop.
+    downloads: Option<thread::JoinHandle<()>>,
     chores: Sender<Chore>,
 }
 
@@ -80,6 +85,7 @@ impl Mac {
             field: String::new(),
             watch: None,
             stops_download: Arc::default(),
+            downloads: None,
             chores,
         }
     }
@@ -89,6 +95,15 @@ impl Mac {
         let inbox = self.inbox.clone();
         thread::spawn(move || inbox.send(work()));
     }
+}
+
+/// Runs this once the thread `before` it has ended, because two downloads would write in the same file.
+fn after(before: Option<thread::JoinHandle<()>>, work: impl FnOnce() + Send + 'static) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        // When that one broke, the file is still checked before anybody uses it.
+        let _ = before.map(thread::JoinHandle::join);
+        work();
+    })
 }
 
 /// The text beside a cursor, as far as the app tells.
@@ -291,29 +306,29 @@ impl World for Mac {
         self.watch = None;
     }
 
-    fn download(&mut self, files: &'static [ModelFile], folder: PathBuf, model: String) {
+    fn download(&mut self, number: u64, package: Package, folder: PathBuf) {
         self.stop_download();
         let stop = Arc::new(AtomicBool::new(false));
         self.stops_download = stop.clone();
-        let inbox = self.inbox.clone();
-        self.aside(move || {
-            let (mut before, mut told) = (0, Instant::now());
-            for file in files {
+        let (inbox, before) = (self.inbox.clone(), self.downloads.take());
+        self.downloads = Some(after(before, move || {
+            let send = |progress| drop(inbox.send(Input::Download { number, package, progress }));
+            let (mut done, mut told) = (0, Instant::now());
+            for file in package.files() {
                 let progress = |bytes| {
                     if told.elapsed() > Duration::from_millis(200) {
                         told = Instant::now();
-                        let progress = Progress::Bytes(before + bytes);
-                        let _ = inbox.send(Input::Download { model: model.clone(), progress });
+                        send(Progress::Bytes(done + bytes));
                     }
                     if stop.load(Ordering::Relaxed) { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
                 };
                 if let Err(error) = download(file, &folder, progress) {
-                    return Input::Download { model, progress: Progress::Failed(error.to_string()) };
+                    return send(Progress::Failed(error.to_string()));
                 }
-                before += file.bytes;
+                done += file.bytes;
             }
-            Input::Download { model, progress: Progress::Done }
-        });
+            send(Progress::Done);
+        }));
     }
 
     fn stop_download(&mut self) {
@@ -398,5 +413,17 @@ mod tests {
     fn the_language_of_a_piece_has_an_english_name() {
         assert_eq!(language("Wij hebben gisteren vastgesteld dat de planning niet klopt.").as_deref(), Some("Dutch"));
         assert_eq!(language("That means we have to move the deadline.").as_deref(), Some("English"));
+    }
+
+    #[test]
+    fn a_download_waits_until_the_one_before_it_has_ended() {
+        let (sender, order) = channel();
+        let (first, second) = (sender.clone(), sender);
+        let before = after(None, move || {
+            thread::sleep(Duration::from_millis(100));
+            first.send(1).unwrap();
+        });
+        after(Some(before), move || second.send(2).unwrap()).join().unwrap();
+        assert_eq!(order.iter().collect::<Vec<_>>(), [1, 2]);
     }
 }

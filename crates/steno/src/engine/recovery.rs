@@ -1,5 +1,5 @@
 //! Makes text from dictations that were recorded before the app died. It goes to Home and nowhere else.
-use super::{Engine, entry_of, saved};
+use super::{Engine, count_words, entry_of, saved};
 use crate::{engine::World, state::Switch};
 use std::{sync::Arc, time::Duration};
 use steno_core::talk::{Cutter, Draft, Event, Id};
@@ -102,7 +102,7 @@ impl<W: World> Engine<W> {
                 });
             }
             // Its sound was cleared, so the text is what it is.
-            Ok(None) if self.incomplete.contains(&dictation.0) => self.set_incomplete(dictation, false),
+            Ok(None) if self.incomplete.contains_key(&dictation.0) => self.set_incomplete(dictation, None),
             // It died before anything was recorded.
             Ok(_) => self.delete(vec![dictation]),
             Err(error) => self.folders.log.write(&format!("the sound of an earlier dictation can't be read: {error}")),
@@ -122,22 +122,24 @@ impl<W: World> Engine<W> {
             Err(Error::NotFound) => return,
             Err(error) => return self.store_failed(&error),
         };
-        let count = |text: &str| text.split_whitespace().count();
-        let is_open = old.raw.is_empty() || self.incomplete.contains(&recovery.dictation.0);
+        let incomplete = self.incomplete.get(&recovery.dictation.0).copied();
+        let is_open = old.raw.is_empty() || incomplete.is_some();
         if !is_open || raw.trim().is_empty() {
             return;
         }
-        let known = count(&old.raw).max(count(&old.cleaned));
-        let is_better = old.raw.is_empty() || recovery.is_whole && count(raw) >= known;
-        if !is_better && count(raw) <= known {
-            // All of the sound was heard now, and the next try would hear the same.
-            return self.set_incomplete(recovery.dictation, !recovery.is_whole);
+        // Only what was heard counts, because a text replacement can stand for a whole address.
+        let (heard, known) = (count_words(raw), count_words(&old.raw).max(incomplete.unwrap_or(0)));
+        let is_better = old.raw.is_empty() || recovery.is_whole && heard >= known;
+        // Once all of the sound was heard, another try would hear the same.
+        let incomplete = (!recovery.is_whole).then_some(heard.max(known));
+        if !is_better && heard <= known {
+            return self.set_incomplete(recovery.dictation, incomplete);
         }
         let raw = if is_better { raw } else { &old.raw };
         let saved = store.save_dictation(recovery.dictation, raw, &cleaned);
         match saved.and_then(|()| store.dictation(recovery.dictation)) {
             Ok(dictation) => {
-                self.set_incomplete(recovery.dictation, !recovery.is_whole);
+                self.set_incomplete(recovery.dictation, incomplete);
                 let entry = entry_of(dictation);
                 Arc::make_mut(&mut self.state.history).retain(|other| other.id != entry.id);
                 self.add_entry(entry);

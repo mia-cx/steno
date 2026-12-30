@@ -121,7 +121,7 @@ impl World for Real {
 
     fn stop_watching(&mut self) {}
 
-    fn download(&mut self, _: &'static [ModelFile], _: PathBuf, _: String) {
+    fn download(&mut self, _: u64, _: Package, _: PathBuf) {
         panic!("this test needs the models in STENO_MODELS");
     }
 
