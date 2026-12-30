@@ -7,8 +7,13 @@
 //!
 //! - `STENO_TEST_CALLS=nl,mixed` takes only the conversations with one of these in their name. The prompts were written
 //!   with the `practice` ones in view, so those say less, and they don't count.
+//! - `STENO_TEST_MEETINGS=folder` adds the public meetings that `meetings/ami.py` made there. What isn't in their notes can
+//!   still be true, so read those lines yourself.
+//! - `STENO_TEST_KEEP=folder` keeps the Notes from before the last pass there, and starts with them the next time.
 //! - `STENO_TEST_DRAFT="a mail to the team"` also writes this document, and prints it before and after the last pass.
 //! - `STENO_TEST_SHOW=1` prints every request and answer.
+//!
+//! Tokens are counted as bytes divided by four. That is close enough to compare two versions.
 //!
 //! A conversation starts with what its Notes should hold, as `kind turns: words`. A line of the Notes is right when it is
 //! of that kind and has one of the words from each group, and its place is right when it links to one of those turns.
@@ -59,6 +64,9 @@ struct Score {
     missing: usize,
     doubles: usize,
     made_up: usize,
+    requests: usize,
+    /// What went in and what came out.
+    tokens: [usize; 2],
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -70,7 +78,9 @@ async fn measure() {
     let llama = Llama { model: file.into(), adapter: None, context: 8192, running: Vec::new(), start: true, folder };
     let model = llama.open(&Tools::new(env::var_os("PATH").unwrap_or_default())).await.unwrap();
 
-    let mut files: Vec<_> = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/calls")).unwrap().collect();
+    let folders = [Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/calls").into()];
+    let folders = folders.into_iter().chain(env::var_os("STENO_TEST_MEETINGS"));
+    let mut files: Vec<_> = folders.flat_map(|folder| fs::read_dir(folder).unwrap()).collect();
     files.sort_by_key(|file| file.as_ref().unwrap().file_name());
     let calls = files.into_iter().map(|file| Conversation::read(&file.unwrap().path()));
     let calls: Vec<_> = calls.filter(|call| only.split(',').any(|name| call.name.contains(name))).collect();
@@ -127,23 +137,33 @@ impl Conversation {
         let lists = WordLists::default();
         let call = |count: usize| Call { turns: &turns[..count], lists: &lists, language: None, room: ROOM };
 
-        let (mut notes, mut requests) = (Notes::default(), 0);
+        let (mut notes, mut used) = (Notes::default(), Score::default());
+        let kept = env::var("STENO_TEST_KEEP").ok().map(|folder| Path::new(&folder).join(&self.name));
+        let before = kept.as_ref().and_then(|kept| fs::read_to_string(kept).ok());
+        if let Some(before) = &before {
+            notes = serde_json::from_str(before).unwrap();
+            ends.clear();
+        }
         for (index, end) in ends.iter().enumerate() {
             if let Some(request) = notes.during(&call(index + 1), *end) {
                 let (answer, _) = ask(model, &request).await;
                 notes.take(&request, &answer).unwrap_or_else(|error| writeln!(log, "{error}: {answer}").unwrap());
-                requests += 1;
+                used.count(&request, &answer);
             }
         }
-        let live = self.score(&notes, &mut String::new());
-        _ = writeln!(log, "== {}, during: {requests} requests, {:.0?}\n{live}", self.name, start.elapsed());
-        let start = Instant::now();
+        _ = writeln!(log, "== {}, during: {:.0?}", self.name, start.elapsed());
+        let live = self.score(&notes, used, &mut log);
+        if let (Some(kept), None) = (kept, before) {
+            fs::write(kept, serde_json::to_string(&notes).unwrap()).unwrap();
+        }
+        let (start, mut used) = (Instant::now(), Score::default());
         while let Some(request) = notes.after(&call(turns.len())) {
             let (answer, _) = ask(model, &request).await;
             notes.take(&request, &answer).unwrap_or_else(|error| writeln!(log, "{error}: {answer}").unwrap());
+            used.count(&request, &answer);
         }
         _ = writeln!(log, "== {}, after: {:.0?}\n{}\n{}", self.name, start.elapsed(), notes.title, notes.summary);
-        let last = self.score(&notes, &mut log);
+        let last = self.score(&notes, used, &mut log);
 
         if let Ok(asked) = env::var("STENO_TEST_DRAFT") {
             let mut draft = Draft::new(&asked);
@@ -161,8 +181,8 @@ impl Conversation {
         (log, live, last)
     }
 
-    fn score(&self, notes: &Notes, log: &mut String) -> Score {
-        let (mut score, mut found) = (Score::default(), vec![false; self.expected.len()]);
+    fn score(&self, notes: &Notes, mut score: Score, log: &mut String) -> Score {
+        let mut found = vec![false; self.expected.len()];
         for line in notes.lines() {
             let is_here = |expected: &Expected| {
                 line.turns.iter().any(|turn| {
@@ -234,6 +254,14 @@ impl Expected {
     }
 }
 
+impl Score {
+    fn count(&mut self, request: &Request, answer: &str) {
+        self.requests += 1;
+        self.tokens[0] += (request.system.len() + request.text.len()) / 4;
+        self.tokens[1] += answer.len() / 4;
+    }
+}
+
 impl AddAssign for Score {
     fn add_assign(&mut self, other: Self) {
         self.right += other.right;
@@ -242,15 +270,18 @@ impl AddAssign for Score {
         self.missing += other.missing;
         self.doubles += other.doubles;
         self.made_up += other.made_up;
+        self.requests += other.requests;
+        self.tokens = [self.tokens[0] + other.tokens[0], self.tokens[1] + other.tokens[1]];
     }
 }
 
 impl std::fmt::Display for Score {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let Self { right, right_place, wrong_kind, missing, doubles, made_up } = self;
+        let Self { right, right_place, wrong_kind, missing, doubles, made_up, requests, tokens: [sent, received] } =
+            self;
         write!(
             f,
-            "{right} right ({right_place} with the right place), {missing} missing, {made_up} made up, {wrong_kind} of the wrong kind, {doubles} double"
+            "{right} right ({right_place} with the right place), {missing} missing, {made_up} made up, {wrong_kind} of the wrong kind, {doubles} double, {requests} requests, {sent} tokens in, {received} out"
         )
     }
 }

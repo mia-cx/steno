@@ -5,7 +5,8 @@
 //! 1. While people talk, the app calls [`Notes::during`] whenever a turn is finished. When there is a request, it asks
 //!    the model, and gives the answer to [`Notes::take`].
 //! 2. When the transcript is complete, it does the same with [`Notes::after`] until that returns nothing. This is the
-//!    last pass, and it also makes the title and the summary.
+//!    last pass. It reads what wasn't read yet, makes one line of all that say the same, and writes the title and the
+//!    summary. It never reads a turn again, because that brings back what people had changed since.
 //! 3. For an Artifact, it makes a [`Draft`] and does the same with [`Draft::next`], again until that returns nothing.
 //!    After the Call, [`Draft::read_again`] starts the last pass over it.
 //!
@@ -13,9 +14,11 @@
 //! what nobody answered is simply asked again. An answer that comes too late is refused with [`Error::Late`].
 //!
 //! Models make mistakes, so the rules that matter are kept here and not in the prompts: every line stands on turns that
-//! the model was shown, later words win from earlier ones, and what the owner wrote stays as it is.
+//! the model was shown, later words win from earlier ones, and what the owner wrote stays as it is. Lines are only told
+//! apart by their ids, and never compared by their words.
 //!
-//! The app hides private details in [`Request::text`] and puts them back in the answer. Nothing here logs. `Notes` and
+//! The app hides private details in [`Request::text`]. For the Notes, it puts them back in the answer. A `Draft` takes the
+//! answer as it is, and the app puts them back in what it shows, see [`Draft::edit_shown`]. Nothing here logs. `Notes` and
 //! `Draft` can be stored with serde, after every change, and go on from there after a crash.
 
 mod call;
