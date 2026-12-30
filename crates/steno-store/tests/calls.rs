@@ -430,6 +430,10 @@ fn notes_and_drafts_go_on_where_they_were() {
 
     store.save_artifact(call, &mail("Sent")).unwrap();
     assert_eq!(store.draft::<(String, u32)>(call, "mail.md").unwrap(), None);
+    store.save_artifact(call, &Artifact { name: "spec.md".into(), content: Vec::new() }).unwrap();
+    // The second time, it is gone already.
+    (0..2).for_each(|_| store.delete_artifact(call, "mail.md").unwrap());
+    assert_eq!(store.artifacts(call).unwrap().iter().map(|it| it.name.as_str()).collect::<Vec<_>>(), ["spec.md"]);
 }
 
 /// Everything that a Call needs to go on.

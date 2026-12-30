@@ -61,6 +61,12 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes the Artifact with this name, when there is one.
+    pub fn delete_artifact(&self, call: CallId, name: &str) -> Result<()> {
+        self.db.execute("DELETE FROM artifacts WHERE call = ?1 AND name = ?2", params![call.0, name])?;
+        Ok(())
+    }
+
     /// The state of the draft with this name. `None` when that Artifact isn't a draft.
     pub fn draft<T: DeserializeOwned>(&self, call: CallId, name: &str) -> Result<Option<T>> {
         self.json("SELECT state FROM artifacts WHERE call = ?1 AND name = ?2", params![call.0, name])
