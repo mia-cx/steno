@@ -1,7 +1,7 @@
 //! Every Call as a Markdown file, in a folder of the owner's.
 //!
-//! These are copies of what the store has. The folder can be on a full disk or on a server that doesn't answer, so they have
-//! a thread and a connection of their own, and nobody waits for them.
+//! These are copies of what the store has. The folder can be on a full disk or on a server that doesn't answer, so every
+//! folder has a thread and a connection of its own, and nobody waits for them.
 use crate::engine::Log;
 use std::{
     path::PathBuf,
@@ -14,25 +14,28 @@ use steno_store::{CallId, Error, Store};
 /// What the folder refused is tried again after this long.
 const RETRY: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5_000 });
 
-/// The thread ends with this, unless the folder keeps it.
-pub struct Copies(Arc<Shared>);
+/// Writes to one folder at a time. The thread of the last one ends as soon as its folder lets it.
+pub struct Copies {
+    log: Log,
+    folder: Mutex<Option<Arc<Folder>>>,
+}
 
-#[derive(Default)]
-struct Shared {
+struct Folder {
+    path: PathBuf,
     wanted: Mutex<Wanted>,
     changed: Condvar,
 }
 
 #[derive(Default)]
 struct Wanted {
-    folder: Option<PathBuf>,
     /// Calls that changed since their file was written, the oldest change first.
     calls: Vec<CallId>,
-    is_writing: bool,
+    /// The one whose file is written now, for as long as somebody wants it.
+    writing: Option<CallId>,
     is_over: bool,
 }
 
-impl Shared {
+impl Folder {
     fn wanted(&self) -> MutexGuard<'_, Wanted> {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -44,70 +47,88 @@ impl Shared {
 }
 
 impl Copies {
-    pub fn new(store: &Store, log: Log) -> Self {
-        let shared = Arc::<Shared>::default();
-        let this = Self(shared.clone());
-        match store.share() {
-            Ok(store) => drop(thread::spawn(move || write(&store, &log, &shared))),
-            Err(error) => log.write(&format!("no files of Calls are written: {error}")),
-        }
-        this
+    pub fn new(log: Log) -> Self {
+        Self { log, folder: Mutex::default() }
+    }
+
+    fn folder(&self) -> MutexGuard<'_, Option<Arc<Folder>>> {
+        self.folder.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What still waits belongs to the old folder, so it goes away.
-    pub fn use_folder(&self, folder: Option<PathBuf>) {
-        self.0.change(|wanted| {
-            if wanted.folder != folder {
-                (wanted.folder, wanted.calls) = (folder, Vec::new());
+    pub fn use_folder(&self, store: &Store, path: Option<PathBuf>) {
+        let new = path.and_then(|path| {
+            let folder = Arc::new(Folder { path, wanted: Mutex::default(), changed: Condvar::new() });
+            let (log, for_thread) = (self.log.clone(), folder.clone());
+            match store.share() {
+                Ok(store) => drop(thread::spawn(move || write(&store, &log, &for_thread))),
+                Err(error) => {
+                    log.write(&format!("no files of Calls are written: {error}"));
+                    return None;
+                }
             }
+            Some(folder)
         });
+        if let Some(old) = std::mem::replace(&mut *self.folder(), new) {
+            old.change(|wanted| *wanted = Wanted { is_over: true, ..Wanted::default() });
+        }
     }
 
     pub fn add(&self, call: CallId) {
-        self.0.change(|wanted| {
-            if wanted.folder.is_some() && !wanted.calls.contains(&call) {
-                wanted.calls.push(call);
-            }
-        });
+        if let Some(folder) = &*self.folder() {
+            folder.change(|wanted| {
+                if !wanted.calls.contains(&call) {
+                    wanted.calls.push(call);
+                }
+            });
+        }
     }
 
     pub fn forget(&self, call: CallId) {
-        self.0.change(|wanted| wanted.calls.retain(|other| *other != call));
+        if let Some(folder) = &*self.folder() {
+            folder.change(|wanted| {
+                wanted.calls.retain(|other| *other != call);
+                wanted.writing.take_if(|writing| *writing == call);
+            });
+        }
     }
 
     /// Lets the last ones land when the owner quits right after a change, but not for longer than this.
     pub fn finish(&self, most: Duration) {
-        let is_busy = |wanted: &mut Wanted| wanted.is_writing || !wanted.calls.is_empty();
-        drop(self.0.changed.wait_timeout_while(self.0.wanted(), most, is_busy));
+        let is_busy = |wanted: &mut Wanted| wanted.writing.is_some() || !wanted.calls.is_empty();
+        if let Some(folder) = &*self.folder() {
+            drop(folder.changed.wait_timeout_while(folder.wanted(), most, is_busy));
+        }
     }
 }
 
 impl Drop for Copies {
     fn drop(&mut self) {
-        self.0.change(|wanted| wanted.is_over = true);
+        if let Some(folder) = self.folder().take() {
+            folder.change(|wanted| wanted.is_over = true);
+        }
     }
 }
 
-fn write(store: &Store, log: &Log, shared: &Shared) {
+fn write(store: &Store, log: &Log, folder: &Folder) {
     let mut has_failed = false;
     loop {
-        let mut wanted = shared.wanted();
+        let mut wanted = folder.wanted();
         if has_failed {
             // Not at once again.
             let waits = |wanted: &mut Wanted| !wanted.is_over && !wanted.calls.is_empty();
-            let waited = shared.changed.wait_timeout_while(wanted, RETRY, waits);
+            let waited = folder.changed.wait_timeout_while(wanted, RETRY, waits);
             wanted = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
         let is_idle = |wanted: &mut Wanted| !wanted.is_over && wanted.calls.is_empty();
-        wanted = shared.changed.wait_while(wanted, is_idle).unwrap_or_else(PoisonError::into_inner);
+        wanted = folder.changed.wait_while(wanted, is_idle).unwrap_or_else(PoisonError::into_inner);
         if wanted.is_over {
             return;
         }
         let call = wanted.calls.remove(0);
-        let folder = wanted.folder.clone().expect("a Call only waits for a folder");
-        wanted.is_writing = true;
+        wanted.writing = Some(call);
         drop(wanted);
-        let result = store.write_markdown(call, &folder, || shared.wanted().folder.as_ref() == Some(&folder));
+        let result = store.write_markdown(call, &folder.path, || folder.wanted().writing == Some(call));
         let can_work_later = matches!(result, Err(Error::DiskFull | Error::Database(_)));
         if let Err(error) = result.as_ref().map(drop)
             && !std::mem::replace(&mut has_failed, true)
@@ -115,11 +136,72 @@ fn write(store: &Store, log: &Log, shared: &Shared) {
             log.write(&format!("the file of a Call isn't written: {error}"));
         }
         has_failed = result.is_err();
-        shared.change(|wanted| {
-            wanted.is_writing = false;
-            if can_work_later && wanted.folder.as_ref() == Some(&folder) && !wanted.calls.contains(&call) {
+        folder.change(|wanted| {
+            // Nobody wants it any more when the Call was deleted or the folder is another one.
+            if wanted.writing.take().is_some() && can_work_later && !wanted.calls.contains(&call) {
                 wanted.calls.push(call);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::made_up::Keys;
+    use core::prelude::v1::test;
+    use std::{ffi::CString, fs, path::Path, time::Instant};
+
+    /// A file that keeps whoever reads it waiting, as a server that doesn't answer.
+    fn hang(path: &Path) {
+        let path = CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a name that ends with a zero, for a file in a folder of this test.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+
+    /// A store with a Call, two folders, and a first copy of that Call that hangs in the first one.
+    fn hanging() -> (tempfile::TempDir, Store, CallId, Copies, [PathBuf; 2], PathBuf) {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("store"), &Keys::new(folder.path().join("keys"))).unwrap();
+        let call = store.start_call("Plan", std::time::SystemTime::now()).unwrap();
+        let folders = ["one", "two"].map(|name| folder.path().join(name));
+        folders.iter().for_each(|folder| fs::create_dir(folder).unwrap());
+        let file = store.write_markdown(call, &folders[0], || true).unwrap().unwrap();
+        fs::remove_file(&file).unwrap();
+        hang(&file);
+        let copies = Copies::new(Log::to(folder.path().join("steno.log")));
+        copies.use_folder(&store, Some(folders[0].clone()));
+        copies.add(call);
+        thread::sleep(Duration::from_millis(100));
+        (folder, store, call, copies, folders, file)
+    }
+
+    fn files(folder: &Path) -> usize {
+        fs::read_dir(folder).unwrap().count()
+    }
+
+    #[test]
+    fn a_folder_that_hangs_doesnt_hold_up_the_next_one() {
+        let (_folder, store, call, copies, [_, next], _) = hanging();
+        copies.use_folder(&store, Some(next.clone()));
+        copies.add(call);
+        let began = Instant::now();
+        while files(&next) == 0 {
+            assert!(began.elapsed() < Duration::from_secs(5), "it waits for the old folder");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_call_that_is_deleted_during_its_copy_gets_no_file() {
+        let (_folder, _store, call, copies, [first, _], file) = hanging();
+        copies.forget(call);
+        // Now the folder answers. This is somebody else's file, so the copy would go beside it. It looks at the name from
+        // the last time and at the one from now.
+        for _ in 0..2 {
+            fs::write(&file, "mine").unwrap();
+        }
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(files(&first), 1);
     }
 }
