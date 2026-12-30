@@ -259,10 +259,14 @@ fn only_a_part_of_the_same_line_is_kept_with_a_text() {
     let step = tab.read(focus(&format!("{long}and more")), 1.1);
     let [(How::Taken, before, "and more")] = suggestions(&step)[..] else { panic!("{step:?}") };
     assert_eq!(before, "word ".repeat(40));
-    let (mut tab, _) = tab_with("somebody else's line\nmine", " or", true);
-    tab.take_all(1.0);
-    let step = tab.read(focus("somebody else's line\nmine or"), 1.1);
-    assert_eq!(suggestions(&step), [(How::Taken, "mine", " or")]);
+    // Apps write the end of a line in more than one way.
+    for end in ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}", "\u{b}", "\u{c}", "\u{85}"] {
+        let line = format!("somebody else's line{end}mine");
+        let (mut tab, _) = tab_with(&line, " or", true);
+        tab.take_all(1.0);
+        let step = tab.read(focus(&format!("{line} or")), 1.1);
+        assert_eq!(suggestions(&step), [(How::Taken, "mine", " or")], "{end:?}");
+    }
 }
 
 #[test]
