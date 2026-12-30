@@ -180,9 +180,10 @@ impl Step {
                 next.extend(more.filter(|id| seen.insert(id.clone())));
             }
         }
-        let both = pieces.iter().flat_map(|piece| piece.before.iter().chain(&piece.after));
-        let files = both.filter_map(|thing| thing.text_field("fileId"));
-        let files = files.filter_map(|id| after.file_of(id).or(before.file_of(id))).cloned().collect();
+        // Whatever this can bring back has its image with it. They are shared and not copied.
+        let both = pieces.iter().flat_map(|piece| piece.before.iter().chain(&piece.after)).chain(&around);
+        let files: BTreeSet<_> = both.filter_map(|thing| thing.text_field("fileId")).collect();
+        let files = files.into_iter().filter_map(|id| after.file_of(id).or(before.file_of(id))).cloned().collect();
         Self { pieces, around, files, moved: moved(before, after), ..Self::default() }
     }
 

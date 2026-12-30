@@ -2,9 +2,9 @@
 
 mod common;
 
-use common::{add_box, check, ids, rect};
+use common::{Random, add_box, check, ids, rect};
 use serde_json::{Value, json};
-use steno_board::{Agent, Align, Board, Change, Drawing, Error, Grip, Kind, MOST_BYTES, Point, Rect, Snap, Step};
+use steno_board::{Agent, Align, Board, Change, Drawing, Error, Grip, Keys, Kind, MOST_BYTES, Point, Rect, Snap, Step};
 
 /// The smallest PNG there is: one black pixel.
 const PIXEL: &[u8] = &[
@@ -163,13 +163,16 @@ fn a_move_snaps_to_sides_and_middles_and_says_where() {
 #[test]
 fn a_pull_snaps_only_the_side_that_moves() {
     let drawing = two();
-    let snap = |grip, by| drawing.snap_pull(&ids(["b"]), grip, by, VIEW, 6.);
+    let snap = |grip, by| drawing.snap_pull(&ids(["b"]), grip, by, Keys::default(), VIEW, 6.);
     assert_eq!(snap(Grip::Size([-1, 0]), [-203., -138.]).by, [-200., -138.]);
     assert_eq!(snap(Grip::Size([-1, -1]), [-203., -138.]).by, [-200., -140.]);
     assert_eq!(snap(Grip::Turn, [-203., -138.]).lines.len(), 0);
     let mut turned = drawing.clone();
     turned.turn(&ids(["b"]), 0.3);
-    assert_eq!(turned.snap_pull(&ids(["b"]), Grip::Size([1, 1]), [-300., -200.], VIEW, 6.).lines.len(), 0);
+    assert_eq!(
+        turned.snap_pull(&ids(["b"]), Grip::Size([1, 1]), [-300., -200.], Keys::default(), VIEW, 6.).lines.len(),
+        0
+    );
     assert_eq!(drawing.snap_point([103., 27.], VIEW, 6.).by, [100., 30.]);
 }
 
@@ -200,7 +203,8 @@ fn things_line_up_and_spread_evenly() {
     assert_eq!(places(&|drawing| drawing.align(&all, Align::Middle)), [[0., 45.], [150., 45.], [600., 45.]]);
     assert_eq!(places(&|drawing| drawing.align(&all, Align::Bottom)), [[0., 90.], [150., 90.], [600., 90.]]);
     assert_eq!(places(&|drawing| drawing.spread(&all, false)), [[0., 0.], [300., 90.], [600., 40.]]);
-    assert_eq!(places(&|drawing| drawing.spread(&all, true)), [[0., 0.], [150., 90.], [600., 45.]]);
+    // From top to bottom there is no room for the one in the middle.
+    assert_eq!(places(&|drawing| drawing.spread(&all, true)), [[0., 0.], [150., 90.], [600., 40.]]);
     // Two have nothing between them to share, and what goes together stays as it is.
     assert_eq!(places(&|drawing| drawing.spread(&ids(["a", "c"]), false))[2], [600., 40.]);
     let pair = places(&|drawing| {
@@ -208,4 +212,122 @@ fn things_line_up_and_spread_evenly() {
         drawing.align(&ids(["a", "b", "c"]), Align::Bottom);
     });
     assert_eq!(pair, [[0., 0.], [150., 90.], [600., 90.]]);
+}
+
+/// The step of a new arrow has the image that it goes to, and somebody can need that.
+#[test]
+fn an_image_that_comes_back_with_an_arrow_has_its_bytes() {
+    let start = photo();
+    let mut after = start.clone();
+    after.connect("e", ["a", "photo"]);
+    let step = Step::between(&start, &after);
+    let mut without = start.clone();
+    without.delete(&ids(["photo"]));
+    let mut now = Drawing::open(&without.file()).unwrap();
+    step.apply(&mut now);
+    assert_eq!(now.thing("e").unwrap().ends(), [Some("a"), Some("photo")]);
+    assert_eq!(now.image("photo"), start.image("photo"));
+    assert_eq!(Drawing::open(&now.file()).unwrap().image("photo"), start.image("photo"));
+}
+
+#[test]
+fn an_arrow_in_a_group_keeps_its_boxes_when_that_lines_up() {
+    let mut start = Drawing::default();
+    for (id, place) in [("a", [300., 0.]), ("b", [900., 0.]), ("c", [0., 200.]), ("d", [700., 400.])] {
+        add_box(&mut start, id, id, place);
+    }
+    start.connect("e", ["a", "b"]);
+    start.bundle(&ids(["a", "e"]), "pair");
+    let some = ids(["a", "e", "c", "d"]);
+    let ends = |drawing: &Drawing| drawing.thing("e").unwrap().ends().map(|end| end.map(str::to_owned));
+    let mut left = start.clone();
+    left.align(&some, Align::Left);
+    assert_eq!((rect(&left, "a").x, rect(&left, "d").x, ends(&left)), (0., 0., ends(&start)));
+    // How far the arrow reaches doesn't count, because it isn't moved itself.
+    let mut right = start.clone();
+    right.align(&some, Align::Right);
+    assert_eq!((rect(&right, "a").right, rect(&right, "c").right, ends(&right)), (800., 800., ends(&start)));
+    let mut even = start.clone();
+    even.spread(&some, false);
+    assert_eq!((rect(&even, "a").x, ends(&even)), (350., ends(&start)));
+    assert_eq!(left.snap_shift(&ids(["a", "e"]), [0., -497.], VIEW, 6.).lines.len(), 1);
+}
+
+#[test]
+fn nothing_moves_twice_when_it_lines_up_with_a_frame() {
+    let mut start = Drawing::default();
+    start.draw("box", Kind::Box, Rect::new([260., 60.], [100., 60.]));
+    start.draw("frame", Kind::Group, Rect::new([0., 0.], [200., 200.]));
+    start.draw("in", Kind::Box, Rect::new([20., 20.], [60., 40.]));
+    for order in [["box", "frame"], ["frame", "box"]] {
+        let mut drawing = start.clone();
+        drawing.align(&ids(order), Align::Center);
+        assert_eq!(["box", "frame"].map(|id| rect(&drawing, id).middle()[0]), [180., 180.], "{order:?}");
+        assert_eq!((rect(&drawing, "in").x, drawing.thing("box").unwrap().group()), (100., Some("frame")));
+        check(&drawing, "a frame");
+    }
+}
+
+#[test]
+fn what_lies_over_each_other_stays_when_there_is_no_room() {
+    let places = |all: [(f64, f64); 3]| {
+        let mut drawing = Drawing::default();
+        for (id, (x, width)) in ["a", "b", "c"].into_iter().zip(all) {
+            drawing.draw(id, Kind::Box, Rect::new([x, 0.], [width, 60.]));
+        }
+        drawing.spread(&ids(["a", "b", "c"]), false);
+        ["a", "b", "c"].map(|id| rect(&drawing, id).x)
+    };
+    assert_eq!(places([(0., 1_000.), (100., 20.), (200., 20.)]), [0., 100., 200.]);
+    // The one in the middle reaches out on the left, and still the outer two are those with the outer middles.
+    assert_eq!(places([(100., 20.), (0., 300.), (500., 20.)]), [100., 160., 500.]);
+}
+
+#[test]
+fn a_photo_snaps_with_one_side_and_keeps_its_shape() {
+    let mut drawing = Drawing::default();
+    drawing.draw_image("photo", "x", PIXEL, [100., 100.], [50., 50.]).unwrap();
+    drawing.draw("wide", Kind::Box, Rect::new([143., 400.], [300., 60.]));
+    let one = ids(["photo"]);
+    let corner = Grip::Size([1, 1]);
+    // The hand is at 120, 140, so the photo is 140 by 140 there.
+    let snap = drawing.snap_pull(&one, corner, [20., 40.], Keys::default(), VIEW, 6.);
+    assert_eq!(snap.lines, [[[143., 0.], [143., 460.]]]);
+    drawing.pull(&one, corner, [[0., 0.], snap.by], Keys::default());
+    assert_eq!(rect(&drawing, "photo").size(), [143., 143.]);
+}
+
+/// Whatever somebody pulls, each line that shows runs along a side of what comes out.
+#[test]
+fn the_lines_are_where_the_sides_end_up() {
+    let mut random = Random(9);
+    let mut count = 0;
+    for round in 0..600 {
+        let mut drawing = Drawing::default();
+        for at in 0..8 {
+            let place = [random.about(400), random.about(400)];
+            let size = [40. + random.below(200) as f64, 40. + random.below(200) as f64];
+            drawing.draw(&format!("b{at}"), Kind::Box, Rect::new(place, size));
+        }
+        let size = [100. + random.below(200) as f64, 100. + random.below(200) as f64];
+        drawing.draw_image("photo", "x", PIXEL, size, [0., 0.]).unwrap();
+        let id = ids([random.one_of(&["photo", "b0"]).unwrap()]);
+        let keys = Keys { keeps_shape: random.below(2) == 0, from_middle: random.below(3) == 0 };
+        let sides = [random.below(3) as i8 - 1, random.below(3) as i8 - 1];
+        let by = [random.about(60), random.about(60)];
+        let snap = drawing.snap_pull(&id, Grip::Size(sides), by, keys, VIEW, 6.);
+        drawing.pull(&id, Grip::Size(sides), [[0., 0.], snap.by], keys);
+        let is = rect(&drawing, &id[0]);
+        let is_fixed = keys.keeps_shape || id[0] == "photo";
+        assert!(!is_fixed || snap.lines.len() < 2, "{round}: {snap:?}");
+        for [from, to] in snap.lines {
+            let axis = usize::from(from[1] == to[1]);
+            let all = [[is.x, is.right], [is.y, is.bottom]];
+            let is_there = all[axis].iter().any(|side| (side - from[axis]).abs() < 1e-3);
+            let reaches = from[1 - axis] <= all[1 - axis][0] + 1e-3 && to[1 - axis] >= all[1 - axis][1] - 1e-3;
+            assert!(is_there && reaches, "{round}: {from:?} {to:?} of {sides:?} {keys:?}, {is:?}");
+            count += 1;
+        }
+    }
+    assert!(count > 150, "{count}");
 }

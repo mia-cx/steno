@@ -4,7 +4,7 @@
 
 use crate::{
     drawing::Drawing,
-    hand::Grip,
+    hand::{Grip, Keys, scale},
     shape::{Point, Rect},
     thing::{Kind, Thing},
 };
@@ -29,122 +29,152 @@ pub enum Align {
     Bottom,
 }
 
-/// A place on one axis, with how far the thing there reaches on the other one.
+/// A side or a middle on one axis, with how far the thing there reaches on the other one.
 #[derive(Clone, Copy)]
 struct Edge {
     at: f64,
     reach: [f64; 2],
 }
 
+/// The sides of a box on one axis.
+fn sides_of(rect: Rect, axis: usize) -> [f64; 2] {
+    [[rect.x, rect.right], [rect.y, rect.bottom]][axis]
+}
+
 /// Both sides and the middle.
 fn edges(rect: Rect, axis: usize) -> [Edge; 3] {
-    let (sides, reach) = ([[rect.x, rect.right], [rect.y, rect.bottom]], [[rect.y, rect.bottom], [rect.x, rect.right]]);
-    let [low, high] = sides[axis];
-    [low, f64::midpoint(low, high), high].map(|at| Edge { at, reach: reach[axis] })
+    let [low, high] = sides_of(rect, axis);
+    [low, f64::midpoint(low, high), high].map(|at| Edge { at, reach: sides_of(rect, 1 - axis) })
+}
+
+/// The nearest edge on each axis, and how far it is.
+type Found = [Option<(f64, Edge)>; 2];
+
+/// The lines to show for these, along something that ended up here.
+fn lines(found: Found, here: Rect) -> Vec<[Point; 2]> {
+    let line = |(axis, found): (usize, Option<(f64, Edge)>)| {
+        let (_, edge) = found?;
+        let own = sides_of(here, 1 - axis);
+        let ends = [own[0].min(edge.reach[0]), own[1].max(edge.reach[1])];
+        Some(ends.map(|end| if axis == 0 { [edge.at, end] } else { [end, edge.at] }))
+    };
+    found.into_iter().enumerate().filter_map(line).collect()
+}
+
+fn moved(by: Point, found: Found) -> Point {
+    [0, 1].map(|axis| by[axis] + found[axis].map_or(0., |(off, _)| off))
 }
 
 impl Drawing {
     /// Snaps a move of these to the sides and middles of what is `in_view`. `near` is how far that may be.
     pub fn snap_shift(&self, ids: &[String], by: Point, in_view: Rect, near: f64) -> Snap {
-        let all = self.together(ids);
-        let Some(rect) = self.bounds(ids).map(|rect| rect.moved(by)) else { return Snap { by, lines: Vec::new() } };
-        self.snap([edges(rect, 0).to_vec(), edges(rect, 1).to_vec()], by, &all, in_view, near)
+        let Some(rect) = self.moving_bounds(ids) else { return Snap { by, lines: Vec::new() } };
+        let own = [0, 1].map(|axis| edges(rect.moved(by), axis).map(|edge| edge.at).to_vec());
+        let found = self.nearest(own, &self.together(ids), in_view, near);
+        let by = moved(by, found);
+        Snap { by, lines: lines(found, rect.moved(by)) }
     }
 
-    /// The same for a pull at a side or a corner of what is selected. A turn, and something that is turned, don't snap.
-    pub fn snap_pull(&self, ids: &[String], grip: Grip, by: Point, in_view: Rect, near: f64) -> Snap {
-        let upright =
-            Some(ids).filter(|ids| ids.iter().all(|id| self.thing(id).is_some_and(|thing| thing.angle() == 0.)));
-        let (Grip::Size(sides), Some(rect)) = (grip, upright.and_then(|ids| self.bounds(ids))) else {
-            return Snap { by, lines: Vec::new() };
+    /// The same for a pull at a side or a corner of what is selected, with the keys that [`Self::pull`] gets. What keeps its
+    /// shape snaps with one of its sides, the one that is nearest. A turn, and something that is turned, don't snap.
+    pub fn snap_pull(&self, ids: &[String], grip: Grip, by: Point, keys: Keys, in_view: Rect, near: f64) -> Snap {
+        let none = Snap { by, lines: Vec::new() };
+        let is_upright = ids.iter().all(|id| self.thing(id).is_some_and(|thing| thing.angle() == 0.));
+        let (Grip::Size(sides), Some(rect), true) = (grip, self.bounds(ids), is_upright) else { return none };
+        let keys = self.keys_for(ids, sides, keys);
+        let grip = rect.at(sides.map(|side| 0.5 + f64::from(side) / 2.));
+        let size = |by: Point| scale(rect, sides, [[0., 0.], by], keys);
+        let to = |(scale, anchor): (Point, Point), point: Point| {
+            [0, 1].map(|axis| anchor[axis] + (point[axis] - anchor[axis]) * scale[axis])
         };
-        let rect = rect.moved(by);
-        let pulled = [0, 1].map(|axis| {
-            let edges = edges(rect, axis);
-            match sides[axis] {
-                -1 => vec![edges[0]],
-                1 => vec![edges[2]],
-                _ => Vec::new(),
-            }
-        });
-        self.snap(pulled, by, ids, in_view, near)
+        let (scale, anchor) = size(by);
+        let at = to((scale, anchor), grip);
+        let pulled = [0, 1].map(|axis| if sides[axis] == 0 { Vec::new() } else { vec![at[axis]] });
+        let mut found = self.nearest(pulled, ids, in_view, near);
+        let by = if keys.keeps_shape {
+            let far = |axis: usize| found[axis].map_or(f64::INFINITY, |(off, _)| off.abs());
+            let axis = usize::from(far(1) < far(0));
+            found[1 - axis] = None;
+            let Some((_, edge)) = found[axis] else { return none };
+            // The other side goes as far as the shape wants it.
+            let same = ((edge.at - anchor[axis]) / (grip[axis] - anchor[axis])).abs();
+            [0, 1].map(|axis| (grip[axis] - anchor[axis]) * (same.copysign(scale[axis]) - 1.))
+        } else {
+            moved(by, found)
+        };
+        let corners = [[rect.x, rect.y], [rect.right, rect.bottom]].map(|corner| to(size(by), corner));
+        Snap { by, lines: lines(found, Rect::around(corners).unwrap_or_default()) }
     }
 
     /// The same for a point, such as the corner of something new. `by` is that point.
     pub fn snap_point(&self, point: Point, in_view: Rect, near: f64) -> Snap {
-        let edges = [0, 1].map(|axis| vec![edges(Rect::new(point, [0., 0.]), axis)[0]]);
-        self.snap(edges, point, &[], in_view, near)
+        let found = self.nearest(point.map(|at| vec![at]), &[], in_view, near);
+        let by = moved(point, found);
+        Snap { by, lines: lines(found, Rect::new(by, [0., 0.])) }
     }
 
-    fn snap(&self, moving: [Vec<Edge>; 2], by: Point, without: &[String], in_view: Rect, near: f64) -> Snap {
+    /// Finds the nearest edge for any of these places. When two are as near, the lower one counts.
+    fn nearest(&self, places: [Vec<f64>; 2], without: &[String], in_view: Rect, near: f64) -> Found {
         let counts =
             |thing: &&Thing| thing.holder().is_none() && !thing.kind().has_points() && thing.bounds().overlaps(in_view);
         let is_moving = |thing: &Thing| without.iter().any(|id| id == thing.id());
         let others: Vec<Rect> =
             self.things().filter(counts).filter(|thing| !is_moving(thing)).map(Thing::bounds).collect();
-        // The nearest one on each axis. When two are as near, the lower one counts.
-        let found = [0, 1].map(|axis| {
-            let mut best: Option<(f64, Edge, Edge)> = None;
-            for other in others.iter().flat_map(|rect| edges(*rect, axis)) {
-                for edge in &moving[axis] {
-                    let off = other.at - edge.at;
-                    if off.abs() <= near && best.is_none_or(|(least, ..)| off.abs() < least.abs()) {
-                        best = Some((off, *edge, other));
+        [0, 1].map(|axis| {
+            let mut best: Option<(f64, Edge)> = None;
+            for edge in others.iter().flat_map(|rect| edges(*rect, axis)) {
+                for place in &places[axis] {
+                    let off = edge.at - place;
+                    if off.abs() <= near && best.is_none_or(|(least, _)| off.abs() < least.abs()) {
+                        best = Some((off, edge));
                     }
                 }
             }
             best
-        });
-        let off = found.map(|found| found.map_or(0., |(off, ..)| off));
-        let lines = found.into_iter().enumerate().filter_map(|(axis, found)| {
-            let (_, edge, other) = found?;
-            // The other axis can have moved it too.
-            let own = edge.reach.map(|end| end + off[1 - axis]);
-            let ends = [own[0].min(other.reach[0]), own[1].max(other.reach[1])];
-            Some(ends.map(|end| if axis == 0 { [other.at, end] } else { [end, other.at] }))
-        });
-        Snap { lines: lines.collect(), by: [by[0] + off[0], by[1] + off[1]] }
+        })
     }
 
     /// Lines up everything that is selected with the outermost of it, or in the middle. What goes together stays as it is.
     pub fn align(&mut self, ids: &[String], how: Align) {
         let units = self.units(ids);
         let Some(all) = units.iter().map(|(_, rect)| *rect).reduce(Rect::with) else { return };
-        for (ids, rect) in units {
-            let by = match how {
-                Align::Left => [all.x - rect.x, 0.],
-                Align::Center => [all.middle()[0] - rect.middle()[0], 0.],
-                Align::Right => [all.right - rect.right, 0.],
-                Align::Top => [0., all.y - rect.y],
-                Align::Middle => [0., all.middle()[1] - rect.middle()[1]],
-                Align::Bottom => [0., all.bottom - rect.bottom],
-            };
-            if by != [0., 0.] {
-                self.shift(&ids, by);
-            }
-        }
+        let way = |rect: Rect| match how {
+            Align::Left => [all.x - rect.x, 0.],
+            Align::Center => [all.middle()[0] - rect.middle()[0], 0.],
+            Align::Right => [all.right - rect.right, 0.],
+            Align::Top => [0., all.y - rect.y],
+            Align::Middle => [0., all.middle()[1] - rect.middle()[1]],
+            Align::Bottom => [0., all.bottom - rect.bottom],
+        };
+        self.shift_units(units.into_iter().map(|(ids, rect)| (ids, way(rect))));
     }
 
-    /// Leaves as much between each of these and the next one, from left to right or from top to bottom. The outer ones stay
-    /// where they are.
+    fn shift_units(&mut self, units: impl Iterator<Item = (Vec<String>, Point)>) {
+        self.shift_each(&units.filter(|(_, by)| *by != [0., 0.]).collect::<Vec<_>>());
+    }
+
+    /// Leaves as much between each of these and the next one, from left to right or from top to bottom. The outer two stay where
+    /// they are. Without room for the others between them, nothing moves.
     pub fn spread(&mut self, ids: &[String], goes_down: bool) {
         let axis = usize::from(goes_down);
         let mut units = self.units(ids);
         units.sort_by(|(_, a), (_, b)| a.middle()[axis].total_cmp(&b.middle()[axis]));
-        let Some(all) = units.iter().map(|(_, rect)| *rect).reduce(Rect::with).filter(|_| units.len() > 2) else {
+        let [(_, first), inner @ .., (_, last)] = &units[..] else { return };
+        let used: f64 = inner.iter().map(|(_, rect)| rect.size()[axis]).sum();
+        let start = sides_of(*first, axis)[1];
+        let between = (sides_of(*last, axis)[0] - start - used) / (inner.len() + 1) as f64;
+        if between < 0. {
             return;
-        };
-        let used: f64 = units.iter().map(|(_, rect)| rect.size()[axis]).sum();
-        let between = (all.size()[axis] - used) / (units.len() - 1) as f64;
-        let mut at = [all.x, all.y][axis];
-        for (ids, rect) in units {
-            let mut by = [0., 0.];
-            by[axis] = at - [rect.x, rect.y][axis];
-            at += rect.size()[axis] + between;
-            if by != [0., 0.] {
-                self.shift(&ids, by);
-            }
         }
+        let mut at = start;
+        let ways = inner.iter().map(|(ids, rect)| {
+            let mut by = [0., 0.];
+            by[axis] = at + between - sides_of(*rect, axis)[0];
+            at += between + rect.size()[axis];
+            (ids.clone(), by)
+        });
+        let ways: Vec<_> = ways.collect();
+        self.shift_units(ways.into_iter());
     }
 
     /// What is selected, in parts that move as one. Attached arrows aren't a part, because they follow.
@@ -159,7 +189,7 @@ impl Drawing {
                 continue;
             }
             let unit = self.mates(std::slice::from_ref(id));
-            let rect = self.bounds(&unit).unwrap_or_default();
+            let Some(rect) = self.moving_bounds(&unit) else { continue };
             units.push((unit, rect));
         }
         units

@@ -13,8 +13,10 @@ use crate::{
 const EDGE: f64 = 40.;
 
 impl Drawing {
-    /// These things as an SVG file, or all of them when there are none given. The bytes of its images are in there, so a model
-    /// gets this as a picture that somebody drew from it, and never as text.
+    /// These things as an SVG file, or all of them when there are none given.
+    ///
+    /// Never give this text to a model or an agent. It has the bytes of the images in it, and those would be millions of letters.
+    /// Draw it first, and hand out that picture.
     pub fn picture(&self, ids: &[String]) -> String {
         let ids = self.together(ids);
         let has = |id: Option<&str>| ids.iter().any(|other| id == Some(other.as_str()));
