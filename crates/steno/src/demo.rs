@@ -136,7 +136,7 @@ pub fn state() -> State {
         ].into(),
         deleted: None,
         memory: 16,
-        downloaded: [Package::Speech].into(),
+        downloaded: Package::ALL.into(),
         chosen,
         server: Server::Automatic,
         about_me: "I write short messages, in Dutch with friends and in English at work.".into(),

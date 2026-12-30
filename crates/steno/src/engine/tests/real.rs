@@ -85,6 +85,14 @@ impl World for Real {
         self.mac.speech(event)
     }
 
+    fn start_calls(&mut self, _: Store, _: calls::Settings, _: Vec<String>) {}
+
+    fn tell_calls(&mut self, _: calls::Input) {}
+
+    fn countries(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     fn language(&mut self, text: &str) -> Option<String> {
         self.mac.language(text)
     }
@@ -163,7 +171,7 @@ impl Studio {
         let folders = Folders { store, models: models.clone(), log: Log::to(folder.path().join("steno.log")) };
         let keys = Arc::new(Keys::new(folder.path().join("keys")));
         let engine = thread::spawn(move || {
-            let mac = Mac::new(helper, models, answers.clone(), window);
+            let mac = Mac::new(helper, models, PathBuf::from("/dev/null"), answers.clone(), window);
             let world = Real {
                 mac,
                 inbox: answers,

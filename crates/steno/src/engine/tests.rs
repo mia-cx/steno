@@ -48,8 +48,10 @@ struct Fake {
     prompts: Vec<String>,
     is_watching: bool,
     /// The number of every download that was asked for.
-    downloads: Vec<u64>,
+    downloads: Vec<(u64, Package)>,
     asked_for: Vec<Permission>,
+    /// What the Engine of Calls was told.
+    calls: Vec<calls::Input>,
     state: State,
     bars: Vec<Option<Bar>>,
     keys: (bool, bool),
@@ -189,11 +191,24 @@ impl World for Fake {
         self.is_watching = false;
     }
 
-    fn download(&mut self, number: u64, _: Package, _: PathBuf) {
-        self.downloads.push(number);
+    fn download(&mut self, number: u64, package: Package, _: PathBuf) {
+        self.downloads.push((number, package));
     }
 
     fn stop_download(&mut self) {}
+
+    fn start_calls(&mut self, _: Store, _: calls::Settings, _: Vec<String>) {}
+
+    fn tell_calls(&mut self, input: calls::Input) {
+        if matches!(input, calls::Input::Quit) {
+            self.answers.push_back(Input::CallsLeft);
+        }
+        self.calls.push(input);
+    }
+
+    fn countries(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     fn ask_for(&mut self, permission: Permission) {
         self.asked_for.push(permission);
@@ -213,7 +228,7 @@ impl World for Fake {
             Update::Bar(bar, _) => self.bars.push(bar),
             Update::Level(level) => assert!((0. ..=1.).contains(&level)),
             Update::Keys { talk, escape } => self.keys = (talk, escape),
-            Update::Left => {}
+            Update::Call(..) | Update::NoCall(_) | Update::Left => {}
         }
     }
 }
@@ -246,9 +261,13 @@ impl Desk {
     }
 
     fn get_models(&self) {
+        [Package::Speech, Package::Speakers].iter().for_each(|package| self.get(*package));
+    }
+
+    fn get(&self, package: Package) {
         let models = self.folder.path().join("models");
         fs::create_dir_all(&models).unwrap();
-        Package::Speech.files().iter().for_each(|file| fs::write(models.join(file.name), []).unwrap());
+        package.files().iter().for_each(|file| fs::write(models.join(file.name), []).unwrap());
     }
 
     fn start(&mut self) {
@@ -275,6 +294,7 @@ impl Desk {
             is_watching: false,
             downloads: Vec::new(),
             asked_for: Vec::new(),
+            calls: Vec::new(),
             state: State::default(),
             bars: Vec::new(),
             keys: (false, false),
@@ -383,8 +403,8 @@ impl Desk {
 
     /// The last download gets this far.
     fn downloads(&mut self, progress: Progress) {
-        let number = *self.world().downloads.last().expect("a download");
-        self.send(Input::Download { number, package: Package::Speech, progress });
+        let (number, package) = *self.world().downloads.last().expect("a download");
+        self.send(Input::Download { number, package, progress });
     }
 
     fn act(&mut self, action: Action) {
@@ -754,6 +774,7 @@ fn the_same_change_twice_makes_the_bar_ask() {
 #[test]
 fn a_new_installation_gets_its_model_and_then_talk_works() {
     let mut desk = Desk::empty();
+    desk.get(Package::Speakers);
     desk.start();
     assert_eq!((desk.world().downloads.len(), desk.state().modes[&Mode::Talk]), (1, Now::NoModel));
     assert!(desk.state().needs_setup());
@@ -767,7 +788,7 @@ fn a_new_installation_gets_its_model_and_then_talk_works() {
     assert!((desk.state().downloading[&Package::Speech] - 0.5).abs() < 0.01);
 
     // Who stops it isn't told that it failed, and can go on later.
-    let first = desk.world().downloads[0];
+    let (first, _) = desk.world().downloads[0];
     let from_first = |progress| Input::Download { number: first, package: Package::Speech, progress };
     desk.act(Action::StopDownload(Package::Speech));
     assert!(desk.state().downloading.is_empty() && desk.state().download_failed.is_empty());
@@ -1235,4 +1256,116 @@ fn a_long_text_replacement_doesnt_beat_more_words() {
     drop(store);
     desk.restart();
     assert_eq!(desk.stored()[0].cleaned, "we meet at ten on friday with the team");
+}
+
+fn call_entry(desk: &Desk, title: &str) -> (steno_store::CallId, Option<Entry>) {
+    let store = desk.engine.as_ref().unwrap().store.as_ref().unwrap();
+    let call = store.start_call(title, SystemTime::now()).unwrap();
+    let running = calls::entry(store, call).unwrap();
+    assert!(running.is_none(), "a Call that runs has another place on Home");
+    store.stop_call(call, SystemTime::now()).unwrap();
+    store.complete_call(call).unwrap();
+    (call, calls::entry(store, call).unwrap())
+}
+
+#[test]
+fn calls_are_on_home_and_can_be_deleted_and_brought_back() {
+    let mut desk = Desk::new();
+    desk.dictate("we meet");
+    let (call, entry) = call_entry(&desk, "Garden plans");
+    let id = entry.unwrap().id;
+    desk.send(Input::CallSaved(call));
+    let titles = |desk: &Desk| {
+        let calls = desk.state().history.iter().filter_map(|entry| match &entry.kind {
+            Kind::Call { title, .. } => Some(title.clone()),
+            Kind::Dictated { .. } => None,
+        });
+        calls.collect::<Vec<_>>()
+    };
+    assert_eq!((titles(&desk), desk.state().history.len()), (vec!["Garden plans".to_owned()], 2));
+    desk.act(Action::DeleteEntry(id));
+    assert!(titles(&desk).is_empty());
+    // Something changed in it meanwhile, but the owner deleted it.
+    desk.send(Input::CallSaved(call));
+    assert!(titles(&desk).is_empty());
+    desk.act(Action::Undo);
+    assert_eq!(titles(&desk).len(), 1);
+
+    // Once Undo is over it is really gone, and nobody works on it any more.
+    desk.act(Action::DeleteEntry(id));
+    desk.act(Action::Forget);
+    assert!(desk.world().calls.iter().any(|input| matches!(input, calls::Input::Deleted(gone) if *gone == [call])));
+    desk.restart();
+    assert!(titles(&desk).is_empty() && desk.state().history.len() == 1);
+    // Quitting is the end of Undo too.
+    let (_, entry) = call_entry(&desk, "Rehearsal");
+    desk.restart();
+    desk.act(Action::DeleteEntry(entry.unwrap().id));
+    desk.engine.take().unwrap().quit();
+    desk.start();
+    assert!(titles(&desk).is_empty());
+}
+
+#[test]
+fn the_engine_of_calls_hears_what_changes_for_it() {
+    let mut desk = Desk::new();
+    let told = |desk: &Desk| {
+        let settings =
+            |input: &calls::Input| if let calls::Input::Settings(new) = input { Some(new.clone()) } else { None };
+        desk.world().calls.iter().filter_map(settings).collect::<Vec<_>>()
+    };
+    desk.dictate("we meet");
+    assert!(told(&desk).is_empty(), "nothing changed for a Call");
+    desk.act(Action::SetDrafts(Some(Service::Codex)));
+    desk.act(Action::Set(Switch::Hide(Detail::Names), true));
+    let all = told(&desk);
+    assert_eq!((all.len(), &all[0].drafts), (2, &Some(calls::TextModel::Codex)));
+    assert!(all[1].hides.contains(&Hidden::Name) && all[1].hides.contains(&Hidden::Key));
+    desk.act(Action::Call(calls::Wish::Stop));
+    assert!(matches!(desk.world().calls.last(), Some(calls::Input::Wish(calls::Wish::Stop))));
+
+    // Steno waits for the last sound of a Call when it quits.
+    desk.send(Input::Quit);
+    assert!(desk.engine.as_ref().unwrap().has_left(desk.now));
+}
+
+#[test]
+fn downloads_go_one_after_another() {
+    let mut desk = Desk::empty();
+    desk.start();
+    // What Talk needs comes first.
+    assert_eq!(desk.world().downloads, [(1, Package::Speech)]);
+    desk.act(Action::Download(Package::Notes));
+    assert_eq!(desk.world().downloads.len(), 1);
+    desk.get(Package::Speech);
+    desk.send(Input::Download { number: 1, package: Package::Speech, progress: Progress::Done });
+    assert_eq!(desk.world().downloads.last(), Some(&(2, Package::Speakers)));
+    assert_eq!(desk.state().modes[&Mode::Talk], Now::Ready);
+    // One that waits can be taken out, and the one that runs goes on.
+    desk.act(Action::StopDownload(Package::Notes));
+    assert_eq!(desk.world().downloads.len(), 2);
+    desk.act(Action::Download(Package::Notes));
+    let failed = Progress::Failed("no network".into());
+    desk.send(Input::Download { number: 2, package: Package::Speakers, progress: failed });
+    assert_eq!(desk.world().downloads.last(), Some(&(3, Package::Notes)));
+    assert!(desk.state().download_failed.contains(&Package::Speakers));
+}
+
+#[test]
+fn an_older_version_gets_calls_turned_on() {
+    let mut desk = Desk::new();
+    desk.act(Action::Set(Switch::CleanUp, false));
+    {
+        let store = Store::open(&desk.store, &*desk.keys).unwrap();
+        let mut saved: serde_json::Value = store.setting("app").unwrap().unwrap();
+        saved.as_object_mut().unwrap().remove("knows_calls");
+        saved["on"].as_array_mut().unwrap().retain(|switch| switch["Mode"] != "Call");
+        store.set_setting("app", &saved).unwrap();
+    }
+    desk.restart();
+    assert!(desk.state().is_on(Switch::Mode(Mode::Call)) && !desk.state().is_on(Switch::CleanUp));
+    // The owner's own no stays.
+    desk.act(Action::Set(Switch::Mode(Mode::Call), false));
+    desk.restart();
+    assert!(!desk.state().is_on(Switch::Mode(Mode::Call)));
 }

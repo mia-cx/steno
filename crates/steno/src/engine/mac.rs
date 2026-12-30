@@ -1,8 +1,12 @@
 //! The real microphone, models and apps.
-use super::{Chore, Input, Progress, Update, World, speech::Speech};
+use super::{Chore, Input, Log, Progress, Update, World, speech::Speech};
 use crate::{
+    calls::{
+        self, Calls,
+        mac::{Links, Older},
+    },
     models::Package,
-    state::{AppRule, Permission},
+    state::{AppRule, CallApp, Permission},
 };
 use futures::channel::mpsc::UnboundedSender;
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
@@ -15,7 +19,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::{Sender, channel},
+        mpsc::{Receiver, Sender, channel},
     },
     thread,
     time::{Duration, Instant},
@@ -27,16 +31,21 @@ use steno_core::{
 use steno_mac::{
     Destination, Error, FieldWatch, Insertion, Permit, Refusal,
     apple_model::{self, Answering},
+    call::Sound,
     microphone::Recording,
-    permissions::{self, Microphone, Pane, Permissions},
+    permissions::{self, AppSound, Microphone, Pane, Permissions},
 };
 use steno_speech::{Helper, download};
+use steno_store::{CallId, Store};
 
 /// Apple's model falls asleep about 5 seconds after it did something.
 const AWAKE: Duration = Duration::from_secs(3);
 
 /// How long the owner gets to let go of Option before the text can't go out any more.
 const LET_GO: Duration = Duration::from_secs(2);
+/// How often it looks which app is in a call, and how many it offers.
+const LOOK: Duration = Duration::from_secs(3);
+const MOST_APPS: usize = 10;
 /// No dictation has this number.
 const OUT: Id = Id::MAX;
 
@@ -60,10 +69,23 @@ pub struct Mac {
     /// The last download, which can take a moment to end after a stop.
     downloads: Option<thread::JoinHandle<()>>,
     chores: Sender<Chore>,
+    /// What the Engine of Calls hears, and its other half until that starts.
+    calls: Sender<calls::Input>,
+    calls_inbox: Option<Receiver<calls::Input>>,
+    older: Older,
+    log: PathBuf,
 }
 
 impl Mac {
-    pub fn new(helper: PathBuf, models: PathBuf, inbox: Sender<Input>, window: UnboundedSender<Update>) -> Self {
+    pub fn new(
+        helper: PathBuf,
+        models: PathBuf,
+        log: PathBuf,
+        inbox: Sender<Input>,
+        window: UnboundedSender<Update>,
+    ) -> Self {
+        let (calls, calls_inbox) = channel();
+        let older = Older::default();
         let (chores, waiting) = channel::<Chore>();
         let answers = inbox.clone();
         thread::spawn(move || {
@@ -72,7 +94,11 @@ impl Mac {
             }
         });
         Self {
-            speech: Speech::new(Helper::new(helper), inbox.clone()),
+            speech: Speech::new(Helper::new(helper), inbox.clone(), calls.clone(), older.clone()),
+            calls,
+            calls_inbox: Some(calls_inbox),
+            older,
+            log,
             inbox,
             window,
             models,
@@ -335,12 +361,62 @@ impl World for Mac {
         self.stops_download.store(true, Ordering::Relaxed);
     }
 
+    fn start_calls(&mut self, store: Store, settings: calls::Settings, servers: Vec<String>) {
+        let Some(inbox) = self.calls_inbox.take() else { return };
+        *self.older.lock().expect("no panic inside") = store.share().ok().map(|store| (store, CallId(0)));
+        let links = Links {
+            inbox: self.calls.clone(),
+            engine: self.inbox.clone(),
+            window: self.window.clone(),
+            models: self.models.clone(),
+            speech: self.speech.client.clone(),
+            older: self.older.clone(),
+            log: Log::to(self.log.clone()),
+        };
+        let log = Log::to(self.log.clone());
+        thread::spawn(move || match calls::mac::Mac::new(links, servers) {
+            Ok(parts) => Calls::new(parts, store, settings, log).run(&inbox),
+            Err(error) => log.write(&format!("there are no Calls: {error}")),
+        });
+        let inbox = self.inbox.clone();
+        thread::spawn(move || {
+            let mut last = None;
+            loop {
+                let apps = call_apps();
+                if last.as_ref() != Some(&apps) {
+                    last = Some(apps.clone());
+                    if inbox.send(Input::CallApps(apps)).is_err() {
+                        return;
+                    }
+                }
+                thread::sleep(LOOK);
+            }
+        });
+    }
+
+    fn tell_calls(&mut self, input: calls::Input) {
+        let _ = self.calls.send(input);
+    }
+
+    fn countries(&self) -> Vec<String> {
+        let languages = NSLocale::preferredLanguages();
+        let codes = languages.iter().filter_map(|code| Some(code.to_string().rsplit_once('-')?.1.to_owned()));
+        let here = NSLocale::currentLocale().regionCode().map(|code| code.to_string());
+        let mut codes: Vec<String> = here.into_iter().chain(codes).collect();
+        codes.sort_unstable();
+        codes.dedup();
+        codes
+    }
+
     fn ask_for(&mut self, permission: Permission) {
         match permission {
             Permission::Microphone if Permissions::now().microphone == Microphone::NotAsked => {
                 permissions::ask_for_microphone();
             }
             Permission::Microphone => Pane::Microphone.open(),
+            Permission::AppSound if Permissions::now().app_sound == AppSound::NotAsked => {
+                permissions::ask_for_app_sound();
+            }
             Permission::AppSound => Pane::AppSound.open(),
             _ => Pane::Control.open(),
         }
@@ -357,6 +433,17 @@ impl World for Mac {
     fn show(&mut self, update: Update) {
         let _ = self.window.unbounded_send(update);
     }
+}
+
+/// The open apps that a Call can hear, the likeliest first.
+fn call_apps() -> Vec<CallApp> {
+    let mut apps = steno_mac::call::apps();
+    apps.retain(|app| !app.id.starts_with("cx.mia.steno"));
+    apps.sort_by_key(|app| std::cmp::Reverse(app.sound));
+    apps.truncate(MOST_APPS);
+    let app =
+        |app: steno_mac::call::App| CallApp { is_in_call: app.sound == Sound::InCall, id: app.id, name: app.name };
+    apps.into_iter().map(app).collect()
 }
 
 /// What a refusal means to the owner.
@@ -376,7 +463,7 @@ fn why(refusal: Refusal) -> Why {
 unsafe extern "C" {}
 
 /// The language that most of this text is in, by its English name.
-fn language(text: &str) -> Option<String> {
+pub fn language(text: &str) -> Option<String> {
     let text = NSString::from_str(text);
     // SAFETY: Apple documents this class method, which takes a text and gives a text or nothing.
     let code: Option<Retained<NSString>> =

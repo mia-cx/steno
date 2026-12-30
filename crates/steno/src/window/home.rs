@@ -5,7 +5,7 @@ use crate::{
     calls::Wish,
     look::{BODY, app_icon, push, symbol},
     menu::start,
-    state::{Action, AppRule, Entry, Kind, Mode, Switch, Trouble},
+    state::{Action, AppRule, Entry, Kind, Trouble},
 };
 use gpui_kit::{
     component::{
@@ -90,7 +90,7 @@ impl Main {
             };
             return Some(self.look.row(call.title.clone(), time, [open, end].map(IntoElement::into_any_element)));
         }
-        if state.later.contains(&Mode::Call) || !state.is_on(Switch::Mode(Mode::Call)) {
+        if !state.can_start_call() {
             return None;
         }
         let likely = state.call_apps.first().filter(|app| app.is_in_call);

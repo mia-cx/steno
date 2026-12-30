@@ -68,24 +68,57 @@ pub const BUILT_IN: &str = "Apple On-Device";
 /// A model that this version of Steno can download and use. The table has many more, and those come later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Package {
-    /// What Talk hears with.
+    /// What Talk and a Call hear with.
     Speech,
+    /// Tells people in a Call apart.
+    Speakers,
+    /// Makes the Notes of a Call.
+    Notes,
 }
 
+const MINISTRAL: ModelFile = ModelFile {
+    name: "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
+    url: "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF/resolve/eb599d408350ea2bb60452cb86be7c7b2fc28227/Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
+    bytes: 2_147_023_008,
+    sha256: "9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8",
+};
+
 impl Package {
+    pub const ALL: [Self; 3] = [Self::Speech, Self::Speakers, Self::Notes];
+
     pub fn of(model: &str) -> Option<Self> {
-        [Self::Speech].into_iter().find(|package| package.model() == model)
+        Self::ALL.into_iter().find(|package| package.model() == model)
     }
 
     pub fn model(self) -> &'static str {
         match self {
             Self::Speech => "Nemotron Labs Unified 0.6B",
+            Self::Speakers => "Nemotron 3 Diarization",
+            Self::Notes => "Ministral 3 3B 2512",
         }
+    }
+
+    /// What it is for, and how much there is to download.
+    pub fn about(self) -> String {
+        let what = match self {
+            Self::Speech => "Speech",
+            Self::Speakers => "Tells people in a call apart",
+            Self::Notes => "Notes of a call",
+        };
+        let bytes: u64 = self.files().iter().map(|file| file.bytes).sum();
+        let size = if bytes > 1_000_000_000 {
+            format!("{:.1} GB", bytes as f64 / 1e9)
+        } else {
+            format!("{} MB", bytes / 1_000_000)
+        };
+        format!("{what}, {size}")
     }
 
     pub fn files(self) -> &'static [ModelFile] {
         match self {
             Self::Speech => &[ModelFile::WORDS, ModelFile::VOICE],
+            Self::Speakers => &[ModelFile::SPEAKERS],
+            Self::Notes => &[MINISTRAL],
         }
     }
 }
@@ -240,8 +273,12 @@ mod tests {
     #[test]
     fn everything_to_download_is_in_the_table() {
         let names: Vec<_> = CATALOG.1.iter().map(|model| model.name.as_str()).collect();
-        assert!(names.contains(&Package::Speech.model()) && names.contains(&BUILT_IN));
-        assert_eq!(Package::of(Package::Speech.model()), Some(Package::Speech));
+        assert!(names.contains(&BUILT_IN));
+        for package in Package::ALL {
+            assert!(names.contains(&package.model()));
+            assert_eq!(Package::of(package.model()), Some(package));
+        }
+        assert_eq!(pick(16)[&Job::CallNotes], Package::Notes.model());
         assert_eq!(Package::of("Breeze ASR 25"), None);
     }
 }

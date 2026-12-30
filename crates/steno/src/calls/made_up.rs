@@ -103,7 +103,7 @@ impl Parts for Fake {
         self.is_app_open
     }
 
-    fn listen(&mut self, stream: u64, source: SourceId, is_alone: bool, from: u64, _: u64) {
+    fn listen(&mut self, stream: u64, (_, source): (CallId, SourceId), is_alone: bool, from: u64) {
         let new = Stream { source, is_alone, from, sound: Vec::new(), told: 0, is_new: true };
         self.streams.insert(stream, new);
     }
@@ -126,6 +126,10 @@ impl Parts for Fake {
 
     fn forget(&mut self, stream: u64) {
         self.streams.remove(&stream);
+    }
+
+    fn speech(&mut self, _: steno_speech::Event) -> Option<Input> {
+        None
     }
 
     fn language(&mut self, _: &str) -> Option<String> {

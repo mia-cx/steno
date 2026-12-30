@@ -6,6 +6,7 @@
 use crate::{
     calls::{Change, Page, Paper, Wish, Work},
     change_call,
+    models::Package,
     state::State,
 };
 use gpui_kit::{App, Entity};
@@ -222,7 +223,13 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
                 _ => paper("", Work::Failed),
             }];
         }
-        "no-model" => state.update(cx, |state, _| state.drafts = None),
+        "no-model" => {
+            page.notes = Notes::default();
+            state.update(cx, |state, _| {
+                state.drafts = None;
+                state.downloaded.remove(&Package::Notes);
+            });
+        }
         "long" => {
             page = long();
             cx.spawn(async move |cx| {

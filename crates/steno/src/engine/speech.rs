@@ -1,24 +1,41 @@
 //! The speech helper, and which of its jobs belongs to what.
 use super::Input;
-use std::{collections::HashMap, io, path::Path, sync::mpsc::Sender};
+use crate::calls::{
+    self,
+    mac::{Older, read_older},
+};
+use std::{
+    collections::HashMap,
+    io,
+    path::Path,
+    sync::{Arc, mpsc::Sender},
+};
 use steno_core::{talk::Id, transcript::SourceId};
 use steno_speech::{Client, Company, Delay, Event, Helper, JobId, ModelFile, Settings, Words};
 
-/// Talk only has the microphone.
-const MICROPHONE: SourceId = SourceId(0);
+/// Talk only has the microphone. A Call that runs at the same time numbers its Sources from 0.
+const MICROPHONE: SourceId = SourceId(u32::MAX);
 
 pub struct Speech {
-    client: Client,
+    /// Calls use it too, because one helper has the models for both.
+    pub client: Arc<Client>,
     live: HashMap<Id, JobId>,
     pieces: HashMap<JobId, (Id, usize)>,
 }
 
 impl Speech {
-    pub fn new(helper: Helper, inbox: Sender<Input>) -> Self {
-        // Live words are only for the bar, so sound that the client doesn't have any more isn't worth a look on the disk.
-        let older = |_, _, _| Err(io::ErrorKind::NotFound.into());
-        // The Engine is only gone when Steno quits.
-        let client = Client::start(helper, older, move |event| drop(inbox.send(Input::Speech(event))));
+    pub fn new(helper: Helper, inbox: Sender<Input>, calls: Sender<calls::Input>, older: Older) -> Self {
+        let older = move |_, source, range| match source {
+            // Live words are only for the bar, so sound that the client doesn't have any more isn't worth a look on the disk.
+            MICROPHONE => Err(io::ErrorKind::NotFound.into()),
+            _ => read_older(&older, source, &range),
+        };
+        // Both are only gone when Steno quits, and each knows its own jobs.
+        let tell = move |event: Event| {
+            let _ = calls.send(calls::Input::Speech(event.clone()));
+            let _ = inbox.send(Input::Speech(event));
+        };
+        let client = Arc::new(Client::start(helper, older, tell));
         Self { client, live: HashMap::new(), pieces: HashMap::new() }
     }
 

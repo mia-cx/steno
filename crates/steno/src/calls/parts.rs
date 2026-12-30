@@ -7,7 +7,7 @@ use steno_core::{
     transcript::SourceId,
     word_lists::WordLists,
 };
-use steno_redact::{Country, Kind};
+use steno_redact::Kind;
 use steno_store::CallId;
 
 /// What the Engine of a Call asks for. Nothing here may wait: the answers come later, as [`Input`]. A test brings its own.
@@ -19,13 +19,15 @@ pub trait Parts {
     fn stop_recording(&mut self);
     fn is_open(&self, app: &str) -> bool;
 
-    /// Starts a stream of the speech models. The Call may have sound from `earliest` on.
-    fn listen(&mut self, stream: u64, source: SourceId, is_alone: bool, from: u64, earliest: u64);
+    /// Starts a stream of the speech models for a Source of this Call.
+    fn listen(&mut self, stream: u64, source: (CallId, SourceId), is_alone: bool, from: u64);
     fn hear(&mut self, stream: u64, samples: &[f32]);
     /// [`Input::Ended`] comes after its last words.
     fn finish(&mut self, stream: u64);
     /// Stops this stream without its last words.
     fn forget(&mut self, stream: u64);
+    /// What the speech models tell, when it is about a stream of these.
+    fn speech(&mut self, event: steno_speech::Event) -> Option<Input>;
 
     /// The English name of the language that this text is in, when that is clear.
     fn language(&mut self, text: &str) -> Option<String>;
@@ -88,7 +90,7 @@ pub enum Failure {
 }
 
 /// What the owner set, as far as a Call needs it.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Settings {
     /// This Mac's memory in GB.
     pub memory: u64,
@@ -98,7 +100,8 @@ pub struct Settings {
     pub notes: Option<TextModel>,
     pub drafts: Option<TextModel>,
     pub hides: Vec<Kind>,
-    pub countries: Vec<Country>,
+    /// Where the owner is, as ISO codes. Numbers and addresses look different in each.
+    pub countries: Vec<String>,
     /// Where every Call goes as a Markdown file.
     pub folder: Option<PathBuf>,
 }
@@ -108,7 +111,7 @@ pub enum Update {
     Page(CallId, Change),
     Now(Option<Now>),
     /// A Call was added, or changed in what Home shows of it.
-    Saved,
+    Saved(CallId),
     /// Everything is finished, so the app can go.
     Left,
 }

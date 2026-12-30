@@ -8261,7 +8261,9 @@ dependencies = [
  "steno-redact",
  "steno-speech",
  "steno-store",
+ "steno-text",
  "tempfile",
+ "tokio",
  "tray-icon",
 ]
 

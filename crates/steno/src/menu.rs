@@ -50,7 +50,7 @@ fn groups(state: &State) -> Vec<Vec<Line>> {
         second.push(Line::OpenCall);
         second.extend(call.offers_mute.then_some(Line::Mute));
         second.push(Line::EndCall);
-    } else if has(Mode::Call) && state.is_on(Switch::Mode(Mode::Call)) {
+    } else if state.can_start_call() {
         second.extend(state.call_apps.first().filter(|app| app.is_in_call).cloned().map(Line::StartWith));
         second.extend(state.call_apps.iter().cloned().map(|app| Line::Start(Some(app))));
         second.push(Line::Start(None));

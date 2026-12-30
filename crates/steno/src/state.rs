@@ -360,11 +360,17 @@ impl State {
         self.call.is_some()
     }
 
+    /// Whether everything is there for a Call, and none runs.
+    pub fn can_start_call(&self) -> bool {
+        self.status(Mode::Call) == "Not Recording"
+    }
+
     /// What a Mode is doing, in the words of the menu and the Settings page.
     pub fn status(&self, mode: Mode) -> &'static str {
         let now = self.modes.get(&mode).copied().unwrap_or_default();
         match (mode, now) {
             _ if self.later.contains(&mode) => "Comes Later",
+            _ if mode == Mode::Call && self.in_call() => "Recording",
             _ if !self.is_on(Switch::Mode(mode)) => "Turned Off",
             _ if self.mode_lacks_permission(mode) => "Needs Permission",
             (_, Now::Loading) => "Loading Model",
@@ -372,7 +378,6 @@ impl State {
             (_, Now::NoModel) => "Needs Speech Model",
             (Mode::Talk, Now::Ready) => "Ready, Hold ⌥Space",
             (Mode::Talk, Now::Busy) => "Listening",
-            (Mode::Call, _) if self.in_call() => "Recording",
             (Mode::Call, _) => "Not Recording",
             (Mode::Tab, Now::Ready) => "Ready",
             (Mode::Tab, Now::Busy) => "Suggesting",

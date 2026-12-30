@@ -348,7 +348,7 @@ impl Live {
                 let page = &desk.pages[&self.id];
                 let is_alone = page.source(source).is_some_and(|source| page.is_alone(source));
                 self.streams.insert(stream, Stream { source, heard_until: from });
-                desk.parts.listen(self.tag(stream.into()), source, is_alone, from, 0);
+                desk.parts.listen(self.tag(stream.into()), (self.id, source), is_alone, from);
             }
             Action::Hear { stream, sound } => self.give(stream, sound, desk),
             Action::Silence { stream, gap } => {

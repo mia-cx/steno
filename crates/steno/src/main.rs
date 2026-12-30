@@ -4,7 +4,6 @@
 //! `--demo first-start` is a new installation, and `--demo call-…` opens the window of a Call (see `demo::calls`).
 mod bar;
 mod call_window;
-#[allow(dead_code, reason = "the Engine of a Call is joined next")]
 mod calls;
 mod demo;
 mod engine;
@@ -237,8 +236,9 @@ fn real(cx: &mut App) -> Steno {
         let _is_there = is_there;
         // The log needs the folder, and the store says so itself when that can't be made.
         let _ = std::fs::create_dir_all(&folder);
-        let folders = Folders { log: Log::to(folder.join("steno.log")), store: folder, models: models.clone() };
-        let world = Mac::new(helper(), models, answers, window);
+        let log = folder.join("steno.log");
+        let folders = Folders { log: Log::to(log.clone()), store: folder, models: models.clone() };
+        let world = Mac::new(helper(), models, log, answers, window);
         let memory = NSProcessInfo::processInfo().physicalMemory() >> 30;
         Engine::new(world, folders, Arc::new(PasswordStore), memory).run(&input);
     });
@@ -282,6 +282,15 @@ fn real(cx: &mut App) -> Steno {
                     shown.level = level;
                     cx.notify();
                 }),
+                Update::Call(call, change) => change_call(call, change, cx),
+                Update::NoCall(call) => {
+                    if let Some((window, _)) =
+                        cx.global::<Running>().calls.get(&call).and_then(|open| open.window.clone())
+                    {
+                        forget_call(call, cx);
+                        let _ = window.update(cx, |_, window, _| window.remove_window());
+                    }
+                }
                 Update::Keys { talk, escape } => keys.set(talk, escape),
                 Update::Left => cx.quit(),
             });

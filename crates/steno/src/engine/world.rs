@@ -1,11 +1,13 @@
 //! Everything outside the Engine: the microphone, the models, other apps and the window.
 use super::{Input, log::Log};
 use crate::{
+    calls,
     models::Package,
     state::{AppRule, Permission, State},
 };
 use std::path::{Path, PathBuf};
 use steno_core::talk::{Bar, Id};
+use steno_store::{CallId, Store};
 
 /// Work for a thread of its own. What it gives comes back as input.
 pub type Chore = Box<dyn FnOnce() -> Option<Input> + Send>;
@@ -57,6 +59,12 @@ pub trait World {
     fn download(&mut self, number: u64, package: Package, folder: PathBuf);
     fn stop_download(&mut self);
 
+    /// Starts the Engine of Calls with a store of its own. The llama servers in `servers` may be used.
+    fn start_calls(&mut self, store: Store, settings: calls::Settings, servers: Vec<String>);
+    fn tell_calls(&mut self, input: calls::Input);
+    /// Where the owner is, as ISO codes.
+    fn countries(&self) -> Vec<String>;
+
     fn ask_for(&mut self, permission: Permission);
     fn launch_at_login(&mut self, is_on: bool);
     fn later(&mut self, chore: Chore);
@@ -70,6 +78,10 @@ pub enum Update {
     Bar(Option<Bar>, String),
     /// How loud it is now, from 0 to 1.
     Level(f32),
+    /// Something in this Call.
+    Call(CallId, calls::Change),
+    /// This Call was deleted.
+    NoCall(CallId),
     /// Everything is finished, so the app can go.
     Left,
     /// Which keys Steno takes from other apps.

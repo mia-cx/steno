@@ -4,6 +4,7 @@
 //! the one that records, or else the last one that still has something left to do. Everything about it is in the store at
 //! every moment, so a crash, a quit and a newer Call that needs its place are all the same: it goes on later from there.
 mod live;
+pub mod mac;
 #[cfg(test)]
 mod made_up;
 mod page;
@@ -16,7 +17,11 @@ mod tests;
 pub use page::{Change, Page, Paper, Work};
 pub use parts::{Answer, Failure, Now, Parts, Pressure, Question, Settings, TextModel, Update, Wish};
 
-use crate::engine::Log;
+use crate::{
+    engine::Log,
+    state::{Entry, Kind},
+};
+use jiff::tz::TimeZone;
 use live::Live;
 use papers::Papers;
 use std::{
@@ -24,9 +29,13 @@ use std::{
     sync::mpsc::{Receiver, RecvTimeoutError},
     time::{Duration, Instant, SystemTime},
 };
-use steno_core::{SAMPLE_RATE, call::Phase, transcript::SpeakerId};
+use steno_core::{
+    SAMPLE_RATE,
+    call::Phase,
+    transcript::{SpeakerId, Turn},
+};
 use steno_notes::Notes;
-use steno_redact::{Redactor, Session};
+use steno_redact::{Country, Redactor, Session};
 use steno_store::{Call, CallId, CallState, NoteLine, NotesText, Store};
 
 /// When Steno was gone for longer than this, the Call that a crash cut off is over.
@@ -39,6 +48,7 @@ pub enum Input {
     Wish(Wish),
     Settings(Box<Settings>),
     Sound(steno_mac::call::Event),
+    Speech(steno_speech::Event),
     Stopped,
     Heard {
         stream: u64,
@@ -90,7 +100,7 @@ struct Desk<P> {
 
 impl<P: Parts> Calls<P> {
     pub fn new(parts: P, store: Store, settings: Settings, log: Log) -> Self {
-        let redactor = Redactor::new(&settings.hides, &settings.countries);
+        let redactor = settings.redactor();
         let desk = Desk {
             parts,
             store,
@@ -165,9 +175,14 @@ impl<P: Parts> Calls<P> {
         match input {
             Input::Wish(wish) => self.wish(wish, now),
             Input::Settings(settings) => {
-                self.desk.redactor = Redactor::new(&settings.hides, &settings.countries);
+                self.desk.redactor = settings.redactor();
                 self.desk.sessions.clear();
                 self.desk.settings = *settings;
+            }
+            Input::Speech(event) => {
+                if let Some(input) = self.desk.parts.speech(event) {
+                    self.tell(input, now);
+                }
             }
             Input::Deleted(calls) => calls.into_iter().for_each(|call| self.deleted(call)),
             Input::Quit => {
@@ -237,7 +252,7 @@ impl<P: Parts> Calls<P> {
             wish => {
                 let is_live = |call| self.live.as_ref().is_some_and(|live| live.id == call);
                 if let Some(call) = self.desk.edit(wish) {
-                    self.desk.parts.show(Update::Saved);
+                    self.desk.parts.show(Update::Saved(call));
                     if !is_live(call) {
                         self.desk.write_file(call);
                     }
@@ -257,7 +272,10 @@ impl<P: Parts> Calls<P> {
             self.desk.let_go_of(live.id);
         }
         self.live = Live::start(app, &mut self.desk, now);
-        self.desk.parts.show(Update::Saved);
+        // Its window comes with it.
+        if let Some(call) = self.live.as_ref().map(|live| live.id) {
+            self.wish(Wish::Open(call), now);
+        }
     }
 
     fn deleted(&mut self, call: CallId) {
@@ -367,7 +385,7 @@ impl<P: Parts> Desk<P> {
             self.change(call, Change::Title(title));
         }
         self.write_file(call);
-        self.parts.show(Update::Saved);
+        self.parts.show(Update::Saved(call));
     }
 
     fn write_file(&mut self, call: CallId) {
@@ -434,6 +452,43 @@ fn load(store: &Store, call: CallId) -> steno_store::Result<Page> {
     let people: Vec<SpeakerId> = page.turns().iter().map(|turn| turn.speaker).collect();
     people.into_iter().for_each(|speaker| page.meet(speaker));
     Ok(page)
+}
+
+/// A Call as Home shows it. `None` while it is recorded, because Home has another place for that one.
+pub fn entry(store: &Store, call: CallId) -> steno_store::Result<Option<Entry>> {
+    if store.call(call)?.state == CallState::Running {
+        return Ok(None);
+    }
+    let page = load(store, call)?;
+    let text = |is_raw: bool| {
+        let line = |turn: &Turn| {
+            let cleaned = page.cleaned.get(&turn.id).filter(|_| !is_raw);
+            format!("{}: {}", page.name(turn.speaker), cleaned.unwrap_or(&turn.text))
+        };
+        page.turns().into_iter().map(line).collect::<Vec<_>>().join("\n")
+    };
+    let (raw, cleaned) = (text(true), text(false));
+    let mut speakers = Vec::new();
+    for name in page.people.iter().map(|speaker| page.name(*speaker)) {
+        if !speakers.contains(&name) {
+            speakers.push(name);
+        }
+    }
+    let at = jiff::Timestamp::try_from(page.started_at).unwrap_or_default().to_zoned_datetime(TimeZone::system());
+    let minutes = (time(page.end()).as_secs() + 30) / 60;
+    let kind = Kind::Call { id: call, title: page.title.clone(), minutes: minutes.max(1) as u32, speakers };
+    let cleaned = (cleaned != raw).then_some(cleaned);
+    Ok(Some(Entry { id: CALL + call.0 as u64, at, kind, raw, cleaned }))
+}
+
+/// Entries of Calls on Home are numbered from here, far from those of dictations.
+pub const CALL: u64 = 1 << 61;
+
+impl Settings {
+    fn redactor(&self) -> Redactor {
+        let countries: Vec<_> = self.countries.iter().filter_map(|code| Country::from_code(code)).collect();
+        Redactor::new(&self.hides, &countries)
+    }
 }
 
 /// What the Notes say, for search and the Markdown file.

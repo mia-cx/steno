@@ -2,7 +2,8 @@
 use super::{Jump, Look, clock, link, pane};
 use crate::{
     calls::{Change, Page, Wish},
-    look::{field, symbol},
+    look::{field, push, symbol},
+    models::Package,
     state::{Action, Steno},
 };
 use gpui_kit::{
@@ -27,7 +28,7 @@ pub struct NotesPane {
     focus: FocusHandle,
     /// The keyboard goes back to a line after it was edited.
     lines: BTreeMap<LineId, FocusHandle>,
-    _changes: Subscription,
+    _changes: [Subscription; 2],
 }
 
 struct Editing {
@@ -44,12 +45,20 @@ enum What {
 
 impl NotesPane {
     pub fn new(steno: Steno, page: Entity<Page>, cx: &mut Context<Self>) -> Self {
+        let state = cx.observe(&steno.state, |_, _, cx| cx.notify());
         let changes = cx.subscribe(&page, |_, _, change: &Change, cx| {
             if matches!(change, Change::Opened(_) | Change::Notes(_) | Change::Status(_)) {
                 cx.notify();
             }
         });
-        Self { steno, page, editing: None, focus: cx.focus_handle(), lines: BTreeMap::new(), _changes: changes }
+        Self {
+            steno,
+            page,
+            editing: None,
+            focus: cx.focus_handle(),
+            lines: BTreeMap::new(),
+            _changes: [state, changes],
+        }
     }
 
     fn edit(&mut self, what: What, window: &mut Window, cx: &mut Context<Self>) {
@@ -210,6 +219,20 @@ impl Render for NotesPane {
         // Without this the pane would look broken on a small Mac.
         let comes_later = page.notes.lines().is_empty()
             && page.status.as_ref().is_some_and(|now| now.phase == Phase::Recording && now.room < Room::Everything);
+        let (state, package) = (self.steno.state.read(cx), Package::Notes);
+        let needs_model = (!state.downloaded.contains(&package)).then(|| {
+            let control = match state.downloading.get(&package) {
+                Some(done) => look.caption(format!("Downloading, {:.0}%", done * 100.)).into_any_element(),
+                None => {
+                    let steno = self.steno.clone();
+                    let get = push("get notes", "Download").primary();
+                    get.on_click(move |_, _, cx| steno.send(Action::Download(package), cx)).into_any_element()
+                }
+            };
+            look.row("Notes need a model", package.about(), [control])
+        });
+        let comes_later = comes_later && needs_model.is_none();
+        let page = self.page.read(cx);
         let summary = Some(page.notes.summary.clone()).filter(|summary| !summary.is_empty());
         let sections =
             [Kind::ToDo, Kind::Decision, Kind::Question].map(|kind| self.section(kind, cx).into_any_element());
@@ -221,6 +244,7 @@ impl Render for NotesPane {
             .pt(px(10.))
             .pb(px(20.))
             .when(comes_later, |all| all.child(look.caption("This Mac makes the Notes after the call.")))
+            .children(needs_model)
             .children(summary)
             .children(sections);
         div()
