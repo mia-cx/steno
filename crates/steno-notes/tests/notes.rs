@@ -536,6 +536,103 @@ fn two_results_of_one_question_are_two_lines() {
     assert_eq!(texts(&notes), ["Mail Legal", "Legal hears it on Monday"]);
 }
 
+/// N1 was found first, but it says what holds now.
+#[test]
+fn joined_lines_say_what_was_said_last() {
+    let (turns, lists) = (turns(&TRIP), WordLists::default());
+    let mut notes = Notes::default();
+    let request = notes.during(&call(&turns[..2], &lists), 2 * MINUTE).unwrap();
+    let line = |from: u64, replaces, text| json!({ "from": [from], "replaces": replaces, "text in English": text });
+    let first = json!([
+        line(1, "new", "Meet on Thursday"),
+        line(2, "new", "The day is Thursday"),
+        line(2, "new", "Meet in the park"),
+        line(2, "new", "The park is the place"),
+        line(1, "new", "Bo likes the plan"),
+    ]);
+    notes.take(&request, &answer(json!([]), json!([]), first)).unwrap();
+    let request = notes.during(&call(&turns, &lists), 4 * MINUTE).unwrap();
+    notes.take(&request, &decision(&request, "Friday is even", "N1", "Meet on Friday")).unwrap();
+
+    let request = notes.after(&call(&turns, &lists)).unwrap();
+    notes.take(&request, &entries(&[(&["N1", "N2"], "yes"), (&["N3", "N4"], "yes")])).unwrap();
+    // Two from the same turn: the one that was found last counts.
+    assert_eq!(texts(&notes), ["Meet on Friday", "The park is the place", "Bo likes the plan"]);
+    let line = &notes.lines()[0];
+    assert_eq!((line.id.to_string().as_str(), line.at), ("N1", 3 * MINUTE));
+    assert_eq!((line.turns.len(), line.turns.last()), (3, Some(&id(3))));
+}
+
+/// A long turn on one side ends after a short, later one on the other side.
+#[test]
+fn what_was_said_earlier_never_undoes_a_newer_line() {
+    let lists = WordLists::default();
+    let long = Said {
+        turn: TurnId { source: SourceId(1), number: 0 },
+        start: 0,
+        speaker: "Ann",
+        text: "Forget the flyers, nobody reads them. And so on, and so on.",
+    };
+    let short = Said { turn: id(0), start: MINUTE, speaker: "Bo", text: "No, I'll print the flyers after all." };
+    let mut notes = Notes::default();
+    let request = notes.during(&call(&[short], &lists), 2 * MINUTE).unwrap();
+    let line = |text| json!([{ "from": [1], "replaces": "new", "text in English": text }]);
+    notes.take(&request, &answer(line("Print the flyers"), json!([]), json!([]))).unwrap();
+
+    let turns = [long, short];
+    let request = notes.during(&call(&turns, &lists), 4 * MINUTE).unwrap();
+    let from = number_of(&request, "Forget the flyers");
+    let settled =
+        json!({ "todos": [], "decisions": [], "open": [], "settled": [{ "from": [from], "note": "N1" }] }).to_string();
+    for answer in [settled, decision(&request, "Forget the flyers", "N1", "No flyers")] {
+        let mut notes = notes.clone();
+        notes.take(&request, &answer).unwrap();
+        assert_eq!(texts(&notes), ["Print the flyers"]);
+        assert_eq!((notes.lines()[0].kind, notes.lines()[0].at), (Kind::ToDo, MINUTE));
+    }
+}
+
+/// The app gives an empty answer when the request or the answer was too long.
+#[test]
+fn a_broken_summary_is_asked_again_with_half_of_what_happened() {
+    let said: Vec<_> = (0..8).map(|number| format!("Ann: This is what we do in week {number}.")).collect();
+    let (turns, lists) = (turns(&said.iter().map(String::as_str).collect::<Vec<_>>()), WordLists::default());
+    let mut notes = Notes::default();
+    for count in 1..=turns.len() {
+        let request = notes.during(&call(&turns[..count], &lists), count as u64 * MINUTE).unwrap();
+        notes.take(&request, &NOTHING.replace("They talk.", &format!("Outcome {count}."))).unwrap();
+    }
+    let call = call(&turns, &lists);
+    let outcomes = |request: &Request| -> Vec<usize> {
+        (1..=8).filter(|number| request.text.contains(&format!("Outcome {number}."))).collect()
+    };
+    // Which outcomes break the answer, what is asked, and what gets into the summary.
+    for (broken, asked, summed_up) in [
+        (vec![3], vec![1..=8, 1..=4, 1..=2, 3..=8, 3..=5, 3..=3, 4..=8], vec![1, 2, 4, 5, 6, 7, 8]),
+        (vec![1, 2, 3, 4, 5, 6, 7, 8], vec![], vec![]),
+    ] {
+        for broken_answer in ["", r#"{"title": "Weeks", "summ"#] {
+            let (mut notes, mut requests, mut good) = (notes.clone(), Vec::new(), Vec::new());
+            while let Some(request) = notes.after(&call) {
+                let shown = outcomes(&request);
+                requests.push(shown.clone());
+                assert!(requests.len() < 40, "it never ends: {requests:?}");
+                if shown.iter().any(|number| broken.contains(number)) {
+                    assert_eq!(notes.take(&request, broken_answer), Err(Error::Broken));
+                } else {
+                    notes.take(&request, r#"{"title": "Weeks", "summary": "Eight weeks."}"#).unwrap();
+                    good.extend(shown);
+                }
+            }
+            assert_eq!(good, summed_up, "{requests:?}");
+            assert_eq!(notes.title.is_empty(), summed_up.is_empty());
+            if !asked.is_empty() {
+                assert_eq!(requests, asked.iter().cloned().map(Vec::from_iter).collect::<Vec<_>>());
+            }
+        }
+    }
+}
+
 /// A model that answers anything.
 struct Nonsense {
     random: Random,

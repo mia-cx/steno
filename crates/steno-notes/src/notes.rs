@@ -258,11 +258,13 @@ impl Notes {
         let kinds = [(Kind::ToDo, todos), (Kind::Decision, decisions), (Kind::Question, open)];
         let found: Vec<_> =
             kinds.into_iter().flat_map(|(kind, lines)| lines.into_iter().map(move |line| (kind, line))).collect();
-        // Something new has to say that a line is over. When it also gets something in its place, it isn't.
+        // Something new has to say that a line is over, and not a long turn that began before it. When it also gets
+        // something in its place, it isn't over.
         let mut named: HashSet<_> = found.iter().filter_map(|(_, line)| number(&line.replaces)).collect();
         for Settled { from, note } in settled {
-            let id = number(&note).filter(|id| !named.contains(id) && !request.part.pieces(&from).is_empty());
-            self.lines.retain(|line| line.is_from_owner || Some(line.id) != id);
+            let Some(id) = number(&note).filter(|id| !named.contains(id)) else { continue };
+            let Some(said_at) = request.part.pieces(&from).last().map(|piece| piece.at) else { continue };
+            self.lines.retain(|line| line.is_from_owner || line.id != id || line.at > said_at);
         }
         for (kind, found) in found {
             let Some(new) = self.line_from(request, kind, &found) else { continue };
@@ -298,8 +300,11 @@ impl Notes {
     }
 
     fn take_summary(&mut self, request: &Request, answer: &str) -> Result<()> {
-        self.outcomes.drain(..request.lines.len().min(self.outcomes.len()));
-        let Summary { title, summary } = request.parse(answer)?;
+        let answer = request.parse(answer);
+        if answer.is_ok() || request.is_smallest() {
+            self.outcomes.drain(..request.sizes.len());
+        }
+        let Summary { title, summary } = answer?;
         (self.title, self.summary) = (request.spell(&title), request.spell(&summary));
         Ok(())
     }
@@ -376,9 +381,10 @@ impl Notes {
         }
         let notes = self.show(call.space() / SHARE);
         let used = SUM_UP.len() + notes.len() + self.summary.len() + FRAME;
-        let sizes = self.outcomes.iter().map(|outcome| outcome.len() + 1);
-        let count = how_many_fit(sizes, call.space().saturating_sub(used)).max(1);
-        let next = self.outcomes[..count].join("\n");
+        let mut sizes: Vec<_> = self.outcomes.iter().map(|outcome| outcome.len() + 1).collect();
+        let space = self.reader.limited(call.space().saturating_sub(used));
+        sizes.truncate(how_many_fit(sizes.iter().copied(), space).max(1));
+        let next = self.outcomes[..sizes.len()].join("\n");
         let language = call.language();
         let text = format!(
             "Notes:\n{notes}\nSummary so far: {}\n\nWhat happened next:\n{next}\n\nWrite in {language}.",
@@ -386,7 +392,7 @@ impl Notes {
         );
         let schema = object(json!({ "title": { "type": "string" }, "summary": { "type": "string" } }));
         let mut request = call.request(&self.reader, SUM_UP.into(), text, Some(schema), Part::default());
-        request.lines = (0..count).collect();
+        request.sizes = sizes;
         Some(request)
     }
 
@@ -435,13 +441,14 @@ impl Notes {
 }
 
 impl Line {
-    /// This line once it says what a later one says. The turns of both support it, and somebody who was named still does it.
+    /// This line and one that was found after it, as one line. It says what was said last. The turns of both support it, and
+    /// somebody who was named still does it.
     fn followed_by(&self, later: &Self) -> Self {
         let (first, main) = if later.at < self.at { (later, self) } else { (self, later) };
         let others = first.turns.iter().filter(|turn| !main.turns.contains(turn));
         let turns = others.chain(&main.turns).copied().collect();
-        let who = if later.who.is_empty() { self.who.clone() } else { later.who.clone() };
-        Self { id: self.id, who, turns, at: main.at, ..later.clone() }
+        let who = if main.who.is_empty() { first.who.clone() } else { main.who.clone() };
+        Self { id: self.id, who, turns, ..main.clone() }
     }
 }
 

@@ -63,6 +63,8 @@ pub struct Request {
     pub(crate) part: Part,
     /// The lines of a document that the model gets to see, counted from 0.
     pub(crate) lines: Vec<usize>,
+    /// The bytes of each thing that an answer finishes: the unread pieces, or the outcomes for a summary.
+    pub(crate) sizes: Vec<usize>,
     spelling: WordLists,
     round: u32,
 }
@@ -95,7 +97,7 @@ pub(crate) struct Reader {
     position: Position,
     /// Goes up with every answer, so that a second answer to the same question is recognised.
     round: u32,
-    /// After a broken answer, the next part has at most this many bytes.
+    /// After a broken answer, the next request goes through at most this many bytes.
     limit: Option<usize>,
 }
 
@@ -115,6 +117,7 @@ impl Call<'_> {
             text,
             schema,
             max_tokens: (self.room / ANSWER) as u32,
+            sizes: part.unread().iter().map(Piece::size).collect(),
             part,
             lines: Vec::new(),
             spelling: WordLists { corrections: terms.map(same).collect(), ..WordLists::default() },
@@ -157,7 +160,7 @@ impl Call<'_> {
 impl Reader {
     /// The next part, for a request that has this many bytes left. `None` when everything is read.
     pub fn next(&self, call: &Call, space: usize) -> Option<Part> {
-        let space = space.saturating_sub(CONTEXT + FRAME).min(self.limit.unwrap_or(usize::MAX));
+        let space = self.limited(space.saturating_sub(CONTEXT + FRAME));
         let mut part = Part { end: self.position.clone(), ..Part::default() };
         let mut size = 0;
         for (index, piece) in call.pieces() {
@@ -179,6 +182,11 @@ impl Reader {
         (part.pieces.len() > part.old).then_some(part)
     }
 
+    /// How much of this space the next request may fill.
+    pub fn limited(&self, space: usize) -> usize {
+        space.min(self.limit.unwrap_or(usize::MAX))
+    }
+
     pub fn is_late(&self, request: &Request) -> bool {
         request.round != self.round
     }
@@ -190,14 +198,14 @@ impl Reader {
         self.position.extend(&request.part.end);
     }
 
-    /// Halves the part, because the answer may have been too long. A single piece is skipped instead, or the model would
-    /// give the same broken answer for ever.
+    /// Halves the next request, because the answer may have been too long. A single thing is skipped instead, or the model
+    /// would give the same broken answer for ever.
     pub fn failed(&mut self, request: &Request) {
-        if request.part.unread().len() <= 1 {
+        if request.is_smallest() {
             return self.read(request);
         }
         self.round += 1;
-        self.limit = Some(request.part.unread().iter().map(Piece::size).sum::<usize>() / 2);
+        self.limit = Some(request.sizes.iter().sum::<usize>() / 2);
     }
 
     /// Refuses the answers to what was asked until now. They are asked for again.
@@ -265,6 +273,11 @@ impl Part {
 }
 
 impl Request {
+    /// Whether it can't be cut in half.
+    pub(crate) fn is_smallest(&self) -> bool {
+        self.sizes.len() <= 1
+    }
+
     /// Reads the JSON in an answer. Models without a schema can write something around it.
     pub(crate) fn parse<T: DeserializeOwned>(&self, answer: &str) -> Result<T> {
         let json = answer.find('{').zip(answer.rfind('}')).and_then(|(from, to)| answer.get(from..=to));
