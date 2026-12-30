@@ -217,8 +217,14 @@ fn a_recording_that_always_crashes_the_helper_fails() {
 }
 
 fn another_version_is_a_clear_error() {
-    let (_client, events) = client(WRONG_VERSION);
+    let (client, events) = client(WRONG_VERSION);
+    let first = client.transcribe(SOURCES[1], "harmless".into(), None, Vec::new(), sound(SOURCES[1], 0..100));
     assert_eq!(next(&events), Event::WrongHelper);
+    // Nobody waits forever, also not for what comes later.
+    assert!(matches!(next(&events), Event::Failed { job, .. } if job == first));
+    let stream = client.listen(SOURCES[0], settings(), 0, 0);
+    client.hear(stream, &sound(SOURCES[0], 0..100));
+    assert!(matches!(next(&events), Event::Failed { job, .. } if job == stream));
 }
 
 fn listen_to_everything(seed: u64) -> Vec<Transcript> {

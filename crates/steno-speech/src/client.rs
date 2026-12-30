@@ -90,7 +90,8 @@ pub enum Event {
         source: SourceId,
         reason: String,
     },
-    /// The helper is from another version of the app. Nothing works until the app is installed again.
+    /// The helper is from another version of the app. Nothing works until the app is installed again, so every job fails
+    /// after this.
     WrongHelper,
 }
 
@@ -249,7 +250,7 @@ impl Client {
     }
 
     fn send(&self, message: Inbox) {
-        // The other side only leaves after `WrongHelper`, which the app knows about.
+        // The other side only leaves with this one.
         let _ = self.inbox.send(message);
     }
 }
@@ -311,7 +312,7 @@ impl<O: FnMut(JobId, SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Eve
                 Ok(Inbox::Quit) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(Inbox::HelperGone { number, wrong_version }) if self.listens_to(number) => {
                     if wrong_version {
-                        return (self.events)(Event::WrongHelper);
+                        return self.refuse(messages);
                     }
                     self.helper_lost(|_| true);
                 }
@@ -333,6 +334,24 @@ impl<O: FnMut(JobId, SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Eve
 
     fn listens_to(&self, number: u64) -> bool {
         self.connection.is_some() && number == self.started
+    }
+
+    /// No helper will ever do anything, so every job that waits or still comes fails. That way nobody waits forever.
+    fn refuse(mut self, messages: &Receiver<Inbox>) {
+        const REASON: &str = "the speech helper is from another version";
+        self.connection = None;
+        (self.events)(Event::WrongHelper);
+        loop {
+            let jobs: Vec<_> = self.streams.keys().chain(self.recordings.keys()).copied().collect();
+            jobs.into_iter().for_each(|job| self.fail(job, REASON.into()));
+            while let Some((model, _)) = self.models.pop_first() {
+                (self.events)(Event::LoadFailed { model, reason: REASON.into() });
+            }
+            match messages.recv() {
+                Ok(Inbox::Quit) | Err(_) => return,
+                Ok(message) => self.hear_app(message),
+            }
+        }
     }
 
     /// When the helper counts as hung, for everything that it has to do.
