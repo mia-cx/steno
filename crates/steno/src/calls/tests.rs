@@ -574,7 +574,8 @@ fn a_card_number_that_the_owner_types_in_a_document_goes_nowhere() {
 #[test]
 fn an_old_whiteboard_opens_as_a_board() {
     let mut old = steno_notes::Whiteboard::new("the plan");
-    let node = |id: &str, y: i64| json!({ "id": id, "type": "text", "text": id, "x": 0, "y": y, "width": 260, "height": 60 });
+    let node =
+        |id: &str, y: i64| json!({ "id": id, "type": "text", "text": id, "x": 0, "y": y, "width": 260, "height": 60 });
     let edge = json!({ "id": "e", "fromNode": "Tap", "toNode": "Beds", "label": "at six" });
     let file = json!({ "nodes": [node("Tap", 0), node("Beds", 200)], "edges": [edge] });
     old.edit(&file.to_string(), None).unwrap();

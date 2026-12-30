@@ -159,7 +159,7 @@ impl PaperPane {
 }
 
 /// Writes it beside the old file, which then makes room for it. So a full disk costs nothing.
-fn put(path: &Path, content: &[u8]) -> io::Result<()> {
+pub(super) fn put(path: &Path, content: &[u8]) -> io::Result<()> {
     // Others may read it as far as the owner's own rule for new files says.
     let mut new = tempfile::Builder::new();
     let mut beside = new.permissions(Permissions::from_mode(0o666)).tempfile_in(path.with_file_name(""))?;

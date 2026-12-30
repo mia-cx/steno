@@ -8248,6 +8248,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "hound",
+ "image",
  "jiff 1.1.1",
  "libc",
  "markdown",

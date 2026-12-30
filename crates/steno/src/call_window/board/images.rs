@@ -1,0 +1,239 @@
+//! The images on a board: how they get there, and what the window paints for them.
+use super::{BoardPane, Spot, new_id};
+use crate::picture;
+use gpui_kit::*;
+use std::{collections::HashMap, fs, path::PathBuf, sync::Arc};
+use steno_board::{Drawing, Kind, Step, Thing};
+
+actions!(board, [Paste]);
+
+/// Between images that come at once.
+const APART: f64 = 24.;
+
+/// What the window paints, by the names of the files in the board. `None` for one that can't be read.
+#[derive(Clone, Default)]
+pub struct Images {
+    loaded: HashMap<String, Option<Arc<RenderImage>>>,
+    /// Those that are turned or inside out, with how.
+    turned: HashMap<String, (Turned, Arc<RenderImage>)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Turned {
+    size: [u32; 2],
+    crop: [f64; 4],
+    flips: [bool; 2],
+    angle: f64,
+}
+
+/// An image that is ready to paint: the pixels, and the part of the place that they fill when only a part of them shows.
+pub struct Ready {
+    pub image: Arc<RenderImage>,
+    pub crop: [f64; 4],
+    /// It has all of its box around it when it is turned.
+    pub is_turned: bool,
+}
+
+/// Which part of the image shows, as parts of all of it: left, top, width and height.
+fn crop(thing: &Thing) -> [f64; 4] {
+    let number = |field: &str| thing.get("crop").and_then(|crop| crop.get(field)?.as_f64());
+    let fields = ["x", "y", "width", "height", "naturalWidth", "naturalHeight"].map(number);
+    match fields {
+        [Some(x), Some(y), Some(w), Some(h), Some(width), Some(height)] if width > 0. && height > 0. => {
+            [x / width, y / height, w / width, h / height]
+        }
+        _ => [0., 0., 1., 1.],
+    }
+}
+
+impl Images {
+    /// What to paint for this image at this scale. `None` while it isn't there yet.
+    pub fn get(&mut self, thing: &Thing, scale: f64) -> Option<Ready> {
+        /// A larger one would only cost time.
+        const MOST: f64 = 1_200.;
+        let image = self.loaded.get(thing.text_of("fileId"))?.clone()?;
+        let crop = crop(thing);
+        let flips =
+            [0, 1].map(|at| thing.get("scale").and_then(|scale| scale.get(at)?.as_f64()).is_some_and(|it| it < 0.));
+        if thing.angle() == 0. && flips == [false; 2] {
+            return Some(Ready { image, crop, is_turned: false });
+        }
+        let size = thing.rect().size().map(|side| (side * scale * 2.).clamp(1., MOST).round() as u32);
+        let how = Turned { size, crop, flips, angle: thing.angle() };
+        let there = self.turned.get(thing.id()).filter(|(other, _)| *other == how);
+        let image = match there {
+            Some((_, image)) => image.clone(),
+            None => {
+                let new = Arc::new(how.draw(&image)?);
+                self.turned.insert(thing.id().into(), (how, new.clone()));
+                new
+            }
+        };
+        Some(Ready { image, crop: [0., 0., 1., 1.], is_turned: true })
+    }
+}
+
+impl Turned {
+    /// The box around it in pixels, when it is turned.
+    fn draw(&self, image: &RenderImage) -> Option<RenderImage> {
+        let pixels = image.as_bytes(0)?;
+        let [wide, high] = [image.size(0).width, image.size(0).height].map(|side| i32::from(side) as usize);
+        let (sin, cos) = self.angle.sin_cos();
+        let [width, height] = self.size.map(f64::from);
+        let around = [width * cos.abs() + height * sin.abs(), width * sin.abs() + height * cos.abs()];
+        let [out_width, out_height] = around.map(|side| side.ceil().max(1.) as u32);
+        // Mixes the four pixels around a place, each by how clear it is.
+        let mix = |x: f64, y: f64| {
+            let (left, top) = (x.floor(), y.floor());
+            let mut sum = [0.; 4];
+            for (dx, dy) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] {
+                let share = (1. - (x - left - dx).abs()) * (1. - (y - top - dy).abs());
+                let column = (left + dx).clamp(0., wide as f64 - 1.) as usize;
+                let row = (top + dy).clamp(0., high as f64 - 1.) as usize;
+                let pixel = &pixels[(row * wide + column) * 4..][..4];
+                let share = share * f64::from(pixel[3]) / 255.;
+                (0..3).for_each(|at| sum[at] += f64::from(pixel[at]) * share);
+                sum[3] += share;
+            }
+            let color = |at: usize| (sum[at] / sum[3].max(1e-6)).round() as u8;
+            image::Rgba([color(0), color(1), color(2), (sum[3] * 255.).round() as u8])
+        };
+        let turned = image::RgbaImage::from_fn(out_width, out_height, |x, y| {
+            let [x, y] = [f64::from(x) + 0.5 - around[0] / 2., f64::from(y) + 0.5 - around[1] / 2.];
+            let place = [(x * cos + y * sin) / width + 0.5, (y * cos - x * sin) / height + 0.5];
+            if place.iter().any(|part| !(0. ..=1.).contains(part)) {
+                return image::Rgba([0; 4]);
+            }
+            let part = |at: usize| {
+                let part = if self.flips[at] { 1. - place[at] } else { place[at] };
+                self.crop[at] + part * self.crop[at + 2]
+            };
+            mix(part(0) * wide as f64 - 0.5, part(1) * high as f64 - 0.5)
+        });
+        Some(RenderImage::new(vec![image::Frame::new(turned)]))
+    }
+}
+
+/// What to do with each image: a name, and how to get its bytes. Nothing is read before it is needed, and never on the thread
+/// that draws the window.
+enum Source {
+    File(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+impl BoardPane {
+    /// Gets the images that the board has since the last time. The rest of the board doesn't wait for them.
+    pub(super) fn load_images(&mut self, cx: &mut Context<Self>) {
+        let there = |thing: &Thing| self.images.loaded.contains_key(thing.text_of("fileId"));
+        let new: Vec<_> = self.shown.things().filter(|thing| thing.kind() == Kind::Picture && !there(thing)).collect();
+        let new: Vec<(String, String)> =
+            new.into_iter().map(|thing| (thing.text_of("fileId").to_owned(), thing.id().to_owned())).collect();
+        for (file, id) in new {
+            self.images.loaded.insert(file.clone(), None);
+            let (drawing, svg) = (self.shown.clone(), cx.svg_renderer());
+            let load = cx.background_spawn(async move { decode(&drawing, &id, svg) });
+            cx.spawn(async move |this, cx| {
+                let image = load.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.images.loaded.insert(file, image);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub(super) fn choose_images(&mut self, cx: &mut Context<Self>) {
+        let options = PathPromptOptions { files: true, directories: false, multiple: true, prompt: None };
+        let paths = cx.prompt_for_paths(options);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                let middle = this.middle();
+                this.add_files(paths, middle, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        let at = self.pointer.unwrap_or_else(|| self.middle());
+        let (mut sources, mut text) = (Vec::new(), None);
+        for entry in item.into_entries() {
+            match entry {
+                ClipboardEntry::Image(image) => sources.push(("Image".to_owned(), Source::Bytes(image.bytes))),
+                ClipboardEntry::ExternalPaths(paths) => sources.extend(files(paths.paths().to_vec())),
+                ClipboardEntry::String(there) => text = Some(there.text),
+            }
+        }
+        match text.filter(|text| sources.is_empty() && !text.trim().is_empty()) {
+            Some(text) => {
+                let id = new_id();
+                self.change(|drawing| drawing.draw_text(&id, text.trim_end(), at), cx);
+                self.selected = vec![id];
+            }
+            None => self.add_images(sources, at, cx),
+        }
+    }
+
+    pub(super) fn add_files(&mut self, paths: Vec<PathBuf>, at: Spot, cx: &mut Context<Self>) {
+        self.add_images(files(paths), at, cx);
+    }
+
+    fn add_images(&mut self, sources: Vec<(String, Source)>, at: Spot, cx: &mut Context<Self>) {
+        if sources.is_empty() {
+            return;
+        }
+        let count = sources.len();
+        let read = cx.background_spawn(async move {
+            let read = |(name, source)| {
+                let bytes = match source {
+                    Source::File(path) => fs::read(path).ok()?,
+                    Source::Bytes(bytes) => bytes,
+                };
+                picture::image(&bytes).map(|(bytes, size)| (name, bytes, size))
+            };
+            sources.into_iter().filter_map(read).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let images = read.await;
+            let _ = this.update(cx, |this, cx| {
+                let mut after = this.drawing.clone();
+                let mut ids = Vec::new();
+                for (number, (name, bytes, size)) in images.into_iter().enumerate() {
+                    let id = format!("{}-{number}", new_id());
+                    let place = at.map(|at| at + number as f64 * APART);
+                    if after.draw_image(&id, &name, &bytes, size, place).is_ok() {
+                        ids.push(id);
+                    }
+                }
+                this.has_no_image = ids.len() < count;
+                this.act(Step::between(&this.drawing, &after), cx);
+                if !ids.is_empty() {
+                    (this.selected, this.tool) = (ids, super::Tool::Select);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+fn files(paths: Vec<PathBuf>) -> Vec<(String, Source)> {
+    let name = |path: &PathBuf| path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    paths.into_iter().map(|path| (name(&path), Source::File(path))).collect()
+}
+
+fn decode(drawing: &Drawing, id: &str, svg: SvgRenderer) -> Option<Arc<RenderImage>> {
+    let (kind, bytes) = drawing.image(id)?;
+    let format = match kind.as_str() {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" => ImageFormat::Jpeg,
+        "image/gif" => ImageFormat::Gif,
+        "image/webp" => ImageFormat::Webp,
+        // Excalidraw can have others, and macOS knows most of those.
+        _ => return Image::from_bytes(ImageFormat::Png, picture::image(&bytes)?.0).to_image_data(svg).ok(),
+    };
+    Image::from_bytes(format, bytes).to_image_data(svg).ok()
+}

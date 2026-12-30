@@ -569,3 +569,86 @@ fn nothing_jumps_under_the_hand_whatever_others_do(cx: &mut TestAppContext) {
     }
     table.settle(cx);
 }
+
+/// A small image, in a file of this name.
+fn image_file(folder: &tempfile::TempDir, name: &str) -> std::path::PathBuf {
+    let svg =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"9\" height=\"9\"/></svg>";
+    let path = folder.path().join(name);
+    std::fs::write(&path, picture::png(svg, 1.).unwrap()).unwrap();
+    path
+}
+
+#[gpui_kit::test]
+fn images_come_by_drop_and_paste(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let table = table(Drawing::default(), cx);
+    let images = |cx: &TestAppContext| {
+        table.see(cx, |pane| {
+            let images = pane.drawing.things().filter(|thing| thing.kind() == Kind::Picture);
+            images.map(|thing| (pane.drawing.words(thing.id()).to_owned(), thing.rect().middle())).collect::<Vec<_>>()
+        })
+    };
+    let paths = vec![image_file(&folder, "a pond.png"), image_file(&folder, "a tap.png")];
+    let position = table.at([100., 100.], cx);
+    for event in [
+        FileDropEvent::Entered { position, paths: ExternalPaths(paths.into()) },
+        FileDropEvent::Pending { position },
+        FileDropEvent::Submit { position },
+    ] {
+        table.hands.step(cx, |window, cx| window.dispatch_event(PlatformInput::FileDrop(event), cx));
+    }
+    cx.executor().allow_parking();
+    table.hands.step(cx, |_, _| {});
+    let there = images(cx);
+    assert_eq!(there.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["a pond", "a tap"]);
+    assert!(is_near(there[0].1, [100., 100.]) && !is_near(there[1].1, [100., 100.]), "{there:?}");
+    assert_eq!(table.selected(cx).len(), 2);
+    table.keys(&["cmd-z"], cx);
+    assert_eq!(images(cx), [], "all of them are one thing to undo");
+
+    // From the clipboard, which is one of its own in a test. A text becomes a text.
+    let bytes = std::fs::read(image_file(&folder, "b.png")).unwrap();
+    cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, bytes)));
+    table.keys(&["cmd-v"], cx);
+    assert_eq!(images(cx).len(), 1);
+    cx.write_to_clipboard(ClipboardItem::new_string("ask Noor".into()));
+    table.keys(&["cmd-v"], cx);
+    assert!(table.see(cx, |pane| pane.drawing.find("ask Noor").is_some_and(|thing| thing.kind() == Kind::Text)));
+
+    // What is no image leaves the board alone, and the owner hears it.
+    let broken = folder.path().join("notes.png");
+    std::fs::write(&broken, "no image").unwrap();
+    table.pane.update(cx, |pane, cx| pane.add_files(vec![broken], [0., 0.], cx));
+    table.hands.step(cx, |_, _| {});
+    assert_eq!(images(cx).len(), 1);
+    assert!(table.hands.elements(cx).iter().any(|it| it.label() == Some("OK")));
+    table.settle(cx);
+}
+
+#[test]
+fn a_board_is_exported_in_three_forms() {
+    let drawing = garden();
+    let file = |form: Form| form.write(&drawing).unwrap();
+    let again = Drawing::open(&String::from_utf8(file(Form::Excalidraw)).unwrap()).unwrap();
+    assert!(again.is_like(&drawing));
+    let svg = String::from_utf8(file(Form::Svg)).unwrap();
+    assert!(svg.starts_with("<svg") && svg.contains("when dry"));
+    assert!(file(Form::Png).starts_with(b"\x89PNG"));
+}
+
+/// Everything can be reached, and says what it is and what its arrows go to.
+#[gpui_kit::test]
+fn a_board_can_be_heard(cx: &mut TestAppContext) {
+    let table = table(garden(), cx);
+    let labels: Vec<_> = table.hands.elements(cx).iter().filter_map(|it| it.label().map(str::to_owned)).collect();
+    for expected in [
+        "Box: Tap, arrow to Pump",
+        "Box: Pump, arrow from Tap",
+        "Arrow from Tap to Pump: when dry",
+        "Group: Garden",
+        "Box: Herbs, in Garden",
+    ] {
+        assert!(labels.iter().any(|label| label == expected), "{expected}: {labels:#?}");
+    }
+}

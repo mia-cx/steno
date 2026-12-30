@@ -2,7 +2,7 @@
 //!
 //! `--demo call` is a Call that runs. These show it at other moments: `call-start`, `call-muted`, `call-lost`,
 //! `call-forbidden`, `call-full`, `call-small`, `call-ending`, `call-tidying`, `call-done`, `call-unfinished`, `call-draft`, `call-writing`,
-//! `call-failed`, `call-board`, `call-drawing` and `call-no-model`. `call-long` has two hours, and more words every moment.
+//! `call-failed`, `call-board`, `call-studio`, `call-drawing` and `call-no-model`. `call-long` has two hours, and more words every moment.
 use crate::{
     calls::{Change, Page, Paper, Sheet, Wish, Work},
     change_call,
@@ -12,6 +12,7 @@ use crate::{
 use gpui_kit::{App, Entity};
 use serde_json::json;
 use std::time::{Duration, SystemTime};
+use steno_board::{Board, Drawing};
 use steno_core::word_lists::WordLists;
 use steno_core::{
     SAMPLE_RATE,
@@ -192,6 +193,49 @@ fn paper(text: &str, work: Work) -> Paper {
     }
 }
 
+/// A board of the owner's own hand, with one of everything that a model doesn't draw.
+fn studio() -> Drawing {
+    use steno_board::{Color, Fill, Line, Look, Pen, Rect, Weight};
+    let mut drawing = Drawing::default();
+    let look = |color: Color, fill: Fill| Look { color: Some(color), fill: Some(fill), ..Look::default() };
+    drawing.draw("pump", steno_board::Kind::Box, Rect::new([0., 0.], [180., 80.]));
+    drawing.write("pump", "Pump");
+    drawing.draw("pond", steno_board::Kind::Ellipse, Rect::new([330., 150.], [240., 130.]));
+    drawing.write("pond", "The pond, one meter deep");
+    drawing.look(&["pond".into()], look(Color::Blue, Fill::Solid));
+    drawing.draw("dry", steno_board::Kind::Diamond, Rect::new([20., 180.], [140., 110.]));
+    drawing.write("dry", "Dry?");
+    drawing.look(&["dry".into()], look(Color::Orange, Fill::Solid));
+    drawing.connect("hose", ["pump", "pond"]);
+    drawing.corner(&["hose".into()], true);
+    drawing.look(&["hose".into()], Look { weight: Some(Weight::Bold), ..Look::default() });
+    drawing.connect("asks", ["pump", "dry"]);
+    drawing.look(&["asks".into()], Look { line: Some(Line::Dashed), ..Look::default() });
+    // A wave around the pond, as a hand draws it.
+    let wave = |at: usize| {
+        let angle = at as f64 / 14.;
+        let wobble = 8. * (angle * 7.).sin();
+        [450. + (150. + wobble) * angle.cos(), 215. + (95. + wobble) * angle.sin()]
+    };
+    let mut pen = Pen::new(Weight::Medium, wave(0), None);
+    (1..80).for_each(|at| pen.pull(wave(at), None));
+    pen.lift(&mut drawing, "wave");
+    drawing.look(&["wave".into()], Look { color: Some(Color::Green), ..Look::default() });
+    let photo = r##"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420"><defs><linearGradient id="a" x2="0" y2="1">
+        <stop stop-color="#ffb36b"/><stop offset="1" stop-color="#7fb7e6"/></linearGradient></defs>
+        <rect width="640" height="420" fill="url(#a)"/><circle cx="470" cy="150" r="46" fill="#fff3c4"/>
+        <path d="M0,300 Q160,190 330,290 T640,260 V420 H0Z" fill="#3f7a52"/>
+        <path d="M0,350 Q200,290 400,350 T640,330 V420 H0Z" fill="#28563a"/></svg>"##;
+    if let Some(photo) = crate::picture::png(photo, 1.) {
+        let _ = drawing.draw_image("photo", "The garden", &photo, [640., 420.], [820., 60.]);
+        drawing.pull(&["photo".into()], steno_board::Grip::Size([1, 1]), [[0.; 2], [-200., -130.]], Default::default());
+        drawing.turn(&["photo".into()], 0.12);
+    }
+    drawing.draw_text("note", "ask Noor about the fish", [640., 300.]);
+    drawing.turn(&["note".into()], -0.15);
+    drawing
+}
+
 /// A whiteboard as a model draws it, with everything in the place that the real one gets.
 fn board(work: Work) -> Paper {
     let mut board = Sketch::new("how the water gets to the beds");
@@ -295,6 +339,11 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
                 "-writing" => paper("", Work::Runs),
                 _ => paper("", Work::Failed),
             }];
+        }
+        "studio" => {
+            page = garden(CallId(1), "Garden plans");
+            let sheet = Sheet::Board(Box::new(Sketch::on("the pond", Board::new(studio()))));
+            page.papers = vec![Paper { sheet, name: "the pond.excalidraw".into(), ..board(Work::Done) }];
         }
         "board" | "drawing" => {
             page = garden(CallId(1), "Garden plans");

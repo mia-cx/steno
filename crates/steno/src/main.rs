@@ -14,6 +14,7 @@ mod look;
 mod made_up;
 mod menu;
 mod models;
+mod picture;
 mod state;
 mod tab;
 mod texts;

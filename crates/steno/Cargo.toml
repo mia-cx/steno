@@ -15,6 +15,8 @@ dispatch2 = "0.3"
 futures = "0.3"
 # 1.1.0 and these versions of the AppKit crates are known to work together.
 gpui-kit = "=1.1.0"
+# The same version as in the kit, for pictures that are turned.
+image = { version = "0.25", default-features = false }
 jiff = "1"
 libc = "0.2"
 # The kit shows drafts with it too.

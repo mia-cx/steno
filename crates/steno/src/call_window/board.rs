@@ -3,6 +3,8 @@
 //! What the owner does shows at once, and goes to the Engine as a [`Step`]. Whatever comes from there gets the steps on top
 //! that it doesn't have yet, and then what the hand is doing at this moment. So nothing jumps under it.
 mod bar;
+mod images;
+mod letters;
 mod paint;
 mod speak;
 #[cfg(test)]
@@ -13,6 +15,7 @@ use super::{Look, pane};
 use crate::{
     calls::{Change, Page, Paper, Sheet, Wish, Work},
     look::{BODY, push},
+    picture,
     state::{Action as Asked, Steno},
 };
 use bar::Tool;
@@ -22,10 +25,12 @@ use gpui_kit::{
         Sizable,
         button::Button,
         input::{InputEvent, Position, Textarea, TextareaState},
+        menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
     *,
 };
+use images::{Images, Paste};
 use paint::{Paint, Stroke};
 use std::{
     collections::VecDeque,
@@ -93,6 +98,12 @@ pub struct BoardPane {
     /// The owner holds the space bar, and then the hand moves the board.
     has_space: bool,
     cursor: CursorStyle,
+    /// Where the pointer is on the board, for what is pasted.
+    pointer: Option<Spot>,
+    images: Images,
+    /// The last image couldn't be read, or the last export didn't get to its place.
+    has_no_image: bool,
+    has_no_file: bool,
     editor: Option<Editor>,
     focus: FocusHandle,
     _changes: [Subscription; 2],
@@ -182,6 +193,10 @@ impl BoardPane {
             pull: None,
             has_space: false,
             cursor: CursorStyle::Arrow,
+            pointer: None,
+            images: Images::default(),
+            has_no_image: false,
+            has_no_file: false,
             editor: None,
             // The dock has the same one around the title, so as a stop it would skip what is beside that.
             focus: cx.focus_handle(),
@@ -223,6 +238,7 @@ impl BoardPane {
             pull.step.apply(&mut self.shown);
         }
         self.selected.retain(|id| self.shown.thing(id).is_some());
+        self.load_images(cx);
         cx.notify();
     }
 
@@ -286,6 +302,9 @@ impl BoardPane {
     fn take(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         self.finish(cx);
         window.focus(&self.focus, cx);
+        if tool == Tool::Image {
+            return self.choose_images(cx);
+        }
         self.tool = tool;
         if tool != Tool::Select && tool != Tool::Hand {
             self.selected.clear();
@@ -305,6 +324,10 @@ impl BoardPane {
 
     fn room(&self) -> Spot {
         [f32::from(self.bounds.size.width).into(), f32::from(self.bounds.size.height).into()]
+    }
+
+    fn middle(&self) -> Spot {
+        self.now().to_board(self.room().map(|side| side / 2.))
     }
 
     fn whole(&self) -> Option<Rect> {
@@ -613,7 +636,7 @@ impl BoardPane {
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(kind) = self.tool.kind().filter(|kind| kind.is_shape() || *kind == Kind::Group) {
             let (id, before) = (new_id(), self.drawing.clone());
-            let middle = self.now().to_board(self.room().map(|side| side / 2.));
+            let middle = self.middle();
             let mut after = before.clone();
             after.draw(&id, kind, Rect::new([middle[0] - WIDTH / 2., middle[1] - HEIGHT / 2.], [WIDTH, HEIGHT]));
             self.made(&mut after, &id, kind);
@@ -687,13 +710,43 @@ impl BoardPane {
 
     fn controls(&self, cx: &mut Context<Self>) -> Option<Div> {
         let is_drawing = matches!(self.paper(cx)?.work, Work::Waits | Work::Runs);
+        let export = Button::new("export").xsmall().text_size(px(BODY)).label("Export").dropdown_caret(true);
+        let this = cx.entity();
+        let export = export.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            Form::ALL.into_iter().fold(menu, |menu, (form, name, _)| {
+                let this = this.clone();
+                let export = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| this.export(form, cx));
+                };
+                menu.item(PopupMenuItem::new(name).on_click(export))
+            })
+        });
         let all = Button::new("show all").xsmall().text_size(px(BODY)).label("Show All");
         let all = all.on_click(cx.listener(|this, _, _, cx| {
             this.looks = Looks::All;
             cx.notify();
         }));
         let controls = div().flex().items_center().gap(px(6.)).pr(px(4.));
-        Some(controls.when(is_drawing, |all| all.child(Look::of(cx).caption("Drawing…"))).child(all))
+        Some(controls.when(is_drawing, |all| all.child(Look::of(cx).caption("Drawing…"))).child(export).child(all))
+    }
+
+    /// Asks where the board should go, and puts it there.
+    fn export(&mut self, form: Form, cx: &mut Context<Self>) {
+        let (.., end) = Form::ALL.into_iter().find(|(other, ..)| *other == form).expect("all are there");
+        let home = std::env::home_dir().unwrap_or_default();
+        let path = cx.prompt_for_new_path(&home, Some(&format!("{}.{end}", self.heading())));
+        let drawing = self.drawing.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = path.await else { return };
+            let write =
+                async move { form.write(&drawing).is_some_and(|content| super::paper::put(&path, &content).is_ok()) };
+            let is_there = cx.background_spawn(write).await;
+            let _ = this.update(cx, |this, cx| {
+                this.has_no_file = !is_there;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The field in the place of a text, with its letters at the same places.
@@ -752,6 +805,7 @@ impl BoardPane {
             self.shown.label(id).map_or(id.as_str(), |label| label.id()).to_owned()
         });
         let edited = self.editor.as_ref().map(|editor| editor.typing.id.clone());
+        let mut images = self.images.clone();
         let selected = self.selected.clone();
         let (mut ink, mut faded, mut lines, mut band) = (None, Vec::new(), Vec::new(), None);
         if let Some(pull) = &self.pull {
@@ -783,7 +837,7 @@ impl BoardPane {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 let paint = Paint { view, origin: bounds.origin, is_dark, ground: look.window };
                 let is_faded = |id: &str| faded.iter().any(|other| other == id);
-                paint.drawing(&shown, in_view, written.as_deref(), is_faded, window);
+                paint.drawing(&shown, in_view, written.as_deref(), is_faded, &mut images, window);
                 if let Some((ink, color)) = &ink {
                     paint.fill(&paint::ink(ink), *color, window);
                 }
@@ -857,6 +911,7 @@ impl BoardPane {
     /// The pointer says what a press would do.
     fn hover(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let scale = self.now().scale;
+        self.pointer = Some(self.spot(at)).filter(|_| self.bounds.contains(&at));
         let grip = (self.tool == Tool::Select && !self.selected.is_empty())
             .then(|| self.drawing.grip_at(self.spot(at), GRIP / scale, &self.selected, TURN / scale))
             .flatten();
@@ -875,6 +930,28 @@ impl BoardPane {
         if self.cursor != cursor {
             self.cursor = cursor;
             cx.notify();
+        }
+    }
+}
+
+/// What a board can be exported as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    Excalidraw,
+    Svg,
+    Png,
+}
+
+impl Form {
+    const ALL: [(Self, &'static str, &'static str); 3] =
+        [(Self::Excalidraw, "Excalidraw", "excalidraw"), (Self::Svg, "SVG", "svg"), (Self::Png, "PNG", "png")];
+
+    fn write(self, drawing: &Drawing) -> Option<Vec<u8>> {
+        match self {
+            Self::Excalidraw => Some(drawing.file().into()),
+            Self::Svg => Some(drawing.picture(&[]).into()),
+            // As sharp as the screens that it is looked at on.
+            Self::Png => picture::png(&drawing.picture(&[]), 2.),
         }
     }
 }
@@ -968,6 +1045,7 @@ impl Render for BoardPane {
             _ => Larger => |this, _window, cx| this.zoom(1.25, cx);
             _ => Smaller => |this, _window, cx| this.zoom(0.8, cx);
             _ => RealSize => |this, _window, cx| this.zoom(1. / this.now().scale, cx);
+            _ => Paste => |this, _window, cx| this.paste(cx);
             _ => Next => |this, window, cx| this.step(false, window, cx);
             _ => Before => |this, window, cx| this.step(true, window, cx);
         );
@@ -989,6 +1067,10 @@ impl Render for BoardPane {
                     this.drag(at, event.modifiers, cx);
                 }
             }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let at = this.spot(window.mouse_position());
+                this.add_files(paths.paths().to_vec(), at, cx);
+            }))
             .on_scroll(cx.listener(|this, event, _, cx| this.scroll(event, cx)))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
                 let at = this.on_screen(event.position);
@@ -1008,9 +1090,20 @@ impl Render for BoardPane {
             let row = look.row("It couldn't be drawn", "", [again.into_any_element()]);
             div().absolute().top_0().left_0().w_full().px(px(20.)).py(px(10.)).bg(look.window).child(row)
         });
+        let trouble =
+            [(self.has_no_image, "The image couldn't be read"), (self.has_no_file, "The board couldn't be exported")];
+        let trouble = trouble.into_iter().filter(|(is_there, _)| *is_there).map(|(_, text)| {
+            let close = push("close", "OK").on_click(cx.listener(|this, _, _, cx| {
+                (this.has_no_image, this.has_no_file) = (false, false);
+                cx.notify();
+            }));
+            let row = look.row(text, "", [close.into_any_element()]);
+            div().absolute().top_0().left_0().w_full().px(px(20.)).py(px(10.)).bg(look.window).child(row)
+        });
+        let trouble: Vec<_> = trouble.collect();
         let (field, bars) = (self.field(look, cx), self.bars(look, cx));
         let spoken = self.spoken(window, cx);
-        all.children(spoken).children(field).child(bars).children(failed)
+        all.children(spoken).children(field).child(bars).children(failed).children(trouble)
     }
 }
 
@@ -1040,6 +1133,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Escape, here),
         KeyBinding::new("escape", Escape, Some("BoardText")),
         KeyBinding::new("cmd-enter", Escape, Some("BoardText")),
+        KeyBinding::new("cmd-v", Paste, here),
         KeyBinding::new("cmd-a", All, here),
         KeyBinding::new("cmd-d", Copies, here),
         KeyBinding::new("cmd-g", Bundle, here),

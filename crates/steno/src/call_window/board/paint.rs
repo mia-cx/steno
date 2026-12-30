@@ -1,8 +1,12 @@
 //! Draws a board in the window as the picture of `steno-board` does, in light and in dark.
-use super::view::View;
+use super::{
+    images::{Images, Ready},
+    letters,
+    view::View,
+};
 use gpui_kit::{
-    BorderStyle, Bounds, FontId, GlyphId, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Rgba, StrokeOptions,
-    TextRun, Window, fill, font, point, px, quad, size,
+    BorderStyle, Bounds, Corners, FillOptions, FillRule, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, Rgba,
+    StrokeOptions, TextRun, Window, fill, font, point, px, quad, size,
 };
 use steno_board::{Drawing, Kind, Point, Rect, Thing, bends, corners, round};
 
@@ -74,7 +78,10 @@ impl Paint {
     }
 
     pub fn fill(&self, pieces: &[Piece], color: Hsla, window: &mut Window) {
-        self.build(PathBuilder::fill(), pieces, color, window);
+        // As in an SVG, what goes around twice has no hole.
+        let options = FillOptions { fill_rule: FillRule::NonZero, ..FillOptions::default() };
+        let path = PathBuilder::fill().with_style(PathStyle::Fill(options));
+        self.build(path, pieces, color, window);
     }
 
     pub fn stroke(&self, pieces: &[Piece], Stroke { width, dashes }: Stroke, color: Hsla, window: &mut Window) {
@@ -97,6 +104,7 @@ impl Paint {
         in_view: Rect,
         written: Option<&str>,
         faded: impl Fn(&str) -> bool,
+        images: &mut Images,
         window: &mut Window,
     ) {
         // The name of a group stands above it.
@@ -107,12 +115,12 @@ impl Paint {
         for thing in frames.chain(drawing.things().filter(|thing| !is_frame(thing)).filter(shows)) {
             if written != Some(thing.id()) {
                 let clear = if faded(thing.holder().unwrap_or(thing.id())) { 0.25 } else { 1. };
-                self.thing(drawing, thing, clear, window);
+                self.thing(drawing, thing, clear, images, window);
             }
         }
     }
 
-    fn thing(&self, drawing: &Drawing, thing: &Thing, clear: f32, window: &mut Window) {
+    fn thing(&self, drawing: &Drawing, thing: &Thing, clear: f32, images: &mut Images, window: &mut Window) {
         let opacity = thing.get("opacity").map_or(1., |_| thing.number_of("opacity") as f32 / 100.) * clear;
         let line = self.color(some(thing.text_of("strokeColor"), "#1e1e1e")).unwrap_or_default().opacity(opacity);
         let is_open = thing.kind().has_points() && !thing.outline().is_closed;
@@ -157,6 +165,9 @@ impl Paint {
                 let pieces = turned(way(thing), thing);
                 inside.into_iter().for_each(|color| self.fill(&pieces, color, window));
                 self.stroke(&pieces, stroke, line, window);
+                // The head of a dashed one has no dashes, as in Excalidraw.
+                let dashes = stroke.dashes.filter(|[length, _]| *length < 8.);
+                let stroke = Stroke { dashes, ..stroke };
                 for head in heads(thing) {
                     self.stroke(&straight(&head), stroke, line, window);
                 }
@@ -174,14 +185,41 @@ impl Paint {
                 self.stroke(&rounded(rect, 8.), Stroke { width: 2., dashes: None }, line, window);
                 let name = self.color("#777").unwrap_or_default().opacity(clear);
                 let place = Rect::new([rect.x, rect.y - 6.], [0., 0.]);
-                self.letters(drawing.words(thing.id()), "Helvetica", 14., [place.x, place.y], 0., name, window);
+                self.letters(
+                    drawing.words(thing.id()),
+                    "Helvetica",
+                    14.,
+                    [place.x, place.y],
+                    0.,
+                    (0., place.middle()),
+                    name,
+                    window,
+                );
             }
             Kind::Picture | Kind::Other => {
+                if let Some(ready) = images.get(thing, self.view.scale) {
+                    return self.image(thing, &ready, opacity, window);
+                }
                 let bounds = self.bounds(rect);
                 window.paint_quad(fill(bounds, self.color("#eee").unwrap_or_default().opacity(clear)));
                 let line = self.color("#999").unwrap_or_default().opacity(clear);
                 self.stroke(&rounded(rect, 0.), Stroke { width: 1., dashes: Some([4., 4.]) }, line, window);
             }
+        }
+    }
+
+    fn image(&self, thing: &Thing, Ready { image, crop, is_turned }: &Ready, clear: f32, window: &mut Window) {
+        // A turned one comes with all of its box around it.
+        let place = if *is_turned { thing.bounds() } else { thing.rect() };
+        let [left, top, wide, high] = *crop;
+        let [width, height] = [place.size()[0] / wide, place.size()[1] / high];
+        let whole = Rect::new([place.x - left * width, place.y - top * height], [width, height]);
+        let (place, whole) = (self.bounds(place), self.bounds(whole));
+        let _ = window.paint_image(place, whole, Corners::default(), image.clone(), 0, false);
+        // The kit paints no image half clear, and under a veil it looks the same.
+        if clear < 1. {
+            let veil = self.ground.opacity(1. - clear);
+            self.fill(&turned(rounded(thing.rect(), 0.), thing), veil, window);
         }
     }
 
@@ -195,7 +233,8 @@ impl Paint {
         };
         for (at, text) in thing.text_of("text").split('\n').enumerate() {
             let y = rect.y + (at as f64 + 0.5) * size * line + size * 0.36;
-            self.letters(text, family(thing), size, [x, y], share, color, window);
+            let turned = (thing.angle(), rect.middle());
+            self.letters(text, family(thing), size, [x, y], share, turned, color, window);
         }
     }
 
@@ -209,6 +248,7 @@ impl Paint {
         size: f64,
         at: Point,
         share: f64,
+        (angle, middle): (f64, Point),
         color: Hsla,
         window: &mut Window,
     ) {
@@ -223,17 +263,22 @@ impl Paint {
             let bar = Rect::new([left, at[1] - size * 0.45], [width, size * 0.3]);
             return window.paint_quad(fill(self.bounds(bar), color.opacity(0.35)));
         }
-        let mut letter = |font: FontId, id: GlyphId, at: gpui_kit::Point<Pixels>, is_emoji: bool| {
-            let size = self.length(size);
-            let _ = match is_emoji {
-                true => window.paint_emoji(at, font, id, size),
-                false => window.paint_glyph(at, font, id, size, color),
-            };
-        };
         for run in &layout.runs {
             for glyph in run.glyphs.iter() {
                 let [x, y] = [glyph.position.x, glyph.position.y].map(|at| f64::from(f32::from(at)));
-                letter(run.font_id, glyph.id, self.at([left + x, at[1] + y]), glyph.is_emoji);
+                let spot = turn([left + x, at[1] + y], angle, middle);
+                // The kit only paints upright letters, so a turned one is a shape. An emoji stays upright.
+                if angle != 0. && !glyph.is_emoji {
+                    let shape = letters::shape(run.font_id, glyph.id, window);
+                    let to = |point: Point| turn([0, 1].map(|way| spot[way] + point[way] * size), angle, spot);
+                    self.fill(&moved(&shape, to), color, window);
+                    continue;
+                }
+                let (at, size) = (self.at(spot), self.length(size));
+                let _ = match glyph.is_emoji {
+                    true => window.paint_emoji(at, run.font_id, glyph.id, size),
+                    false => window.paint_glyph(at, run.font_id, glyph.id, size, color),
+                };
             }
         }
     }
@@ -385,13 +430,17 @@ fn turned(pieces: Vec<Piece>, thing: &Thing) -> Vec<Piece> {
     if angle == 0. {
         return pieces;
     }
-    let to = |point: Point| turn(point, angle, middle);
-    let piece = |piece| match piece {
+    moved(&pieces, |point| turn(point, angle, middle))
+}
+
+/// The same with every point somewhere else.
+fn moved(pieces: &[Piece], to: impl Fn(Point) -> Point) -> Vec<Piece> {
+    let piece = |piece: &Piece| match *piece {
         Move(point) => Move(to(point)),
         Line(point) => Line(to(point)),
         Bend(by, end) => Bend(to(by), to(end)),
         Curve(a, b, end) => Curve(to(a), to(b), to(end)),
         Close => Close,
     };
-    pieces.into_iter().map(piece).collect()
+    pieces.iter().map(piece).collect()
 }
