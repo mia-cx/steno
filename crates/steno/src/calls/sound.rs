@@ -1,11 +1,13 @@
 //! The sound of one Source: what goes to the disk, and what the models hear.
 use std::{collections::VecDeque, ops::Range};
-use steno_core::SAMPLE_RATE;
-use steno_mac::microphone::Chunk;
-use steno_store::Recorder;
+use steno_core::{SAMPLE_RATE, transcript::SourceId};
+use steno_mac::{call, microphone::Chunk};
+use steno_store::{Audio, CallId, Recorder, Store};
 
 /// Sound that is older than this comes from the disk. The models are only this far behind when they lack memory.
 const KEPT: u64 = 60 * SAMPLE_RATE as u64;
+/// While the disk takes nothing, this much sound waits for it: five minutes, which is 20 MB for each side.
+pub const MOST: usize = if cfg!(test) { 10 } else { 5 * 60 } * SAMPLE_RATE as usize;
 
 /// Some sound in memory, with its places in the Call.
 #[derive(Default)]
@@ -46,47 +48,160 @@ impl Buffer {
         }
     }
 
-    /// Forgets this part, and keeps what is around it.
-    pub fn remove(&mut self, range: &Range<u64>) {
-        let mut left = VecDeque::new();
-        for Chunk { at, samples } in std::mem::take(&mut self.0) {
+    /// Takes out what is here of this part.
+    pub fn take(&mut self, range: &Range<u64>) -> Vec<Chunk> {
+        let (mut left, mut taken) = (VecDeque::new(), Vec::new());
+        for chunk in std::mem::take(&mut self.0) {
+            let Chunk { at, samples } = chunk;
             let end = at + samples.len() as u64;
             let (before, after) = (range.start.clamp(at, end) - at, range.end.clamp(at, end) - at);
-            let parts = [(at, &samples[..before as usize]), (at + after, &samples[after as usize..])];
-            for (at, samples) in parts.into_iter().filter(|(_, samples)| !samples.is_empty()) {
-                left.push_back(Chunk { at, samples: samples.into() });
-            }
+            let part = |from: u64, until: u64| {
+                let samples = &samples[from as usize..until.max(from) as usize];
+                (!samples.is_empty()).then(|| Chunk { at: at + from, samples: samples.into() })
+            };
+            left.extend(part(0, before).into_iter().chain(part(after.max(before), end - at)));
+            taken.extend(part(before, after));
         }
         self.0 = left;
+        taken
     }
 }
 
+/// The sound of one Source: as it came, on its way to the disk, and as the models hear it.
 #[derive(Default)]
 pub struct Sound {
-    pub recorder: Option<Recorder>,
-    /// Where the recording ends.
-    pub written: u64,
-    /// The sound as it is, until it is on the disk.
+    recorder: Option<Recorder>,
+    /// Where the recording ends, with what the recorder has but couldn't write yet.
+    written: u64,
+    /// What the disk doesn't have, with its own places. So a full disk moves nothing, and leaves gaps as they were.
+    waiting: VecDeque<Chunk>,
+    /// Something is in memory only, also in the recorder.
+    is_unsaved: bool,
+    /// What didn't fit in memory while the disk was full.
+    lost: Vec<Range<u64>>,
+
+    /// The sound as it is, until it is known whether it may be kept.
     pub raw: Buffer,
     /// The same without echo and loud enough, for the models.
     pub clear: Buffer,
-    /// Where the sound ends that came so far.
+    /// What came and wasn't let through yet.
+    pub coming: VecDeque<Range<u64>>,
+    /// Where the sound ends that was let through so far.
     pub end: u64,
 }
 
 impl Sound {
-    /// Writes what the microphone gave to the disk. After an error the recorder keeps it and tries again with the next.
-    pub fn write(&mut self, range: &Range<u64>) -> steno_store::Result<()> {
-        let (Some(recorder), Some(samples)) = (&mut self.recorder, self.raw.read(range)) else { return Ok(()) };
-        let gap = if range.start > self.written { recorder.skip_to(range.start) } else { Ok(()) };
-        self.written = range.end;
-        recorder.append(&samples).and(gap)
+    /// Goes on after what is on the disk.
+    pub fn after(end: u64) -> Self {
+        Self { written: end, end, ..Self::default() }
+    }
+
+    /// Something new, for the models. The same as it is has to be there already.
+    pub fn come(&mut self, chunk: Chunk) {
+        self.coming.push_back(chunk.at..chunk.end());
+        self.clear.add(chunk);
+    }
+
+    /// Forgets this part, because nobody may hear it.
+    pub fn drop(&mut self, range: &Range<u64>) {
+        self.raw.take(range);
+        self.clear.take(range);
+    }
+
+    /// Keeps this part for the disk.
+    pub fn keep(&mut self, range: &Range<u64>) {
+        self.waiting.extend(self.raw.take(range));
+        self.is_unsaved = true;
+        let mut count: usize = self.waiting.iter().map(|chunk| chunk.samples.len()).sum();
+        while count > MOST
+            && let Some(chunk) = self.waiting.pop_front()
+        {
+            count -= chunk.samples.len();
+            match self.lost.last_mut().filter(|lost| lost.end == chunk.at) {
+                Some(lost) => lost.end = chunk.end(),
+                None => self.lost.push(chunk.at..chunk.end()),
+            }
+        }
+    }
+
+    /// Writes everything that waits. After an error the rest still does.
+    pub fn write(&mut self, open: impl FnOnce() -> steno_store::Result<Recorder>) -> steno_store::Result<()> {
+        if self.waiting.is_empty() && self.recorder.is_none() {
+            return Ok(());
+        }
+        let recorder = match &mut self.recorder {
+            Some(recorder) => recorder,
+            None => self.recorder.insert(open()?),
+        };
+        // What it kept after the last error goes first. As long as it still does, it gets no more.
+        recorder.append(&[])?;
+        while let Some(chunk) = self.waiting.front() {
+            if chunk.at > self.written {
+                recorder.skip_to(chunk.at)?;
+            }
+            let chunk = self.waiting.pop_front().expect("just seen");
+            self.written = chunk.end();
+            recorder.append(&chunk.samples)?;
+        }
+        Ok(())
+    }
+
+    /// Writes everything, also the last part of a second. Then nothing is only in memory.
+    pub fn finish(&mut self, open: impl FnOnce() -> steno_store::Result<Recorder>) -> steno_store::Result<()> {
+        self.write(open)?;
+        self.recorder.as_mut().map_or(Ok(()), Recorder::finish)?;
+        self.is_unsaved = false;
+        Ok(())
+    }
+
+    pub fn is_unsaved(&self) -> bool {
+        self.is_unsaved || !self.lost.is_empty()
+    }
+
+    /// What is gone for good, once the disk takes sound again and can keep that as well.
+    pub fn take_lost(&mut self) -> Vec<Range<u64>> {
+        std::mem::take(&mut self.lost)
     }
 
     pub fn forget_old(&mut self) {
         self.raw.forget_before(self.end);
         self.clear.forget_before(self.end.saturating_sub(KEPT));
     }
+}
+
+/// This part of a recording for the models, with silence where there is none. On the disk is the microphone as it was, so
+/// beside an app `clear` takes the echo out once more, as [`call::clear_again`] does.
+pub fn read(
+    store: &Store,
+    id: CallId,
+    source: SourceId,
+    range: &Range<u64>,
+    clear: impl FnOnce(&[f32], &[f32]) -> Vec<f32>,
+) -> steno_store::Result<Vec<f32>> {
+    let sources = store.call(id)?.sources;
+    let is_owner = sources.iter().any(|there| there.id == source && there.is_owner);
+    let app = sources.iter().find(|there| is_owner && !there.is_owner && there.is_steady);
+    let Some(app) = app else { return read_raw(store, id, source, range) };
+    let start = range.start.saturating_sub(call::LEARNS);
+    let microphone = read_raw(store, id, source, &(start..range.end))?;
+    if microphone[(range.start - start) as usize..].iter().all(|sample| *sample == 0.) {
+        return Ok(vec![0.; (range.end - range.start) as usize]);
+    }
+    let app = read_raw(store, id, app.id, &(start..range.end))?;
+    Ok(clear(&microphone, &app).split_off((range.start - start) as usize))
+}
+
+fn read_raw(store: &Store, id: CallId, source: SourceId, range: &Range<u64>) -> steno_store::Result<Vec<f32>> {
+    let mut samples = vec![0.; (range.end - range.start) as usize];
+    if let Some(mut listener) = store.listen(Audio::Call(id, source))? {
+        // A damaged second doesn't hide the others.
+        for piece in listener.pieces_from(range.start).flatten().take_while(|piece| piece.start < range.end) {
+            let at = (piece.start - range.start) as usize;
+            let count = piece.samples.len().min(samples.len() - at);
+            samples[at..at + count].copy_from_slice(&piece.samples[..count]);
+        }
+    }
+    Ok(samples)
 }
 
 #[cfg(test)]
@@ -110,7 +225,7 @@ mod tests {
         assert!(
             buffer.read(&(18..31)).is_none() && buffer.read(&(9..12)).is_none() && buffer.read(&(38..41)).is_none()
         );
-        buffer.remove(&(13..17));
+        assert_eq!(buffer.take(&(13..17)).iter().map(|chunk| chunk.samples.len()).sum::<usize>(), 4);
         assert!(buffer.read(&(12..14)).is_none());
         assert_eq!((buffer.read(&(10..13)).unwrap().len(), buffer.read(&(17..20)).unwrap()[0]), (3, 17.));
         buffer.forget_before(35);

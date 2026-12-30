@@ -5,6 +5,7 @@ use steno_core::{
     transcript::{SourceId, SpeakerId, Transcript, Turn, TurnChange, TurnId, Update},
 };
 use steno_notes::{Draft, Notes};
+use steno_redact::Kind;
 use steno_store::{CallId, Gap, Source, Speakers};
 
 #[derive(Clone, Debug)]
@@ -21,7 +22,9 @@ pub struct Page {
     pub papers: Vec<Paper>,
     /// `None` when there is nothing left to do.
     pub status: Option<Status>,
-    /// Everybody who said something, in the order in which they came. It numbers those without a name.
+    /// The disk didn't take the last change yet.
+    pub is_late: bool,
+    /// Everybody who said something, in the order in which they came.
     pub people: Vec<SpeakerId>,
 }
 
@@ -31,6 +34,8 @@ pub struct Paper {
     /// Its file name, such as "a mail to Sam.md".
     pub name: String,
     pub draft: Draft,
+    /// The private details that a model only knows as stand-ins. They stay that in every later question.
+    pub hidden: Vec<(Kind, String)>,
     pub work: Work,
 }
 
@@ -55,6 +60,7 @@ pub enum Change {
     Paper(Paper),
     Title(String),
     Status(Option<Status>),
+    Late(bool),
 }
 
 impl Page {
@@ -82,11 +88,12 @@ impl Page {
             },
             Change::Title(title) => self.title = title,
             Change::Status(status) => self.status = status,
+            Change::Late(is_late) => self.is_late = is_late,
         }
     }
 
     pub fn meet(&mut self, speaker: SpeakerId) {
-        if !self.people.contains(&speaker) {
+        if !speaker.is_open() && !self.people.contains(&speaker) {
             self.people.push(speaker);
         }
     }
@@ -102,32 +109,13 @@ impl Page {
         self.sources.iter().find(|source| source.id == id)
     }
 
-    /// Whether everything in this Source is one person: the owner beside an app, or somebody with sound of their own.
     pub fn is_alone(&self, source: &Source) -> bool {
-        !source.is_steady || source.is_owner && self.sources.len() > 1
+        source.is_alone(&self.sources)
     }
 
-    /// The name that the owner gave, or else "You" or something like "Speaker 2".
+    /// See [`Speakers::shown`].
     pub fn name(&self, speaker: SpeakerId) -> String {
-        if let Some(name) = self.speakers.name(speaker) {
-            return name.into();
-        }
-        let person = self.speakers.person(speaker);
-        let is_owner = |id| self.source(id).is_some_and(|source| source.is_owner && self.is_alone(source));
-        if is_owner(person.source) {
-            return "You".into();
-        }
-        let mut people: Vec<_> = self.people.iter().map(|speaker| self.speakers.person(*speaker)).collect();
-        people.retain(|person| !is_owner(person.source));
-        let mut seen = Vec::new();
-        people.retain(|person| {
-            !seen.contains(person) && {
-                seen.push(*person);
-                true
-            }
-        });
-        let place = people.iter().position(|other| *other == person).unwrap_or(people.len());
-        format!("Speaker {}", place + 1)
+        self.speakers.shown(speaker, &self.sources)
     }
 
     /// The finished turns of everybody, in the order in which they began.

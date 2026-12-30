@@ -2,12 +2,13 @@
 use super::{Chore, Input, Log, Progress, Update, World, speech::Speech};
 use crate::{
     calls::{
-        self, Calls,
+        self, Calls, Gate,
         mac::{Links, Older},
     },
     guard::Guard,
     models::Package,
     state::{AppRule, CallApp, Permission},
+    texts::Texts,
 };
 use futures::channel::mpsc::UnboundedSender;
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
@@ -76,8 +77,11 @@ pub struct Mac {
     older: Older,
     log: PathBuf,
     guard: Option<Guard>,
+    /// `None` until a Call or Tab needs a text model.
+    texts: Option<Arc<Texts>>,
     /// How many crashes were right before this start.
     again: u32,
+    gate: Arc<Gate>,
 }
 
 impl Mac {
@@ -86,6 +90,7 @@ impl Mac {
         models: PathBuf,
         log: PathBuf,
         again: u32,
+        gate: Arc<Gate>,
         inbox: Sender<Input>,
         window: UnboundedSender<Update>,
     ) -> Self {
@@ -105,7 +110,9 @@ impl Mac {
             older,
             log,
             guard: None,
+            texts: None,
             again,
+            gate,
             inbox,
             window,
             models,
@@ -121,6 +128,16 @@ impl Mac {
             downloads: None,
             chores,
         }
+    }
+
+    fn texts(&mut self) -> Option<Arc<Texts>> {
+        if self.texts.is_none() {
+            match Texts::new(self.models.clone()) {
+                Ok(texts) => self.texts = Some(Arc::new(texts)),
+                Err(error) => Log::to(self.log.clone()).write(&format!("no text model can run: {error}")),
+            }
+        }
+        self.texts.clone()
     }
 
     /// Does something that waits for another app or the network. What it gives comes back as input.
@@ -201,13 +218,22 @@ impl World for Mac {
 
     fn record(&mut self, id: Id) -> Result<(), Error> {
         let ended = Ended(self.inbox.clone(), id);
-        self.recording = Some(Recording::start(None, move |event| drop(ended.0.send(Input::Sound(ended.1, event))))?);
+        // Before the first word of it can be in a Call as well.
+        self.gate.dictates(true);
+        let started = Recording::start(None, move |event| drop(ended.0.send(Input::Sound(ended.1, event))));
+        self.recording = Some(started.inspect_err(|_| self.gate.dictates(false))?);
         self.is_recording.store(true, Ordering::SeqCst);
         Ok(())
     }
 
+    fn key_is_known(&mut self) {
+        self.gate.key_is_known();
+    }
+
     fn stop_recording(&mut self) {
-        self.recording = None;
+        if self.recording.take().is_some() {
+            self.gate.dictates(false);
+        }
         self.is_recording.store(false, Ordering::SeqCst);
     }
 
@@ -369,22 +395,23 @@ impl World for Mac {
     }
 
     fn start_calls(&mut self, store: Store, settings: calls::Settings, servers: Vec<String>) {
+        let Some(texts) = self.texts() else { return };
         let Some(inbox) = self.calls_inbox.take() else { return };
-        *self.older.lock().expect("no panic inside") = store.share().ok().map(|store| (store, CallId(0)));
+        *self.older.lock().expect("no panic inside") = store.share().ok().map(|store| (store, CallId(0), None));
         let links = Links {
             inbox: self.calls.clone(),
             engine: self.inbox.clone(),
             window: self.window.clone(),
             models: self.models.clone(),
             speech: self.speech.client.clone(),
+            texts,
             older: self.older.clone(),
             log: Log::to(self.log.clone()),
         };
         let log = Log::to(self.log.clone());
-        thread::spawn(move || match calls::mac::Mac::new(links, servers) {
-            Ok(parts) => Calls::new(parts, store, settings, log).run(&inbox),
-            Err(error) => log.write(&format!("there are no Calls: {error}")),
-        });
+        let parts = calls::mac::Mac::new(links, servers);
+        let gate = self.gate.clone();
+        thread::spawn(move || Calls::new(parts, store, settings, log, gate).run(&inbox));
         let inbox = self.inbox.clone();
         thread::spawn(move || {
             let mut last = None;

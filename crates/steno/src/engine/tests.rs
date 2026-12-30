@@ -50,8 +50,11 @@ struct Fake {
     /// The number of every download that was asked for.
     downloads: Vec<(u64, Package)>,
     asked_for: Vec<Permission>,
-    /// What the Engine of Calls was told.
+    /// What the Engine of Calls was told, and began with.
     calls: Vec<calls::Input>,
+    calls_settings: Option<calls::Settings>,
+    /// How often it was said what the key to talk meant, and whether a dictation was recorded by then.
+    known_keys: Vec<bool>,
     /// Steno would open again after a crash.
     is_guarded: bool,
     state: State,
@@ -82,6 +85,10 @@ impl World for Fake {
         self.microphone.take().map_or(Ok(()), Err)?;
         (self.recording, self.recorded) = (Some(id), 0);
         Ok(())
+    }
+
+    fn key_is_known(&mut self) {
+        self.known_keys.push(self.recording.is_some());
     }
 
     fn stop_recording(&mut self) {
@@ -199,7 +206,9 @@ impl World for Fake {
 
     fn stop_download(&mut self) {}
 
-    fn start_calls(&mut self, _: Store, _: calls::Settings, _: Vec<String>) {}
+    fn start_calls(&mut self, _: Store, settings: calls::Settings, _: Vec<String>) {
+        self.calls_settings = Some(settings);
+    }
 
     fn tell_calls(&mut self, input: calls::Input) {
         if matches!(input, calls::Input::Quit) {
@@ -301,6 +310,8 @@ impl Desk {
             downloads: Vec::new(),
             asked_for: Vec::new(),
             calls: Vec::new(),
+            calls_settings: None,
+            known_keys: Vec::new(),
             is_guarded: false,
             state: State::default(),
             bars: Vec::new(),
@@ -1382,4 +1393,49 @@ fn an_older_version_gets_calls_turned_on() {
     desk.act(Action::Set(Switch::Mode(Mode::Call), false));
     desk.restart();
     assert!(!desk.state().is_on(Switch::Mode(Mode::Call)));
+}
+
+/// The last pass over the Notes goes on right after a start, so their model has to be known by then.
+#[test]
+fn a_call_that_goes_on_after_a_start_has_its_models() {
+    let mut desk = Desk::empty();
+    desk.get_models();
+    desk.get(Package::Notes);
+    desk.start();
+    let settings = desk.world().calls_settings.as_ref().expect("Calls run");
+    assert!(settings.notes.is_some());
+}
+
+/// A store of version `4166440`, which the owner has: it only kept the numbers, under another name.
+#[test]
+fn a_text_that_missed_a_part_in_an_earlier_version_is_made_again() {
+    let mut desk = Desk::new();
+    desk.press();
+    desk.talk("we meet on friday");
+    desk.release();
+    desk.wait(5_000);
+    let entry = desk.world().state.history[0].clone();
+    desk.engine = None;
+    let store = Store::open(&desk.store, &*desk.keys).unwrap();
+    store.save_dictation(DictationId(entry.id as i64), "we meet", "we meet").unwrap();
+    store.set_setting(INCOMPLETE_ONCE, &BTreeSet::from([entry.id as i64])).unwrap();
+    drop(store);
+    desk.start();
+    desk.wait(5_000);
+    assert_eq!(desk.world().state.history[0].raw, "we meet on friday");
+    let store = Store::open(&desk.store, &*desk.keys).unwrap();
+    assert_eq!(store.setting::<BTreeMap<i64, usize>>(INCOMPLETE).unwrap(), Some(BTreeMap::new()));
+    assert_eq!(store.setting::<BTreeSet<i64>>(INCOMPLETE_ONCE).unwrap(), Some(BTreeSet::new()));
+}
+
+#[test]
+fn whatever_the_key_meant_is_said_at_once() {
+    let mut desk = Desk::new();
+    desk.press();
+    desk.talk("we meet");
+    desk.release();
+    desk.wait(5_000);
+    desk.engine.as_mut().unwrap().world.microphone = Some(steno_mac::Error::NoMicrophonePermission);
+    desk.press();
+    assert_eq!(desk.world().known_keys, [true, false]);
 }

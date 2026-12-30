@@ -2,7 +2,14 @@
 use super::{parts::*, *};
 use crate::made_up::{Keys, WORD, WORDS, hear, say};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc, time::UNIX_EPOCH};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::UNIX_EPOCH,
+};
 use steno_core::transcript::{Activity, SourceId, Token};
 use steno_mac::{call::Event as Side, microphone};
 use steno_speech::{Heard, Words};
@@ -14,6 +21,12 @@ const LOUDER: f32 = 2.;
 pub struct Fake {
     pub answers: VecDeque<Input>,
     pub time: SystemTime,
+    /// The clock of the recording, in nanoseconds.
+    clock: Arc<AtomicU64>,
+    /// The Speakers model is there.
+    pub knows_people: bool,
+    /// The end of a recording only comes when the test says so.
+    pub is_late: bool,
     /// Steno may not record.
     pub is_forbidden: bool,
     pub is_app_open: bool,
@@ -24,9 +37,17 @@ pub struct Fake {
     pub thinks: bool,
     /// It answers that it can't.
     pub fails: bool,
+    /// Questions that got no answer yet.
+    waiting: Vec<(u64, Question)>,
+    /// A stream that has to finish gives nothing any more.
+    pub is_stuck: bool,
+    /// Every stream breaks off as soon as it gets sound.
+    pub is_broken: bool,
 
     pub app: Option<String>,
     pub is_recording: bool,
+    /// The number and the first moment of the last recording.
+    pub recording: (u64, u64),
     streams: BTreeMap<u64, Stream>,
     /// Everything that a text model got to see.
     pub asked: Vec<String>,
@@ -83,34 +104,58 @@ impl Stream {
     }
 }
 
+impl Fake {
+    fn think(&mut self, ask: u64, question: &Question) {
+        let answer = Answer { text: think(question), is_cut_off: false };
+        self.answers.push_back(Input::Answered { ask, answer: Ok(answer) });
+    }
+}
+
 impl Parts for Fake {
     fn time(&self) -> SystemTime {
         self.time
     }
 
-    fn record(&mut self, app: Option<&str>) -> Result<(), steno_mac::Error> {
+    fn record(&mut self, call: u64, app: Option<&str>) -> Result<u64, steno_mac::Error> {
         if self.is_forbidden {
             return Err(steno_mac::Error::NoMicrophonePermission);
         }
+        assert!(!self.is_recording, "one at a time");
         (self.app, self.is_recording) = (app.map(str::to_owned), true);
-        Ok(())
+        self.recording = (call, self.clock.load(Ordering::Relaxed));
+        Ok(self.recording.1)
     }
 
-    fn stop_recording(&mut self) {
+    fn stop_recording(&mut self, _: u64) {
         self.is_recording = false;
-        self.answers.push_back(Input::Stopped);
+        if !self.is_late {
+            self.answers.push_back(Input::Stopped(self.recording.0));
+        }
+    }
+
+    /// There is no echo here, and the real canceller would bend the tones.
+    fn clear_again(&self, microphone: &[f32], app: &[f32]) -> Vec<f32> {
+        assert_eq!(microphone.len(), app.len());
+        microphone.into()
+    }
+
+    fn tells_people_apart(&self) -> bool {
+        self.knows_people
     }
 
     fn is_open(&self, _: &str) -> bool {
         self.is_app_open
     }
 
-    fn listen(&mut self, stream: u64, (_, source): (CallId, SourceId), is_alone: bool, from: u64) {
-        let new = Stream { source, is_alone, from, sound: Vec::new(), told: 0, is_new: true };
+    fn listen(&mut self, stream: u64, (_, source): (CallId, SourceId), is_several: bool, from: u64) {
+        let new = Stream { source, is_alone: !is_several, from, sound: Vec::new(), told: 0, is_new: true };
         self.streams.insert(stream, new);
     }
 
     fn hear(&mut self, stream: u64, samples: &[f32]) {
+        if self.is_broken && self.streams.remove(&stream).is_some() {
+            return self.answers.push_back(Input::Ended { stream, is_whole: false });
+        }
         let Some(there) = self.streams.get_mut(&stream) else { return };
         there.sound.extend(samples);
         if !self.is_slow {
@@ -120,6 +165,9 @@ impl Parts for Fake {
     }
 
     fn finish(&mut self, stream: u64) {
+        if self.is_stuck {
+            return;
+        }
         if let Some(mut there) = self.streams.remove(&stream) {
             self.answers.push_back(Input::Heard { stream, heard: there.listen(true) });
             self.answers.push_back(Input::Ended { stream, is_whole: true });
@@ -148,8 +196,9 @@ impl Parts for Fake {
         if self.fails {
             self.answers.push_back(Input::Answered { ask, answer: Err(Failure::Other) });
         } else if self.thinks {
-            let answer = Answer { text: think(&question), is_cut_off: false };
-            self.answers.push_back(Input::Answered { ask, answer: Ok(answer) });
+            self.think(ask, &question);
+        } else {
+            self.waiting.push((ask, question));
         }
     }
 
@@ -202,8 +251,7 @@ pub struct Room {
     pub store: PathBuf,
     pub keys: Arc<Keys>,
     pub settings: Settings,
-    /// Where the recording is that runs now, since it began.
-    at: u64,
+    clock: Arc<AtomicU64>,
     /// The app dies after hearing this many more things.
     pub dies_after: Option<usize>,
     /// A Call couldn't start.
@@ -235,7 +283,7 @@ impl Room {
             store,
             keys,
             settings,
-            at: 0,
+            clock: Arc::default(),
             dies_after: None,
             has_failed: false,
             seen: None,
@@ -245,17 +293,25 @@ impl Room {
     }
 
     pub fn start(&mut self) {
+        self.clock.store(self.now.as_nanos() as u64, Ordering::Relaxed);
         let fake = Fake {
             answers: VecDeque::new(),
             time: self.time(),
+            clock: self.clock.clone(),
+            knows_people: true,
+            is_late: false,
             is_forbidden: false,
             is_app_open: true,
             is_slow: false,
             pressure: Pressure::None,
             thinks: true,
             fails: false,
+            waiting: Vec::new(),
+            is_stuck: false,
+            is_broken: false,
             app: None,
             is_recording: false,
+            recording: (0, 0),
             streams: BTreeMap::new(),
             asked: Vec::new(),
             updates: Vec::new(),
@@ -272,8 +328,10 @@ impl Room {
         });
         assert!(is_free, "the last Steno still runs");
         let log = Log::to(self.folder.path().join("steno.log"));
-        let mut calls = Calls::new(fake, store, self.settings.clone(), log);
-        (self.at, self.seen) = (0, None);
+        let clock = self.clock.clone();
+        let gate = Arc::new(Gate::new(move || clock.load(Ordering::Relaxed)));
+        let mut calls = Calls::new(fake, store, self.settings.clone(), log, gate);
+        self.seen = None;
         calls.start(self.now);
         self.calls = Some(calls);
         self.answer();
@@ -293,7 +351,15 @@ impl Room {
         &mut self.calls.as_mut().expect("the app runs").desk.parts
     }
 
+    pub fn gate(&self) -> Arc<Gate> {
+        self.calls.as_ref().expect("the app runs").desk.gate.clone()
+    }
+
     pub fn wish(&mut self, wish: Wish) {
+        self.clock.store(self.now.as_nanos() as u64, Ordering::Relaxed);
+        if self.calls.is_some() {
+            self.gate().hear(&wish);
+        }
         self.send(wish.into());
     }
 
@@ -306,6 +372,7 @@ impl Room {
 
     fn answer(&mut self) {
         let time = self.time();
+        self.clock.store(self.now.as_nanos() as u64, Ordering::Relaxed);
         while let Some(calls) = &mut self.calls
             && let Some(input) = calls.desk.parts.answers.pop_front()
         {
@@ -328,6 +395,15 @@ impl Room {
         }
     }
 
+    /// The text model answers everything that waits.
+    pub fn think(&mut self) {
+        self.fake().thinks = true;
+        for (ask, question) in std::mem::take(&mut self.fake().waiting) {
+            self.fake().think(ask, &question);
+        }
+        self.answer();
+    }
+
     pub fn wait(&mut self, time: Duration) {
         let until = self.now + time;
         while let Some(wake_at) = self.calls.as_ref().and_then(Calls::wake_at).filter(|wake_at| *wake_at <= until) {
@@ -335,8 +411,6 @@ impl Room {
             self.send(Input::Tick);
         }
         self.now = until;
-        let is_recording = self.calls.as_ref().is_some_and(|calls| calls.desk.parts.is_recording);
-        self.at = if is_recording { self.at + samples(time) } else { 0 };
     }
 
     /// Both sides talk for the same time. In the app, `two` is what a second person says after the first.
@@ -348,21 +422,34 @@ impl Room {
         own.resize(length, 0.);
         app.resize(length, 0.);
         for (own, app) in own.chunks(STEP).zip(app.chunks(STEP)) {
-            let at = self.at;
+            let began = self.now.as_nanos() as u64;
             self.wait(Duration::from_millis(100));
             let Some(calls) = &self.calls else { return };
             if !calls.desk.parts.is_recording {
                 continue;
             }
+            let (call, since) = calls.desk.parts.recording;
+            let at = steno_mac::call::place(since, began);
             let audio = |samples: &[f32]| microphone::Event::Audio(microphone::Chunk { at, samples: samples.into() });
             let voice = microphone::Chunk { at, samples: own.into() };
             let has_app = calls.desk.parts.app.is_some();
-            self.send(Input::Sound(Side::Microphone(audio(own))));
+            self.send(Input::Sound { call, event: Side::Microphone(audio(own)) });
             if has_app {
-                self.send(Input::Sound(Side::App(audio(app))));
+                self.send(Input::Sound { call, event: Side::App(audio(app)) });
             }
-            self.send(Input::Sound(Side::Voice(voice)));
+            self.send(Input::Sound { call, event: Side::Voice(voice) });
         }
+    }
+
+    /// Every word on the disk, and in which tenth of a second of the Call it begins.
+    pub fn kept(&self, call: CallId, source: u32) -> Vec<(&'static str, u64)> {
+        let store = Store::open(&self.store, &*self.keys).unwrap();
+        let mut sound = store.listen(steno_store::Audio::Call(call, SourceId(source))).unwrap().unwrap();
+        let mut line = vec![0.; sound.end() as usize];
+        for piece in sound.pieces_from(0).map(Result::unwrap) {
+            line[piece.start as usize..][..piece.samples.len()].copy_from_slice(&piece.samples);
+        }
+        hear(&line).into_iter().map(|(word, start, _)| (word, (start as u64 + 800) / 1_600)).collect()
     }
 
     /// The Call that was started last.

@@ -13,7 +13,7 @@ use crate::{
 use core::prelude::v1::test;
 use gpui_kit::test::{TestEventExt, TestWindowExt};
 use std::collections::{BTreeSet, HashMap};
-use steno_core::transcript::SourceId;
+use steno_core::transcript::{SourceId, Turn, TurnChange, Update};
 use steno_notes::Kind;
 use steno_store::CallId;
 
@@ -370,4 +370,84 @@ fn quitting_during_a_call_asks_first(cx: &mut TestAppContext) {
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     assert!(window(cx).is_some() && !cx.has_pending_prompt());
+}
+
+/// Models make the Notes while the owner types in them.
+#[gpui_kit::test]
+fn what_the_owner_types_stays_when_a_model_changes_the_same_thing(cx: &mut TestAppContext) {
+    let shown = screen("call-done", cx);
+    let line = shown.page(cx).notes.lines()[1].clone();
+    shown.tab_to(&format!("Edit: {line}"), cx);
+    shown.press("enter", cx);
+    shown.press("cmd-a", cx);
+    shown.step(cx, |window, cx| window.input("Measure it twice", cx));
+    // The model made one line of this one and another.
+    let mut notes = shown.page(cx).notes;
+    notes.remove(line.id);
+    shown.change(Change::Notes(Box::new(notes)), cx);
+    shown.press("enter", cx);
+    let page = shown.page(cx);
+    let kept = page.notes.lines().iter().find(|line| line.text == "Measure it twice").expect("the owner's words");
+    assert_eq!(kept.kind, line.kind);
+
+    shown.tab_to("Title of the call", cx);
+    shown.press("cmd-a", cx);
+    shown.step(cx, |window, cx| window.input("Our garden", cx));
+    shown.change(Change::Title("A title from the Notes".into()), cx);
+    shown.press("enter", cx);
+    assert_eq!(shown.page(cx).title, "Our garden");
+    // Without anything typed, the new title is in the field.
+    shown.change(Change::Title("Beds and ponds".into()), cx);
+    shown.press("enter", cx);
+    assert_eq!(shown.page(cx).title, "Beds and ponds");
+}
+
+/// The turn still shows its raw text, because the owner clicked in it, and the cleaned one is much shorter.
+#[gpui_kit::test]
+fn a_double_click_on_a_turn_that_was_just_cleaned_is_about_what_is_shown(cx: &mut TestAppContext) {
+    let shown = screen("call-done", cx);
+    let page = shown.page(cx);
+    let last = page.transcripts[&SourceId(1)].turns.last().unwrap().clone();
+    let text = "uh well i think that we could maybe ask the neighbours über den Zaun";
+    let id = TurnId { number: last.id.number + 1, ..last.id };
+    let turn = Turn { id, start: last.end + 16_000, end: last.end + 80_000, text: text.into(), ..last };
+    let changes = vec![TurnChange::Started(turn), TurnChange::Finished(id)];
+    shown.change(Change::Heard(id.source, Update { changes, ..Update::default() }), cx);
+    shown.step(cx, |_, cx| shown.view.read(cx).transcript.clone().update(cx, |pane, cx| pane.go_to(id, cx)));
+    let byte = text.find("Zaun").unwrap() + 1;
+    let place = shown.transcript(cx, |pane, cx| pane.position_of(Place { turn: id, byte }, cx)).expect("it is painted");
+    shown.step(cx, |window, cx| window.pointer_down(place, MouseButton::Left, cx));
+    shown.step(cx, |window, cx| window.pointer_up(place, MouseButton::Left, cx));
+    shown.change(Change::Cleaned(id, "Ask the neighbours ü".into()), cx);
+    let click = MouseDownEvent { position: place, button: MouseButton::Left, click_count: 2, ..Default::default() };
+    shown.step(cx, |window, cx| window.dispatch_event(PlatformInput::MouseDown(click), cx));
+    assert_eq!(shown.transcript(cx, TranscriptPane::selected_text), "Zaun");
+}
+
+#[gpui_kit::test]
+fn the_line_always_says_whether_the_owner_is_heard(cx: &mut TestAppContext) {
+    let shown = screen("call-remind", cx);
+    assert!(shown.has("Your microphone is in the call", cx) && shown.has("Copy Sentence", cx));
+    let mut status = shown.page(cx).status.unwrap();
+    for muted_by in [MutedBy::Steno, MutedBy::App, MutedBy::Dictation] {
+        status.muted_by = Some(muted_by);
+        shown.change(Change::Status(Some(status.clone())), cx);
+        assert!(shown.has("Your microphone is not in the call", cx) && shown.has("Copy Sentence", cx));
+    }
+    let page = shown.page(cx);
+    assert_eq!(super::shown(page.status.as_ref(), &page).text, "Muted while you dictate");
+}
+
+/// A line that was said more than once has its turns in any order.
+#[gpui_kit::test]
+fn a_line_leads_to_the_moment_beside_it(cx: &mut TestAppContext) {
+    let page = screen("call-done", cx).page(cx);
+    let [early, late] = [turn(1, 1), turn(1, 4)].map(|id| page.turn(id).unwrap().clone());
+    let line = |turns: &[TurnId], at| steno_notes::Line { turns: turns.into(), at, ..page.notes.lines()[0].clone() };
+    for (at, expected) in [(late.start, &late), (early.start, &early)] {
+        for turns in [[early.id, late.id], [late.id, early.id]] {
+            assert_eq!(notes::said_at(&line(&turns, at), &page), Some((expected.id, expected.start)));
+        }
+    }
+    assert_eq!(notes::said_at(&line(&[], 0), &page), None);
 }

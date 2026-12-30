@@ -1,9 +1,9 @@
 //! The real microphone, call app and models for a Call.
-use super::{
-    Answer, Failure, Input, Now, Parts, Pressure, Question, TextModel, Update,
-    live::{TOKENS, read},
+use super::{Answer, Failure, Input, Now, Parts, Pressure, Question, TextModel, Update, live::TOKENS, sound::read};
+use crate::{
+    engine::{self, Log},
+    texts::{Local, Texts},
 };
-use crate::engine::{self, Log};
 use futures::channel::mpsc::UnboundedSender;
 use objc2_app_kit::NSRunningApplication;
 use objc2_foundation::NSString;
@@ -12,29 +12,28 @@ use std::{
     fs, io,
     ops::Range,
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-        mpsc::Sender,
-    },
+    sync::{Arc, Mutex, mpsc::Sender},
     thread,
     time::{Duration, SystemTime},
 };
-use steno_core::{clean::INSTRUCTIONS, transcript::SourceId};
+use steno_core::{SAMPLE_RATE, clean::INSTRUCTIONS, transcript::SourceId};
 use steno_mac::{
     apple_model::{self, Answering},
-    call::Recording,
+    call::{Recording, clear_again},
 };
 use steno_speech::{Client, Company, Delay, Event, JobId, ModelFile, Settings};
-use steno_store::{CallId, Store};
-use steno_text::{Harness, Llama, Message, Model, Prompt, RUNNING, Request, Role, Task, Tools};
-use tokio::{runtime::Runtime, sync::OnceCell, task::AbortHandle};
+use steno_store::{Audio, CallId, Store};
+use steno_text::{Harness, Message, Prompt, RUNNING, Request, Role, Task};
+use tokio::task::AbortHandle;
 
 /// A model that nobody asked anything for this long leaves memory. The Notes ask about once a minute.
 const IDLE: Duration = Duration::from_secs(180);
 
 /// The Call whose sound the speech models can hear again from the disk.
-pub type Older = Arc<Mutex<Option<(Store, CallId)>>>;
+pub type Older = Arc<Mutex<Option<(Store, CallId, Again)>>>;
+
+/// The last sound that was read for them. They ask for it in small pieces, and taking the echo out needs what is around it.
+pub type Again = Option<(CallId, SourceId, u64, Vec<f32>)>;
 
 pub struct Mac {
     inbox: Sender<Input>,
@@ -58,29 +57,18 @@ pub struct Links {
     pub window: UnboundedSender<engine::Update>,
     pub models: PathBuf,
     pub speech: Arc<Client>,
+    pub texts: Arc<Texts>,
     pub older: Older,
     pub log: Log,
 }
 
 impl Mac {
     /// `servers` are the llama servers to look at before Steno starts its own.
-    pub fn new(links: Links, servers: Vec<String>) -> io::Result<Self> {
-        let Links { inbox, engine, window, models, speech, older, log } = links;
-        let thinker = Thinker::new(models.clone(), servers, log, inbox.clone())?;
+    pub fn new(links: Links, servers: Vec<String>) -> Self {
+        let Links { inbox, engine, window, models, speech, texts, older, log } = links;
+        let thinker = Thinker::new(texts, servers, log, inbox.clone());
         let (streams, cleaning) = Default::default();
-        Ok(Self {
-            inbox,
-            engine,
-            window,
-            models,
-            speech,
-            older,
-            recording: None,
-            streams,
-            cleaning,
-            thinker,
-            now: None,
-        })
+        Self { inbox, engine, window, models, speech, older, recording: None, streams, cleaning, thinker, now: None }
     }
 
     fn file(&self, file: &ModelFile) -> PathBuf {
@@ -90,17 +78,33 @@ impl Mac {
 
 /// Reads what the speech client doesn't have any more. Only a Call keeps its sound for that.
 pub fn read_older(older: &Older, source: SourceId, range: &Range<u64>) -> io::Result<Vec<f32>> {
-    let older = older.lock().expect("no panic inside");
-    let (store, call) = older.as_ref().ok_or(io::ErrorKind::NotFound)?;
-    read(store, *call, source, range).map_err(io::Error::other)
+    /// Ten seconds.
+    const PIECE: u64 = 10 * SAMPLE_RATE as u64;
+    let mut older = older.lock().expect("no panic inside");
+    let (store, call, again) = older.as_mut().ok_or(io::ErrorKind::NotFound)?;
+    let find = |again: &Again| {
+        let (of, there, start, samples) = again.as_ref()?;
+        let place = |at: u64| at.checked_sub(*start).map(|at| at as usize);
+        let is_same = (*of, *there) == (*call, source);
+        samples.get(place(range.start)?..place(range.end)?).filter(|_| is_same).map(<[f32]>::to_vec)
+    };
+    if let Some(samples) = find(again) {
+        return Ok(samples);
+    }
+    let recorded = store.listen(Audio::Call(*call, source)).map_err(io::Error::other)?.map_or(0, |sound| sound.end());
+    let end = (range.start + PIECE).min(recorded).max(range.end);
+    let samples = read(store, *call, source, &(range.start..end), clear_again).map_err(io::Error::other)?;
+    let wanted = samples[..(range.end - range.start) as usize].to_vec();
+    *again = Some((*call, source, range.start, samples));
+    Ok(wanted)
 }
 
 /// Says that a recording is over, once the last sound came out and its callback goes away.
-struct Ended(Sender<Input>);
+struct Ended(Sender<Input>, u64);
 
 impl Drop for Ended {
     fn drop(&mut self) {
-        let _ = self.0.send(Input::Stopped);
+        let _ = self.0.send(Input::Stopped(self.1));
     }
 }
 
@@ -109,19 +113,21 @@ impl Parts for Mac {
         SystemTime::now()
     }
 
-    fn record(&mut self, app: Option<&str>) -> Result<(), steno_mac::Error> {
+    fn record(&mut self, call: u64, app: Option<&str>) -> Result<u64, steno_mac::Error> {
         // Ready before the first word.
         self.speech.load(self.file(&ModelFile::WORDS));
-        let ended = Ended(self.inbox.clone());
-        let hear = move |event| drop(ended.0.send(Input::Sound(event)));
-        self.recording = Some(Recording::start(None, app.map(str::to_owned), hear)?);
-        Ok(())
+        let ended = Ended(self.inbox.clone(), call);
+        let hear = move |event| drop(ended.0.send(Input::Sound { call: ended.1, event }));
+        let recording = Recording::start(None, app.map(str::to_owned), hear)?;
+        let began = recording.began();
+        self.recording = Some(recording);
+        Ok(began)
     }
 
-    fn stop_recording(&mut self) {
+    fn stop_recording(&mut self, at: u64) {
         // It waits for the last sound.
         if let Some(recording) = self.recording.take() {
-            thread::spawn(move || recording.stop());
+            thread::spawn(move || recording.stop(at));
         }
     }
 
@@ -129,15 +135,22 @@ impl Parts for Mac {
         !NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(app)).is_empty()
     }
 
-    fn listen(&mut self, stream: u64, (call, source): (CallId, SourceId), is_alone: bool, from: u64) {
-        if let Some((_, current)) = &mut *self.older.lock().expect("no panic inside") {
+    fn clear_again(&self, microphone: &[f32], app: &[f32]) -> Vec<f32> {
+        clear_again(microphone, app)
+    }
+
+    fn tells_people_apart(&self) -> bool {
+        self.file(&ModelFile::SPEAKERS).exists()
+    }
+
+    fn listen(&mut self, stream: u64, (call, source): (CallId, SourceId), is_several: bool, from: u64) {
+        if let Some((_, current, _)) = &mut *self.older.lock().expect("no panic inside") {
             *current = call;
         }
-        let speakers = self.file(&ModelFile::SPEAKERS);
-        let company = if is_alone || !speakers.exists() {
-            Company::Alone { voice: self.file(&ModelFile::VOICE) }
+        let company = if is_several {
+            Company::Several { speakers: self.file(&ModelFile::SPEAKERS) }
         } else {
-            Company::Several { speakers }
+            Company::Alone { voice: self.file(&ModelFile::VOICE) }
         };
         let words = self.file(&ModelFile::WORDS);
         let settings = Settings { words, delay: Delay::Long, language: None, terms: Vec::new(), company };
@@ -237,74 +250,35 @@ impl Parts for Mac {
 
 /// Asks text models, on threads of its own.
 struct Thinker {
-    runtime: Runtime,
-    /// The local model that is in memory.
-    local: Arc<tokio::sync::Mutex<Option<(PathBuf, Model)>>>,
-    /// Goes up with every question, so that a model knows whether it is still wanted.
-    count: Arc<AtomicU64>,
-    /// The owner's command line tools. Asking the shell for them takes a moment.
-    tools: Arc<OnceCell<Tools>>,
-    servers: Vec<String>,
-    folder: PathBuf,
+    texts: Arc<Texts>,
+    local: Local,
     asked: HashMap<u64, AbortHandle>,
     log: Arc<Log>,
     inbox: Sender<Input>,
 }
 
 impl Thinker {
-    fn new(folder: PathBuf, servers: Vec<String>, log: Log, inbox: Sender<Input>) -> io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-        Ok(Self {
-            runtime,
-            local: Arc::default(),
-            count: Arc::default(),
-            tools: Arc::default(),
-            servers,
-            folder,
-            asked: HashMap::new(),
-            log: Arc::new(log),
-            inbox,
-        })
+    fn new(texts: Arc<Texts>, servers: Vec<String>, log: Log, inbox: Sender<Input>) -> Self {
+        let local = Local::new(texts.clone(), TOKENS as u32, servers, IDLE);
+        Self { texts, local, asked: HashMap::new(), log: Arc::new(log), inbox }
     }
 
     fn ask(&mut self, ask: u64, model: TextModel, question: Question) {
         self.asked.retain(|_, asked| !asked.is_finished());
-        let count = self.count.fetch_add(1, Ordering::Relaxed) + 1;
-        let (local, last, tools) = (self.local.clone(), self.count.clone(), self.tools.clone());
-        let (servers, folder) = (self.servers.clone(), self.folder.clone());
+        let (texts, local) = (self.texts.clone(), self.local.clone());
         let (inbox, log) = (self.inbox.clone(), self.log.clone());
-        let work = self.runtime.spawn(async move {
-            let tools = tools.get_or_init(Tools::read).await;
-            let is_local = !model.is_elsewhere();
+        let work = self.texts.runtime.spawn(async move {
             let answer = match model {
                 TextModel::Local(file) => {
-                    let open = async |file: PathBuf| {
-                        let mut local = local.lock().await;
-                        if let Some((_, model)) = local.as_ref().filter(|(there, _)| *there == file) {
-                            return Ok(model.clone());
-                        }
-                        // The old one leaves memory before the new one comes.
-                        *local = None;
-                        let context = TOKENS as u32;
-                        let llama = Llama {
-                            model: file.clone(),
-                            adapter: None,
-                            context,
-                            running: servers,
-                            start: true,
-                            folder,
-                        };
-                        let model = llama.open(tools).await?;
-                        *local = Some((file, model.clone()));
-                        Ok(model)
-                    };
-                    match open(file).await {
+                    let answer = match local.model(&file).await {
                         Ok(model) => model.ask(request(question)).finish().await,
                         Err(error) => Err(error),
-                    }
+                    };
+                    local.leave_later();
+                    answer
                 }
-                TextModel::ClaudeCode => ask_harness(Harness::claude(tools), question).await,
-                TextModel::Codex => ask_harness(Harness::codex(tools), question).await,
+                TextModel::ClaudeCode => ask_harness(Harness::claude(texts.tools().await), question).await,
+                TextModel::Codex => ask_harness(Harness::codex(texts.tools().await), question).await,
             };
             let answer = answer.map(|answer| Answer { text: answer.text, is_cut_off: answer.cut_off });
             let answer = answer.map_err(|error| {
@@ -312,12 +286,6 @@ impl Thinker {
                 if matches!(error, steno_text::Error::TooLong) { Failure::TooLong } else { Failure::Other }
             });
             let _ = inbox.send(Input::Answered { ask, answer });
-            if is_local {
-                tokio::time::sleep(IDLE).await;
-                if last.load(Ordering::Relaxed) == count {
-                    *local.lock().await = None;
-                }
-            }
         });
         self.asked.insert(ask, work.abort_handle());
     }
@@ -326,8 +294,7 @@ impl Thinker {
     fn stop(&mut self, ask: u64) {
         let Some(asked) = self.asked.remove(&ask).filter(|asked| !asked.is_finished()) else { return };
         asked.abort();
-        let local = self.local.clone();
-        self.runtime.spawn(async move { *local.lock().await = None });
+        self.local.leave();
     }
 }
 
@@ -368,13 +335,15 @@ fn without_fence(text: &str, is_json: bool) -> &str {
     inside.map_or(text, str::trim)
 }
 
-/// The llama servers that the owner lets Steno use.
+/// The llama servers that Calls may use. Only an address on this Mac counts, because nothing is hidden from a model there.
 pub fn servers(server: &crate::state::Server) -> Vec<String> {
     use crate::state::Server::*;
     match server {
         Automatic => RUNNING.map(str::to_owned).into(),
         Own => Vec::new(),
-        Other(address) => vec![address.trim_end_matches('/').trim_end_matches("/v1").to_owned()],
+        Other(address) => {
+            steno_text::on_this_computer(address.trim_end_matches('/').trim_end_matches("/v1")).into_iter().collect()
+        }
     }
 }
 
@@ -391,8 +360,9 @@ mod tests {
     }
 
     #[test]
-    fn a_server_gets_its_bare_address() {
-        let other = crate::state::Server::Other("http://192.168.1.20:8080/v1/".into());
-        assert_eq!(servers(&other), ["http://192.168.1.20:8080"]);
+    fn a_server_gets_its_bare_address_and_another_computer_gets_nothing() {
+        let other = |address: &str| servers(&crate::state::Server::Other(address.into()));
+        assert_eq!(other("http://localhost:8080/v1/"), ["http://127.0.0.1:8080"]);
+        assert_eq!(other("http://192.168.1.20:8080/v1/"), [""; 0]);
     }
 }

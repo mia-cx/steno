@@ -149,8 +149,8 @@ impl TranscriptPane {
                 self.show_pending(cx);
             }
             Change::Cleaned(id, _) => {
-                if self.selection(cx).is_some() && [self.anchor, self.head].iter().flatten().any(|end| end.turn == *id)
-                {
+                // Both ends are places in the text that was shown when the owner clicked.
+                if [self.anchor, self.head].iter().flatten().any(|end| end.turn == *id) {
                     self.held.insert(*id);
                 }
                 self.remeasure(*id, cx);
@@ -310,7 +310,10 @@ impl TranscriptPane {
         self.list.pause_following_tail();
         let Some(place) = self.place_at(event.position, cx) else { return };
         if !event.modifiers.shift || self.anchor.is_none() {
+            // The place was found in the text that is shown now, so this turn keeps that text.
+            let is_held = self.held.remove(&place.turn);
             self.let_go();
+            self.held.extend(is_held.then_some(place.turn));
             self.anchor = Some(place);
         }
         self.head = Some(place);
@@ -452,7 +455,12 @@ impl TranscriptPane {
                 .items_center()
                 .gap(px(8.))
                 .h(px(20.))
-                .child(self.speaker(id, speaker, name, is_selected, cx))
+                // Nobody knows who that is, and one name would be for everybody who isn't known.
+                .child(if speaker.is_open() {
+                    div().font_weight(FontWeight::SEMIBOLD).text_color(look.secondary).child(name).into_any_element()
+                } else {
+                    self.speaker(id, speaker, name, is_selected, cx).into_any_element()
+                })
                 .child(look.caption(clock(start)))
         });
         div()
