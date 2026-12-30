@@ -26,7 +26,7 @@ pub use accept::Take;
 #[doc(hidden)]
 pub use field::Hands;
 pub use field::{App, Around, Caret, Destination, Refusal, Role, WebCursor, Writing};
-pub use insert::Insertion;
+pub use insert::{Insertion, Permit, Trace};
 #[doc(hidden)]
 pub use keys::paste_events;
 pub use notices::FieldWatch;

@@ -38,12 +38,29 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use steno_mac::{
-    App, Destination, FieldWatch, Hands, Insertion, Keys, Press, Refusal, Role, Shortcut, Shortcuts, WebCursor,
+    App, Destination, FieldWatch, Hands, Insertion, Keys, Permit, Press, Refusal, Role, Shortcut, Shortcuts, WebCursor,
     permissions::{self, Control, Permissions},
 };
 
 #[path = "windows/tab.rs"]
 mod tab;
+
+/// The owner pressed Escape.
+struct Stopped;
+
+impl Permit for Stopped {
+    fn is_wanted(&self) -> bool {
+        false
+    }
+
+    fn waits(&self) -> bool {
+        true
+    }
+
+    fn goes(&self) -> bool {
+        false
+    }
+}
 
 /// Three lines without a line break at the end, so that a terminal would never run the last one.
 const SAMPLE: &str =
@@ -580,11 +597,34 @@ fn refusing(field: &Retained<Field>) {
         fill(&board, &[vec![("public.utf8-plain-text", b"oud")]]);
         let before = from_outside(&board);
         field.start(manner, "één twee", 3, 0);
-        let result = fixed().insert_if(SAMPLE, || false);
+        let count = board.changeCount();
+        let result = fixed().insert_if(SAMPLE, &Stopped);
         let is_same = field.content() == "één twee" && counts() == (0, 0) && from_outside(&board) == before;
+        // Not even a clipboard manager got it.
+        let is_same = is_same && board.changeCount() == count;
         let is_right = result == Insertion::Refused(Refusal::Stopped) && is_same;
         check(&format!("the owner can stop it until right before {when}"), is_right, (result, counts()));
         board.clearContents();
+    }
+
+    // Two dictations right after each other: the second was fixed at the same cursor, before the first landed.
+    for (name, change, wanted) in [
+        ("the next one follows a text of ours", None, "één, dan twee"),
+        ("not when the cursor moved again", Some(NSRange::new(1, 0)), "één, dan twee"),
+        ("not when something else is selected", Some(NSRange::new(0, 3)), "één, dan twee"),
+    ] {
+        set_scene(pastes_into(field));
+        field.start(Manner::InWebPage, "één twee", 3, 0);
+        let (first, mut next) = (fixed(), fixed());
+        let trace = first.trace(", dan").expect("it can be read");
+        let is_early = next.follow(&trace);
+        let result = first.insert(", dan");
+        change.into_iter().for_each(|range| field.setSelectedRange(range));
+        let follows = next.follow(&trace);
+        let is_right = !is_early && result == Insertion::Confirmed && follows == change.is_none();
+        let later = next.insert("!");
+        let (content, expected) = (field.content(), if follows { "één, dan! twee" } else { wanted });
+        check(name, is_right && content == expected && (later == Insertion::Confirmed) == follows, (follows, later));
     }
 
     // The same places as a start.
