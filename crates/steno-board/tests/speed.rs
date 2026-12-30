@@ -9,7 +9,7 @@ mod common;
 use std::time::Instant;
 
 use common::{Random, ids};
-use steno_board::{Board, Drawing, Eraser, Kind, Pen, Rect, Step, Weight};
+use steno_board::{Board, Drawing, Eraser, Fill, Kind, Look, Pen, Rect, Step, Weight};
 
 /// 800 boxes with a text and 400 arrows between them.
 fn big() -> Drawing {
@@ -129,5 +129,23 @@ fn strokes_with_thousands_of_points_answer_in_time() {
     slowest("a pull of the eraser", 2., || {
         at += 15.;
         eraser.pull(&drawing, [at, 700.]);
+    });
+}
+
+#[test]
+#[ignore = "only a build for use is as fast"]
+fn hatched_shapes_answer_in_time() {
+    let (mut filled, one) = (big(), ids(["box-10"]));
+    let boxes: Vec<_> = (0..800).map(|at| format!("box-{at}")).collect();
+    filled.look(&boxes, Look { fill: Some(Fill::Lines), ..Look::default() });
+    let paint =
+        |drawing: &Drawing| drawing.things().filter_map(|thing| thing.hatching()).map(<[_]>::len).sum::<usize>();
+    let start = Instant::now();
+    assert!(paint(&filled) > 5_000);
+    println!("the first lines of 800 hatched boxes: {:.2} ms", start.elapsed().as_secs_f64() * 1_000.);
+    slowest("a move of one of 800 hatched boxes, with all lines", 2., || {
+        let mut new = filled.clone();
+        new.shift(&one, [10., 10.]);
+        assert!(paint(&new) > 5_000);
     });
 }

@@ -449,6 +449,8 @@ fn a_stand_in_never_changes_its_meaning() {
     let own = |(stand_in, detail): (&str, &str)| (stand_in.to_owned(), detail.to_owned());
     assert_eq!(store.stand_ins(call).unwrap(), [own(sam), own(("[person2]", "Pat"))]);
     // It goes away with its Call.
+    store.stop_call(call, SystemTime::now()).unwrap();
+    store.complete_call(call).unwrap();
     store.delete_call(call).unwrap();
     assert_eq!(store.stand_ins(call).unwrap(), []);
     assert!(store.save_stand_ins(call, [sam].into_iter()).is_err());
