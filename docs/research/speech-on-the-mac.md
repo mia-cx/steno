@@ -15,10 +15,10 @@ Words wrong. In the meetings (cpWER) a word also counts as wrong when it goes to
 
 | | iPhone test app, 2.08 s | Mac, 1.12 s | Mac, 2.08 s |
 | --- | ---: | ---: | ---: |
-| TS3003b | 16.7% | 15.5% | 16.1% |
-| ES2004c | 19.5% | 22.1% | 22.5% |
+| TS3003b | 16.7% | 15.7% | 16.1% |
+| ES2004c | 19.5% | 22.3% | 22.5% |
 | TS3003a | 28.7% | 29.4% | 28.9% |
-| IS1009a | 28.1% | 31.2% | 29.7% |
+| IS1009a | 28.1% | 30.6% | 29.7% |
 | **All four meetings** | **23.1%** | **24.7%** | **24.5%** |
 | All four, no matter who said it | 22.0% | 23.3% | 22.7% |
 
@@ -56,20 +56,40 @@ One minute of a meeting in real time. Load is the share of one processor core, a
 - Delay runs from the end of a word, as the model times it, to the moment its final text is there.
 - Memory is the most that the process held for itself. The model files come on top: 740 MB for words and 109 MB for Speakers, once, however many streams there are. They are mapped from disk, so the system can drop them and read them again, and Activity Monitor doesn't count them.
 - Loading took 0.1 to 0.2 seconds, and up to 1 second when the models hadn't been used for a while. The very first time took 5.8 seconds.
-- Faster than real time, it does a meeting with Speakers at 2 to 5 times real time. The iPhone app reached 20 to 43 on the Neural Engine. So catching up after a crash is slow: three minutes of audio take about a minute.
+- Faster than real time, it does a meeting with Speakers at 2 to 5 times real time. The iPhone app reached 20 to 43 on the Neural Engine.
+- Catching up after a crash takes about a third of the sound that has to be heard again. That is at most the 3 minutes since the last fresh start, and a minute before that to recognise the Speakers. With other work on the Mac those 4 minutes took 86 seconds, and 63 of them went to the words. Running both models at the same time saved 8 seconds. Starting afresh twice as often would halve the stretch, but made TS3003a worse (31.0% instead of 29.4%).
+
+## Deaf streams
+
+About one in eight streams that start somewhere in a meeting hears nothing, sometimes for a minute. Streams that started every 20 seconds in the four meetings, 111 of them where somebody says at least 10 words in the first 12 seconds:
+
+| | Deaf | Words of the first 12 s that were found |
+| --- | ---: | ---: |
+| Plain stream | 14 (12.6%) | 75% |
+| With waking | 2 (1.8%) | 81% |
+
+Deaf means that fewer than 3 in 10 of those words were found. Both kinds hear 12 to 20 seconds.
+
+**The cause is the model's empty memory, together with quiet, distant voices.** The model remembers the text so far, and a new stream remembers nothing. As long as that stays so, it takes quiet voices for noise, however clear they are later. Once one word is in, it goes on hearing them. What changed for the 14 deaf starts:
+
+| Change | Still deaf |
+| --- | ---: |
+| 0.3, 1 or 2 seconds of silence before the sound | 12, 11 and 11 of 14 |
+| A second of noise before it | 6 of the 8 tried |
+| The sound 8 or 30 times louder | 8 and 8 of 14 |
+| A clear voice, 8 seconds of the sound, and then the sound from its start | 0 to 2 of 14 |
+
+- A clear voice alone also wakes the model (1 deaf of 111), but the quiet voices right after it then lose words: 68% found instead of 75%. That is why the first 8 seconds come twice.
+- The voice in the program is "Ask what you can do for your country", John F. Kennedy, 1961, which is in the public domain. Its words are never given.
+- Naming the language seemed to help a little. It was only tried on two of the meetings.
+
+So a stream counts as deaf after 4 seconds of voice without a word. It then starts again from the first of those voices, in this way, and nothing is dropped. The Speakers model tells about the voices, or the small voice detector with one person. 17 of all 120 starts were woken, each once, and none of the 13 good starts that were watched closely was disturbed. The 2 that stay deaf are of one person in TS3003a, whom the Speakers model hardly hears either. It works in the middle of a recording too.
 
 ## A long recording
 
-transcribe.cpp keeps all audio and text of a live stream until it ends, 230 MB per hour. So the words model starts afresh every 2 to 3 minutes, between two words. In 30 minutes of meetings with Speakers, played as fast as it goes, it did that 14 times, and memory stayed between 410 and 520 MB without a trend.
+transcribe.cpp keeps all audio and text of a live stream until it ends, 230 MB per hour. So the words model starts afresh every 2 to 3 minutes, between two words. In 30 minutes of meetings with Speakers, played as fast as it goes, memory stayed between 410 and 520 MB without a trend.
 
-Starting in the middle of a meeting is a gamble. In TS3003a, 42 streams started at different moments, and each one was compared with the stream that ran from the beginning:
-
-- 10 of them found less than 70% of its words in their first 12 seconds, and 8 of those nothing at all. In the 30 seconds after that, they still missed a quarter.
-- The other 32 found 99% of its words in the 30 seconds after.
-
-So the old stream goes on until a new one has found the same words in the 12 seconds before it takes over. A new one that doesn't is dropped, and the next try comes at least 10 seconds later. With a try every 20 seconds through that whole meeting, 15 streams took over and 20 were refused, with 28.6% of the words wrong, no matter who said them. Without any fresh start it was 29.7%, and with fresh starts that nobody checked, a speaker disappeared for almost a minute.
-
-**The first stream of a recording can't be checked like that**, because there is nothing to compare it with. The same goes for the fresh start after one person's pause, but they sit near the microphone.
+A fresh start can be deaf as well. So the old stream goes on until a new one has found the same words in the 12 seconds before it takes over. A new one that doesn't is dropped, and the next try comes at least 10 seconds later. In a long silence there is nothing to compare, and there a new one takes over after 10 minutes anyway. For one person near the microphone there is no comparison.
 
 ## Dutch and English mixed
 

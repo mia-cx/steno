@@ -8,7 +8,7 @@ use steno_core::{
     turns::Turns,
 };
 
-use crate::{Delay, LiveSpeakers, LiveVoice, LiveWords, Result, Words, words::WARM_UP};
+use crate::{Delay, LiveSpeakers, LiveVoice, LiveWords, Result, Words, attention::Attention, words::WARM_UP};
 
 /// How to listen to one Source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +82,9 @@ impl Heard {
 /// hearing the same sound again gives the same words.
 const STEP: u64 = SAMPLE_RATE as u64 / 10;
 
+/// From this chance on, somebody talks.
+const VOICE: f32 = 0.5;
+
 /// Listens to one Source with all the models it needs.
 pub struct Listener {
     source: SourceId,
@@ -90,6 +93,7 @@ pub struct Listener {
     /// Sound that doesn't fill a step yet.
     waiting: Vec<f32>,
     heard: u64,
+    attention: Attention,
     /// Where the models began, until that is reported.
     began: Option<Beginning>,
 }
@@ -113,7 +117,7 @@ enum Models {
 impl Listener {
     pub fn start(source: SourceId, settings: &Settings, from: Beginning) -> Result<Self> {
         let company = match &settings.company {
-            Company::Alone { voice } => Models::Alone(LiveVoice::load(voice)?, Pauses::default()),
+            Company::Alone { voice } => Models::Alone(LiveVoice::load(voice, from.audio)?, Pauses::default()),
             Company::Several { speakers } => Models::Several(LiveSpeakers::load(speakers, from.audio)?),
         };
         let warm_up = match company {
@@ -130,7 +134,15 @@ impl Listener {
             from.words_heard,
             from.words,
         )?;
-        Ok(Self { source, words, company, waiting: Vec::new(), heard: from.audio, began: Some(from) })
+        Ok(Self {
+            source,
+            words,
+            company,
+            waiting: Vec::new(),
+            heard: from.audio,
+            attention: Attention::from(from.words),
+            began: Some(from),
+        })
     }
 
     pub fn hear(&mut self, samples: &[f32]) -> Result<Heard> {
@@ -168,17 +180,40 @@ impl Listener {
 
     fn step(&mut self, samples: &[f32], at: u64, heard: &mut Found) -> Result<()> {
         let early = (self.words.first_audio().saturating_sub(at) as usize).min(samples.len());
-        heard.words.extend(self.words.hear(&samples[early..])?);
+        let words = self.words.hear(&samples[early..])?;
+        self.add(words, heard);
+        let mut is_pause = false;
         match &mut self.company {
-            Models::Several(speakers) => heard.activity.extend(speakers.hear(samples)?),
+            Models::Several(speakers) => {
+                let voices = speakers.hear(samples)?;
+                voices.iter().for_each(|voice| self.attention.hear_voice(voice.start, voice.end));
+                heard.activity.extend(voices);
+            }
             Models::Alone(voice, pauses) => {
-                let voices = voice.hear(samples)?;
-                if voices.into_iter().any(|chance| pauses.hear(chance, LiveVoice::STEP)) {
-                    self.words_afresh(heard)?;
+                for (start, chance) in voice.hear(samples)? {
+                    if chance >= VOICE {
+                        self.attention.hear_voice(start, start + LiveVoice::STEP);
+                    }
+                    is_pause |= pauses.hear(chance, LiveVoice::STEP);
                 }
             }
         }
-        Ok(())
+        if let Some(from) = self.attention.is_deaf(at + samples.len() as u64) {
+            let words = self.words.wake(from)?;
+            self.add(words, heard);
+        }
+        if is_pause { self.words_afresh(heard) } else { Ok(()) }
+    }
+
+    fn add(&mut self, words: Vec<Words>, heard: &mut Found) {
+        for words in &words {
+            if let Words::Heard(tokens) = words
+                && let Some(last) = tokens.last()
+            {
+                self.attention.hear_word(last.end);
+            }
+        }
+        heard.words.extend(words);
     }
 
     fn end_words(&mut self, heard: &mut Found) -> Result<()> {
@@ -188,9 +223,10 @@ impl Listener {
     }
 
     fn words_afresh(&mut self, heard: &mut Found) -> Result<()> {
-        heard.words.extend(self.words.start_afresh()?);
+        let words = self.words.start_afresh()?;
+        self.add(words, heard);
         if let Models::Alone(voice, pauses) = &mut self.company {
-            voice.start_afresh();
+            voice.start_afresh(self.heard - self.waiting.len() as u64);
             *pauses = Pauses::default();
         }
         Ok(())
@@ -209,7 +245,8 @@ impl Listener {
         Heard {
             source: self.source,
             words,
-            words_until: self.words.known_until(),
+            // While a voice waits for its words, waking the stream can still bring them.
+            words_until: self.words.known_until().min(self.attention.waits_since().unwrap_or(u64::MAX)),
             voices_from,
             activity,
             voices_until,

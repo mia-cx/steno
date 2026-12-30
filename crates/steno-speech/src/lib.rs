@@ -5,6 +5,7 @@
 //!
 //! Everything hears mono audio at [`steno_core::SAMPLE_RATE`]. Nothing here logs what was said.
 
+mod attention;
 mod client;
 mod download;
 mod helper;

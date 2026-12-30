@@ -8,23 +8,34 @@ use crate::{Result, load};
 /// [`Pauses`](steno_core::pause::Pauses).
 pub struct LiveVoice {
     session: VadSession,
+    /// Where it began, or last started afresh.
+    began: u64,
 }
 
 impl LiveVoice {
     /// How many samples each answer covers, 32 milliseconds.
     pub const STEP: u64 = 512;
 
-    pub fn load(model: &Path) -> Result<Self> {
+    pub fn load(model: &Path, from: u64) -> Result<Self> {
         // It is so small that sending it to the graphics chip takes longer than running it.
-        Ok(Self { session: load(model, Backend::Cpu)?.vad_session()? })
+        Ok(Self { session: load(model, Backend::Cpu)?.vad_session()?, began: from })
     }
 
-    /// Hears more audio, in pieces of any size, and gives a number from 0 to 1 for every step that is complete.
-    pub fn hear(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
-        Ok(self.session.stream_feed(samples)?.probs)
+    /// Hears more audio, in pieces of any size. Gives where every step that is complete starts, and a number from 0 to 1.
+    pub fn hear(&mut self, samples: &[f32]) -> Result<Vec<(u64, f32)>> {
+        let heard = self.session.stream_feed(samples)?;
+        let first = self.began + heard.first_frame as u64 * Self::STEP;
+        Ok(heard
+            .probs
+            .into_iter()
+            .enumerate()
+            .map(|(index, chance)| (first + index as u64 * Self::STEP, chance))
+            .collect())
     }
 
-    pub fn start_afresh(&mut self) {
+    /// What it hears next is at `from`.
+    pub fn start_afresh(&mut self, from: u64) {
         self.session.stream_reset();
+        self.began = from;
     }
 }

@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use self_cell::{MutBorrow, self_cell};
 use serde::{Deserialize, Serialize};
@@ -68,6 +71,15 @@ const RETRY: u64 = 10 * SECOND;
 /// In a long silence there is nothing to prove, so then a new stream takes over anyway, before memory grows too much.
 const UNPROVEN: u64 = 600 * SECOND;
 
+/// A stream begins with an empty memory of what was said, and as long as that stays empty, it takes quiet and distant voices
+/// for noise. A clear voice close by puts something in, but the quiet ones around it lose words. So a stream that is woken
+/// first hears that voice, then this much of its own sound, and then its own sound from the start.
+const LEAD: u64 = 8 * SECOND;
+/// "Ask what you can do for your country", John F. Kennedy, 20 January 1961, in the public domain. 16 kHz mono with 16 bits.
+const CLEAR_VOICE: &[u8] = include_bytes!("clear_voice.pcm");
+/// The most sound to go back to when a stream is woken.
+const RECENT: u64 = 60 * SECOND;
+
 /// Turns live audio into words, with Nemotron Labs Unified.
 pub struct LiveWords {
     path: PathBuf,
@@ -128,7 +140,8 @@ impl LiveWords {
     pub fn known_until(&self) -> u64 {
         let (chunk, after) = self.delay.steps();
         let (chunk, after) = (samples(chunk.into()), samples(after.into()));
-        self.run.began + (self.heard - self.run.began).saturating_sub(after) / chunk * chunk
+        let heard = self.heard - self.run.began + self.run.lead;
+        self.run.began + (heard.saturating_sub(after) / chunk * chunk).saturating_sub(self.run.lead)
     }
 
     /// Hears more audio, in pieces of any size, and gives what became certain.
@@ -147,7 +160,7 @@ impl LiveWords {
             // stream, so that a word which just began isn't cut in two.
             words.extend(self.refresh(silent_from.midpoint(written))?);
         }
-        self.keep_from(silent_from.saturating_sub(self.warm_up));
+        self.keep_from(silent_from.saturating_sub(self.warm_up).min(self.heard.saturating_sub(RECENT)));
         Ok(words)
     }
 
@@ -158,19 +171,34 @@ impl LiveWords {
     pub fn start_afresh(&mut self) -> Result<Vec<Words>> {
         let tokens = self.run.finish()?;
         let words = self.give(tokens);
-        self.run.start_over(&self.options, self.delay, self.heard)?;
+        self.run.start_over(&self.options, self.delay, self.heard, 0)?;
         self.keep_from(self.heard);
         Ok(vec![words, self.started_afresh(self.heard)])
     }
 
+    /// Listens again from this moment on, to voices that brought no words.
+    pub fn wake(&mut self, moment: u64) -> Result<Vec<Words>> {
+        let first = self.heard - self.recent.len() as u64;
+        let moment = moment.max(first).max(self.resume_from);
+        let sound = &self.recent[(moment - first) as usize..];
+        let (voice, _) = CLEAR_VOICE.as_chunks();
+        let voice = voice.iter().map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32768.0);
+        let lead: Vec<f32> = voice.chain(sound.iter().copied().take(LEAD as usize)).collect();
+        self.run.start_over(&self.options, self.delay, moment, lead.len() as u64)?;
+        self.run.hear(&lead)?;
+        let tokens = self.run.hear(sound)?;
+        Ok(vec![self.started_afresh(moment), self.give(tokens)])
+    }
+
     /// Lets a new stream take over at `moment`, if it hears what this one heard before that.
     fn refresh(&mut self, moment: u64) -> Result<Vec<Words>> {
-        self.keep_from(moment.saturating_sub(self.warm_up));
-        let began = self.heard - self.recent.len() as u64;
+        let first = self.heard - self.recent.len() as u64;
+        let began = moment.saturating_sub(self.warm_up).max(first);
         // One loaded model hears one stream, and the old one goes on until the new one has proved itself.
         let mut run = Run::start(load(&self.path, Backend::Auto)?, &self.options, self.delay, began)?;
-        let tokens = run.hear(&self.recent)?;
-        let (expected, found) = (spoken_before(&self.said, moment), spoken_before(&tokens, moment));
+        let tokens = run.hear(&self.recent[(began - first) as usize..])?;
+        let expected = spoken(&self.said, began..moment);
+        let found = spoken(&tokens, began..moment);
         let same = in_common(&expected, &found);
         let is_proven = self.warm_up == 0 || (same >= PROOF && same * 10 >= expected.len() * 7);
         if !is_proven && moment < self.resume_from + UNPROVEN {
@@ -202,9 +230,10 @@ impl LiveWords {
     }
 }
 
-/// The words that start before this moment, without what often differs between two streams: capitals and punctuation.
-fn spoken_before(tokens: &[Token], moment: u64) -> Vec<String> {
-    let text: String = tokens.iter().filter(|token| token.start < moment).map(|token| token.text.as_str()).collect();
+/// The words that start in this time, without what often differs between two streams: capitals and punctuation.
+fn spoken(tokens: &[Token], time: Range<u64>) -> Vec<String> {
+    let text: String =
+        tokens.iter().filter(|token| time.contains(&token.start)).map(|token| token.text.as_str()).collect();
     let plain = |word: &str| word.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     text.split_whitespace().map(plain).filter(|word: &String| !word.is_empty()).collect()
 }
@@ -228,20 +257,22 @@ struct Run {
     model: Model,
     listening: Listening,
     began: u64,
+    /// How much sound it hears before that, which gives no words.
+    lead: u64,
     /// How many tokens were taken out.
     taken: usize,
 }
 
 impl Run {
     fn start(model: Model, options: &RunOptions, delay: Delay, began: u64) -> Result<Self> {
-        Ok(Self { listening: listen(&model, options, delay)?, model, began, taken: 0 })
+        Ok(Self { listening: listen(&model, options, delay)?, model, began, lead: 0, taken: 0 })
     }
 
-    fn start_over(&mut self, options: &RunOptions, delay: Delay, began: u64) -> Result<()> {
+    fn start_over(&mut self, options: &RunOptions, delay: Delay, began: u64, lead: u64) -> Result<()> {
         // One model hears one stream, so the old one has to end first.
         self.listening.with_dependent_mut(|_, stream| stream.reset());
         self.listening = listen(&self.model, options, delay)?;
-        (self.began, self.taken) = (began, 0);
+        (self.began, self.lead, self.taken) = (began, lead, 0);
         Ok(())
     }
 
@@ -261,9 +292,12 @@ impl Run {
     fn take(&mut self) -> Vec<Token> {
         let all = self.listening.with_dependent(|_, stream| stream.snapshot()).tokens;
         let new = all.get(self.taken..).unwrap_or_default();
-        let at = |ms| self.began + samples(ms);
+        let at = |ms| (self.began + samples(ms)).saturating_sub(self.lead);
         self.taken = all.len();
-        new.iter().map(|new| Token { text: new.text.clone(), start: at(new.t0_ms), end: at(new.t1_ms) }).collect()
+        new.iter()
+            .filter(|new| samples(new.t0_ms) >= self.lead)
+            .map(|new| Token { text: new.text.clone(), start: at(new.t0_ms), end: at(new.t1_ms) })
+            .collect()
     }
 }
 
@@ -298,15 +332,15 @@ mod tests {
     /// A new stream that hears other words, as many as the old one, must not take over.
     #[test]
     fn a_new_stream_is_compared_by_its_words() {
-        let old = spoken_before(&tokens("We need to move the deadline by two weeks."), 100 * SECOND);
+        let old = spoken(&tokens("We need to move the deadline by two weeks."), 0..100 * SECOND);
         for (new, same) in [
             ("we need to move the deadline, by two weeks", 9),
             ("Need to move that deadline by two more weeks", 7),
             ("I think he said it was fine already today", 0),
             ("weeks two by deadline the move to need we", 1),
         ] {
-            assert_eq!(in_common(&old, &spoken_before(&tokens(new), 100 * SECOND)), same, "{new}");
+            assert_eq!(in_common(&old, &spoken(&tokens(new), 0..100 * SECOND)), same, "{new}");
         }
-        assert_eq!(spoken_before(&tokens("one two three four"), 2 * SECOND), ["one", "two"]);
+        assert_eq!(spoken(&tokens("one two three four"), 0..2 * SECOND), ["one", "two"]);
     }
 }
