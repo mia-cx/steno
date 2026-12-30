@@ -7,7 +7,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Error, Result,
-    shape::{Outline, Point, Rect, along, distance},
+    corners::{self, WAYS, Way},
+    shape::{Outline, Point, Rect, along, distance, turn},
     thing::{Kind, SIDES, Thing, number},
     words::{Font, HELVETICA_ID, LINE, words},
 };
@@ -88,7 +89,7 @@ impl Drawing {
 
     fn to_value(&self) -> Value {
         let mut file = self.rest();
-        file.insert("elements".into(), self.things.iter().map(|thing| Value::Object(thing.0.clone())).collect());
+        file.insert("elements".into(), self.things.iter().map(|thing| Value::Object(thing.fields().clone())).collect());
         file.into()
     }
 
@@ -160,6 +161,17 @@ impl Drawing {
         }
     }
 
+    /// Puts a thing right above another one, or at the bottom when that has no name. Excalidraw gives it a new index then.
+    pub(crate) fn put_above(&mut self, id: &str, below: &str) {
+        let Some(from) = self.places.get(id).copied().filter(|_| id != below) else { return };
+        let to = if below.is_empty() { Some(0) } else { self.places.get(below).map(|at| at + 1) };
+        let Some(to) = to.filter(|to| *to != from) else { return };
+        let mut thing = self.things.remove(from);
+        Arc::make_mut(&mut thing).set("index", Value::Null);
+        self.things.insert(if to > from { to - 1 } else { to }, thing);
+        self.find_places();
+    }
+
     /// Takes a thing off the board. Whatever belongs to it stays, and waits for it to come back.
     pub(crate) fn lift(&mut self, id: &str) {
         self.things.retain(|thing| thing.id() != id);
@@ -195,7 +207,7 @@ impl Drawing {
         let is_gone = |id: &str| gone.iter().any(|gone| gone == id);
         for thing in &mut self.things {
             if thing.bound().any(is_gone) {
-                let bound = Arc::make_mut(thing).0.get_mut("boundElements").and_then(Value::as_array_mut);
+                let bound = Arc::make_mut(thing).fields_mut().get_mut("boundElements").and_then(Value::as_array_mut);
                 bound.expect("it has some").retain(|bound| !bound["id"].as_str().is_some_and(is_gone));
             }
             if thing.group().is_some_and(is_gone) {
@@ -211,7 +223,7 @@ impl Drawing {
         for holder in thing.needs().map(str::to_owned).collect::<Vec<_>>() {
             if self.thing(&holder).is_some_and(|holder| holder.bound().all(|bound| bound != id)) {
                 let entry = json!({ "id": id, "type": kind });
-                self.change(&holder, |holder| match holder.0.get_mut("boundElements") {
+                self.change(&holder, |holder| match holder.fields_mut().get_mut("boundElements") {
                     Some(Value::Array(bound)) => bound.push(entry),
                     _ => holder.set("boundElements", vec![entry]),
                 });
@@ -377,7 +389,7 @@ impl Drawing {
         let Some((thing, label)) = self.thing(holder).zip(self.label(holder)) else { return };
         let (font, rect, kind) = (label.font(), thing.rect(), thing.kind());
         let (most, middle) = if kind == Kind::Arrow {
-            (f64::max(rect.size()[0] * 0.7, font.size * 11.), halfway(&thing.points()))
+            (f64::max(rect.size()[0] * 0.7, font.size * 11.), halfway(thing.points()))
         } else {
             (rect.size()[0] * room(kind)[0] - 2. * MARGIN, rect.middle())
         };
@@ -424,19 +436,23 @@ impl Drawing {
     }
 
     /// Whether an arrow finds its own sides. One of which somebody put the end somewhere doesn't.
-    fn aims(arrow: &Thing) -> bool {
+    pub(crate) fn aims(arrow: &Thing) -> bool {
         arrow.get("customData").is_some_and(|data| data["steno"]["aims"] == true)
     }
 
     /// Leads an arrow to the things at its ends, and puts its text on it.
     pub(crate) fn lead(&mut self, id: &str) {
         let Some(arrow) = self.thing(id) else { return };
+        if arrow.has_corners() {
+            self.lead_with_corners(id);
+            return self.lay_label(id);
+        }
         let ends = arrow.ends().map(|end| end.and_then(|end| self.thing(end)));
         if let ([Some(from), Some(to)], true) = (ends, Self::aims(arrow)) {
             let (sides, points) = self.way(arrow, [from, to]);
             self.change(id, |arrow| {
                 for (field, side) in ["startBinding", "endBinding"].into_iter().zip(sides) {
-                    arrow.0[field]["fixedPoint"] = json!(side);
+                    arrow.fields_mut()[field]["fixedPoint"] = json!(side);
                 }
                 arrow.set_points(&points);
             });
@@ -445,8 +461,8 @@ impl Drawing {
         self.lay_label(id);
     }
 
-    /// The sides that face each other, and a point beside whatever is between them.
-    fn way(&self, arrow: &Thing, [from, to]: [&Thing; 2]) -> ([Point; 2], Vec<Point>) {
+    /// The sides that face each other.
+    fn sides(&self, from: &Thing, to: &Thing) -> [Point; 2] {
         let (a, b) = (from.bounds(), to.bounds());
         let sides = if b.y >= a.bottom {
             ["bottom", "top"]
@@ -457,8 +473,13 @@ impl Drawing {
         } else {
             ["left", "right"]
         };
-        let side = |name: &str| SIDES.iter().find(|(side, _)| *side == name).expect("there are four").1;
-        let line = [from.spot(side(sides[0])), to.spot(side(sides[1]))];
+        sides.map(side)
+    }
+
+    /// Those sides, and a point beside whatever is between them.
+    fn way(&self, arrow: &Thing, [from, to]: [&Thing; 2]) -> ([Point; 2], Vec<Point>) {
+        let sides = self.sides(from, to);
+        let line = [from.spot(sides[0]), to.spot(sides[1])];
         let others = self.things().filter(|thing| {
             let is_end = [from.id(), to.id()].contains(&thing.id());
             !is_end && !thing.kind().has_points() && thing.kind() != Kind::Group && thing.holder().is_none()
@@ -468,10 +489,10 @@ impl Drawing {
         // The one back goes another way.
         let is_there_and_back = self.arrow([to.id(), from.id()]).is_some_and(|back| back.id() < arrow.id());
         if in_the_way.is_empty() && !is_there_and_back {
-            return (sides.map(side), line.into());
+            return (sides, line.into());
         }
-        let all = in_the_way.into_iter().fold(a.with(b), Rect::with);
-        let is_down = matches!(sides[0], "bottom" | "top");
+        let all = in_the_way.into_iter().fold(from.bounds().with(to.bounds()), Rect::with);
+        let is_down = [side("bottom"), side("top")].contains(&sides[0]);
         let sides = if is_down { [side("right"); 2] } else { [side("bottom"); 2] };
         let line = [from.spot(sides[0]), to.spot(sides[1])];
         let middle = along(line, 0.5);
@@ -479,10 +500,91 @@ impl Drawing {
         (sides, vec![line[0], beside, line[1]])
     }
 
+    /// The same for an arrow with corners. A piece that somebody put somewhere stays there.
+    fn lead_with_corners(&mut self, id: &str) {
+        let Some(arrow) = self.thing(id) else { return };
+        let old = arrow.points().to_vec();
+        let (Some(first), Some(last)) = (old.first().copied(), old.last().copied()) else { return };
+        let bound = arrow.ends().map(|end| end.and_then(|end| self.thing(end)));
+        let mut parts = ["startBinding", "endBinding"].map(|end| {
+            let part = |at: usize| arrow.get(end)?["fixedPoint"][at].as_f64();
+            Some([part(0)?, part(1)?])
+        });
+        if let ([Some(from), Some(to)], true) = (bound, Self::aims(arrow)) {
+            parts = self.sides(from, to).map(Some);
+        }
+        // Right before the nearest side of its box, and straight away from that.
+        let end = |at: usize, loose: Point, other: Point| -> (Point, Way, Option<Point>) {
+            let Some((thing, part)) = bound[at].zip(parts[at]) else {
+                let far = [other[0] - loose[0], other[1] - loose[1]];
+                let way = if far[0].abs() >= far[1].abs() {
+                    usize::from(far[0] < 0.) * 2
+                } else {
+                    1 + usize::from(far[1] < 0.) * 2
+                };
+                return (loose, way, None);
+            };
+            let (rect, spot) = (thing.rect(), thing.spot(part));
+            let bounds = thing.bounds();
+            let far = [bounds.right - spot[0], bounds.bottom - spot[1], spot[0] - bounds.x, spot[1] - bounds.y];
+            let way = (0..4).min_by(|a, b| far[*a].total_cmp(&far[*b])).unwrap_or_default();
+            let gap = GAP + thing.number_of("strokeWidth") / 2.;
+            let step = far[way] + gap;
+            let mut out = [spot[0] + WAYS[way][0] * step, spot[1] + WAYS[way][1] * step];
+            // The side of an ellipse or a diamond is further in, but in its middle.
+            let back = [
+                out[0] - WAYS[way][0] * (step + rect.size()[0].max(rect.size()[1])),
+                out[1] - WAYS[way][1] * (step + rect.size()[0].max(rect.size()[1])),
+            ];
+            if let Some(hit) = thing.outline().crossings([out, back]).reduce(f64::min) {
+                let on = along([out, back], hit);
+                out = [on[0] + WAYS[way][0] * gap, on[1] + WAYS[way][1] * gap];
+            }
+            let own = turn(out, -thing.angle(), rect.middle());
+            let part = [(own[0] - rect.x) / rect.size()[0].max(1.), (own[1] - rect.y) / rect.size()[1].max(1.)];
+            (out, way, Some(part.map(|part| if (part - 0.5).abs() < 1e-4 { 0.5001 } else { part })))
+        };
+        let (start, leaves, start_part) = end(0, first, last);
+        let (stop, arrives, stop_part) = end(1, last, first);
+        let is_put = arrow.get("fixedSegments").and_then(Value::as_array).is_some_and(|all| !all.is_empty());
+        let points = if is_put && old.len() >= 4 {
+            let mut points = old.clone();
+            let last = points.len() - 1;
+            for (at, next, end) in [(0, 1, start), (last, last - 1, stop)] {
+                let axis = usize::from((old[at][1] - old[next][1]).abs() < (old[at][0] - old[next][0]).abs());
+                points[at] = end;
+                points[next][axis] = end[axis];
+            }
+            points
+        } else {
+            let own = bound.into_iter().flatten().map(Thing::bounds);
+            // Nobody gets around a box from the inside.
+            let is_around = |rect: Rect| rect.wider(1.).has(start) || rect.wider(1.).has(stop);
+            let ends = arrow.ends();
+            let others = self.things().filter(|thing| {
+                let kind = thing.kind();
+                (kind.is_shape() || kind == Kind::Picture) && !ends.contains(&Some(thing.id()))
+            });
+            let others = others.map(Thing::bounds).filter(|rect| !is_around(*rect)).collect();
+            corners::way([start, stop], [leaves, arrives], own.collect(), others)
+        };
+        self.change(id, |arrow| {
+            for (field, part) in ["startBinding", "endBinding"].into_iter().zip([start_part, stop_part]) {
+                if let Some(part) = part {
+                    arrow.fields_mut()[field]["fixedPoint"] = json!(part);
+                }
+            }
+            if is_put {
+                arrow.keep_pieces(&points);
+            }
+            arrow.set_points(&points);
+        });
+    }
+
     /// Lets both ends of an arrow stop right before the things that they belong to.
     fn meet(&mut self, id: &str) {
         let Some(arrow) = self.thing(id) else { return };
-        let mut points = arrow.points();
+        let mut points = arrow.points().to_vec();
         if points.len() < 2 {
             return;
         }
@@ -503,12 +605,12 @@ impl Drawing {
             let Some((thing, spot, is_inside)) = end else { continue };
             let gap = GAP + thing.number_of("strokeWidth") / 2.;
             let line = [*spot, aimed[next]];
-            let last = |outline: Outline| outline.crossings(line).reduce(f64::max);
+            let last = |outline: &Outline| outline.crossings(line).reduce(f64::max);
             // The corners of a diamond are sharp, and a line around it would be far away there.
             let part = if thing.kind() == Kind::Diamond {
                 Some(last(thing.outline()).unwrap_or_default() + gap / distance(line[0], line[1]).max(gap))
             } else {
-                last(thing.outline_with(gap))
+                last(&thing.outline_with(gap))
             };
             if let Some(part) = part.filter(|_| !is_inside) {
                 points[at] = along(line, part);
@@ -522,6 +624,10 @@ impl Drawing {
         let points = if is_turned_around { aimed } else { points };
         self.change(id, |arrow| arrow.set_points(&points));
     }
+}
+
+fn side(name: &str) -> Point {
+    SIDES.iter().find(|(side, _)| *side == name).expect("there are four").1
 }
 
 /// How much of a shape its text can use, across and down.
@@ -551,7 +657,7 @@ pub(crate) fn new_text(id: &str, text: &str) -> Thing {
     }) else {
         unreachable!()
     };
-    thing.0.extend(fields);
+    thing.fields_mut().extend(fields);
     thing
 }
 

@@ -5,7 +5,7 @@ mod common;
 use std::collections::{BTreeMap, VecDeque};
 
 use common::{Random, add_box, arrows, check, ids, rect, texts};
-use steno_board::{Agent, Board, Change, Drawing, Kind, Rect, Step, Typing};
+use steno_board::{Agent, Board, Change, Drawing, Grip, Kind, Layer, Rect, Step, Typing};
 
 fn after(drawing: &Drawing, change: impl FnOnce(&mut Drawing)) -> Drawing {
     let mut new = drawing.clone();
@@ -88,7 +88,7 @@ fn undo_leaves_what_is_newer() {
 
     // The group is higher by now than the owner's text made it.
     let mut now = after(&wrote, |drawing| {
-        drawing.pull(&ids(["g"]), steno_board::Grip::Size([0, 1]), [[0., 0.], [0., 90.]], Default::default());
+        drawing.pull(&ids(["g"]), Grip::Size([0, 1]), [[0., 0.], [0., 90.]], Default::default());
     });
     let height = rect(&now, "g").bottom;
     undone(&wrote).apply(&mut now);
@@ -263,14 +263,44 @@ fn random_owners(seeds: std::ops::Range<u64>) -> [usize; 4] {
             let new = format!("mine-{round}");
             let mut wants = BTreeMap::new();
             let mut view = shown.clone();
-            match random.below(13) {
+            match random.below(15) {
                 0 | 9 => {
                     if let Some(id) = random.one_of(&boxes) {
                         view.shift(std::slice::from_ref(&id), [random.about(200), random.about(200)]);
-                        let place = [rect(&view, &id).x, rect(&view, &id).y];
-                        let is_moved = rect(&shown, &id) != rect(&view, &id);
-                        wants.insert(id, Wanted { place: is_moved.then_some(place), ..Wanted::default() });
+                        // What is grouped with it goes along.
+                        for id in boxes.iter().filter(|id| rect(&shown, id) != rect(&view, id)) {
+                            let place = Some([rect(&view, id).x, rect(&view, id).y]);
+                            wants.insert(id.clone(), Wanted { place, ..Wanted::default() });
+                        }
                     }
+                }
+                10 => {
+                    let some: Vec<_> = (0..2).filter_map(|_| random.one_of(&boxes)).collect();
+                    match random.below(4) {
+                        0 => {
+                            let all = [Layer::Front, Layer::Forward, Layer::Backward, Layer::Back];
+                            view.layer(&some, all[random.below(4)]);
+                        }
+                        1 => view.bundle(&some, &new),
+                        2 => view.unbundle(&some),
+                        _ => {
+                            view.duplicate(&some, [40., 40.], &new);
+                            let copies = of(&view, &[Kind::Box, Kind::Ellipse, Kind::Diamond]).into_iter();
+                            for id in copies.filter(|id| shown.thing(id).is_none()) {
+                                wants.insert(id, Wanted { is_there: Some(true), ..Wanted::default() });
+                            }
+                        }
+                    }
+                }
+                11 => {
+                    let some: Vec<_> = random.one_of(&lines).into_iter().collect();
+                    view.corner(&some, random.below(3) > 0);
+                    view.pull(
+                        &some,
+                        Grip::Between(random.below(3)),
+                        [[0., 0.], [random.about(400), 90.]],
+                        Default::default(),
+                    );
                 }
                 1 | 2 | 8 => {
                     let all = if random.below(3) == 0 { &lines } else { &boxes };
