@@ -4,6 +4,9 @@
 //!   changed in every way that a hand can: [`Drawing::press`] and [`Drawing::select`] say what gets selected,
 //!   [`Drawing::shift`], [`Drawing::pull`], [`Drawing::write`] and so on change it. A copy costs next to nothing, so the window
 //!   tries every move of the mouse on one.
+//!   [`Pen`] and [`Eraser`] follow the hand from the press until it lets go. [`Drawing::duplicate`], [`Drawing::layer`],
+//!   [`Drawing::bundle`], [`Drawing::corner`], [`Drawing::align`] and [`Drawing::spread`] are for what is selected.
+//!   [`Drawing::snap_shift`] and its like say where a move lines up, and which lines to show for that.
 //! - [`Step`] is what is different between two drawings. The owner's window sends steps and never a whole board, because an agent
 //!   can have changed that meanwhile. A step can be taken back, and then it gives way to whatever is newer.
 //! - [`Board`] is a drawing with what the owner decided about it. [`Board::edit`] takes a step of theirs. [`Board::change`] does
@@ -20,23 +23,32 @@
 //! How things are pressed, selected, resized and turned comes from Markup in Wadjet. Sizes and gaps, and how an arrow stops
 //! before a box, are those of Excalidraw (MIT, Copyright (c) 2020 Excalidraw), so that files look the same there.
 
+mod arrange;
 mod board;
 mod canvas;
+mod corners;
 mod drawing;
 mod hand;
+mod image;
+mod ink;
 mod place;
 mod press;
 mod shape;
+mod snap;
 mod step;
 mod svg;
 mod thing;
 mod words;
 
+pub use arrange::Layer;
 pub use board::{Agent, ArrowChange, Board, BoxChange, Change, Outcome};
+pub use corners::corners;
 pub use drawing::{Drawing, FONT_SIZE, HEIGHT, PAD, WIDTH};
-pub use hand::{Color, Fill, Grip, Keys, Line, Look, Weight};
-pub use press::{Drag, Press};
-pub use shape::{Outline, Point, Rect};
+pub use hand::{Color, Fill, Grip, Keys, Line, Look, Pen, Weight};
+pub use image::MOST_BYTES;
+pub use press::{Drag, Eraser, Press};
+pub use shape::{Outline, Point, Rect, bends, round};
+pub use snap::{Align, Snap};
 pub use step::{Step, Typing};
 pub use thing::{Kind, Thing};
 
@@ -44,6 +56,10 @@ pub use thing::{Kind, Thing};
 pub enum Error {
     #[error("this is not a board")]
     NotABoard,
+    #[error("this is not an image that a board can have")]
+    NotAnImage,
+    #[error("this image is too big")]
+    TooBig,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

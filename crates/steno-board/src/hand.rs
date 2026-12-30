@@ -1,13 +1,18 @@
 //! What the owner does with the mouse and the keyboard. How things are pressed, selected, moved, resized and turned comes from
 //! Markup in Wadjet, the owner's own app.
 
-use std::f64::consts::FRAC_PI_4;
+use std::{
+    collections::{HashMap, HashSet},
+    f64::consts::{FRAC_PI_4, TAU},
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
+    corners,
     drawing::{Drawing, new_text},
+    ink::{self, Nib},
     shape::{Point, Rect, turn},
     thing::{Kind, Thing, number},
     words::Font,
@@ -52,6 +57,44 @@ pub enum Weight {
     #[default]
     Medium,
     Bold,
+}
+
+impl Thing {
+    /// From now on, this arrow keeps to where somebody put it.
+    fn stop_aiming(&mut self) {
+        if Drawing::aims(self) {
+            self.fields_mut()["customData"]["steno"]["aims"] = false.into();
+        }
+    }
+
+    /// Puts one of its points somewhere else. Where it has corners, the one next to an end goes along.
+    fn put_end(&self, points: &mut [Point], at: usize, to: Point) {
+        if self.has_corners() && points.len() > 3 {
+            corners::put_end(points, at, to);
+        } else {
+            points[at] = to;
+        }
+    }
+
+    /// Says in Excalidraw's way where the pieces are that somebody moved.
+    pub(crate) fn keep_pieces(&mut self, points: &[Point]) {
+        let Some(Value::Array(pieces)) = self.fields_mut().get_mut("fixedSegments") else { return };
+        let start = points.first().copied().unwrap_or_default();
+        let own =
+            |at: usize| points.get(at).map(|point| json!([number(point[0] - start[0]), number(point[1] - start[1])]));
+        for piece in pieces {
+            let at = piece["index"].as_u64().unwrap_or_default() as usize;
+            if let (Some(from), Some(to)) = (at.checked_sub(1).and_then(own), own(at)) {
+                (piece["start"], piece["end"]) = (from, to);
+            }
+        }
+    }
+}
+
+impl Weight {
+    pub fn width(self) -> f64 {
+        [1., 2., 4.][self as usize]
+    }
 }
 
 /// How something looks. What is `None` stays as it is.
@@ -108,6 +151,59 @@ pub enum Grip {
     Turn,
     /// A point of a line or an arrow.
     Point(usize),
+    /// The middle of the piece after this point. Pulling it bends the line there, and an arrow with corners gets that piece moved.
+    Between(usize),
+}
+
+/// A stroke that somebody draws by hand right now. It keeps every point of the hand, as Excalidraw does, and what makes it smooth
+/// is only in how it is drawn. So nothing about it waits, and it looks the same there.
+#[derive(Clone, Debug)]
+pub struct Pen {
+    points: Vec<Point>,
+    pressures: Vec<f64>,
+    weight: Weight,
+}
+
+impl Pen {
+    /// `pressure` is between 0 and 1, from a pen that measures it.
+    pub fn new(weight: Weight, at: Point, pressure: Option<f64>) -> Self {
+        let mut pen = Self { points: Vec::new(), pressures: Vec::new(), weight };
+        pen.points.push(at);
+        pen.pressures.extend(pressure);
+        pen
+    }
+
+    pub fn pull(&mut self, to: Point, pressure: Option<f64>) {
+        if self.points.last() != Some(&to) {
+            self.points.push(to);
+            // Either all points have one or none.
+            if !self.pressures.is_empty() {
+                self.pressures.push(pressure.or(self.pressures.last().copied()).unwrap_or(0.5));
+            }
+        }
+    }
+
+    /// The edge of its ink so far, as from [`Thing::ink`].
+    pub fn ink(&self) -> Vec<Point> {
+        let nib = Nib { size: self.weight.width() * 4.25, behind: ink::BEHIND, varies: true };
+        ink::edge(&self.points, &self.pressures, nib)
+    }
+
+    /// Puts it on the board. A single point becomes a dot.
+    pub fn lift(mut self, drawing: &mut Drawing, id: &str) {
+        if let [[x, y]] = self.points[..] {
+            self.pull([x + 1e-4, y + 1e-4], None);
+        }
+        let mut thing = Thing::new(id, Kind::Stroke, Rect::default());
+        thing.set_points(&self.points);
+        thing.set("strokeWidth", self.weight.width());
+        if !self.pressures.is_empty() {
+            thing.set("simulatePressure", false);
+            thing.set("pressures", self.pressures.iter().map(|pressure| number(*pressure)).collect::<Vec<_>>());
+        }
+        drawing.add(thing, None);
+        drawing.join(id);
+    }
 }
 
 /// The keys that somebody holds.
@@ -170,7 +266,7 @@ impl Drawing {
                         thing.set("strokeStyle", line.expect("all are there").1);
                     }
                     if let Some(weight) = look.weight {
-                        thing.set("strokeWidth", [1, 2, 4][weight as usize]);
+                        thing.set("strokeWidth", number(weight.width()));
                     }
                 });
             }
@@ -190,49 +286,88 @@ impl Drawing {
         self.things().filter(goes_along).map(|thing| thing.id().to_owned()).collect()
     }
 
-    /// Moves things. Their arrows stay attached, and an arrow that is moved by itself comes loose.
+    /// Moves things. Their arrows stay attached, and only an arrow that is moved by itself comes loose.
     pub fn shift(&mut self, ids: &[String], by: Point) {
-        let all = self.together(ids);
-        let has = |id: &str| all.iter().any(|other| other == id);
-        let is_led = |thing: &Thing| thing.ends().into_iter().flatten().any(|end| !has(end));
-        let (mut led, mut whole) = (Vec::new(), Vec::new());
-        for id in &all {
-            let Some(thing) = self.thing(id) else { continue };
-            if is_led(thing) && !ids.contains(id) {
-                led.push(id.clone())
-            } else {
-                whole.push(id.clone())
-            }
-            // An arrow goes along whole when both of its boxes do.
-            for arrow in self.arrows(id).filter(|arrow| !has(arrow.id())) {
-                let list = if is_led(arrow) { &mut led } else { &mut whole };
-                if !list.iter().any(|other| other == arrow.id()) {
-                    list.push(arrow.id().to_owned());
+        self.shift_each(&[(ids.to_vec(), by)]);
+    }
+
+    /// Moves several things at once, each by its own way and only once, whatever they come to lie in.
+    pub(crate) fn shift_each(&mut self, moves: &[(Vec<String>, Point)]) {
+        let mut all: Vec<String> = Vec::new();
+        let mut ways: HashMap<String, Point> = HashMap::new();
+        for (ids, by) in moves {
+            for id in self.together(ids) {
+                if !ways.contains_key(&id) {
+                    ways.insert(id.clone(), *by);
+                    all.push(id);
                 }
             }
         }
-        for id in &whole {
+        let is_alone = all.len() == 1;
+        let (mut led, mut whole) = (Vec::new(), Vec::new());
+        let mut seen = HashSet::new();
+        for id in &all {
+            let Some(thing) = self.thing(id) else { continue };
+            for thing in [thing].into_iter().chain(self.arrows(id)).filter(|thing| seen.insert(thing.id())) {
+                let own = ways.get(thing.id()).copied();
+                let ends = thing.ends();
+                let mut bound = ends.into_iter().flatten().map(|end| ways.get(end).copied().unwrap_or_default());
+                // An arrow goes along whole when both of its boxes go the same way. An end that is attached to nothing goes
+                // with the arrow.
+                let first = bound.next().filter(|_| !is_alone || own.is_none());
+                let by = first.or(own).unwrap_or_default();
+                let is_loose = ends.contains(&None);
+                let is_whole = bound.all(|other| other == by) && own.is_none_or(|own| own == by || !is_loose);
+                if is_whole || is_alone && own.is_some() {
+                    whole.push((thing.id().to_owned(), by));
+                } else {
+                    led.push((thing.id().to_owned(), own.unwrap_or_default()));
+                }
+            }
+        }
+        for (id, by) in &whole {
             self.change(id, |thing| {
-                thing.shift(by);
-                for (field, end) in
-                    ["startBinding", "endBinding"].into_iter().zip(thing.ends().map(|end| end.map(str::to_owned)))
-                {
-                    if end.is_some_and(|end| !has(&end)) {
+                thing.shift(*by);
+                if is_alone && all.contains(id) {
+                    let is_bound = thing.ends().map(|end| end.is_some());
+                    for (field, _) in ["startBinding", "endBinding"].into_iter().zip(is_bound).filter(|(_, is)| *is) {
                         thing.set(field, Value::Null);
                     }
                 }
             });
             self.let_go(id);
             if let Some(label) = self.label(id).map(|label| label.id().to_owned()) {
-                self.change(&label, |label| label.shift(by));
+                self.change(&label, |label| label.shift(*by));
             }
         }
-        led.iter().for_each(|id| self.lead(id));
+        for (id, by) in &led {
+            self.change(id, |arrow| {
+                arrow.lay_flat();
+                let mut points = arrow.points().to_vec();
+                let last = points.len().saturating_sub(1);
+                for (at, end) in [0, last].into_iter().zip(arrow.ends()) {
+                    let Some(point) = points.get(at).copied().filter(|_| end.is_none()) else { continue };
+                    arrow.put_end(&mut points, at, [point[0] + by[0], point[1] + by[1]]);
+                }
+                arrow.set_points(&points);
+            });
+            self.lead(id);
+        }
         for id in &all {
-            if self.thing(id).and_then(Thing::group).is_none_or(|group| !has(group)) {
+            if self.thing(id).and_then(Thing::group).is_none_or(|group| ways.get(group) != ways.get(id)) {
                 self.join(id);
             }
         }
+    }
+
+    /// The box around what goes one way. An arrow to something else doesn't count, because its other end stays.
+    pub(crate) fn moving_bounds(&self, ids: &[String]) -> Option<Rect> {
+        let all = self.together(ids);
+        let is_rigid = |thing: &&Thing| {
+            all.len() == 1 || thing.ends().into_iter().flatten().all(|end| all.iter().any(|id| id == end))
+        };
+        let things = ids.iter().filter_map(|id| self.thing(id));
+        things.filter(is_rigid).map(Thing::bounds).reduce(Rect::with)
     }
 
     /// Things forget an arrow that isn't attached to them any more.
@@ -242,14 +377,14 @@ impl Drawing {
             |thing: &&Thing| thing.bound().any(|bound| bound == id) && !arrow.ends().contains(&Some(thing.id()));
         for holder in self.things().filter(has_let_go).map(|thing| thing.id().to_owned()).collect::<Vec<_>>() {
             self.change(&holder, |holder| {
-                let bound = holder.0.get_mut("boundElements").and_then(Value::as_array_mut);
+                let bound = holder.fields_mut().get_mut("boundElements").and_then(Value::as_array_mut);
                 bound.expect("the arrow is in it").retain(|bound| bound["id"] != id);
             });
         }
     }
 
     /// The smallest group that something lies in takes it, and one that it left lets it go.
-    fn join(&mut self, id: &str) {
+    pub(crate) fn join(&mut self, id: &str) {
         let Some(thing) = self.thing(id).filter(|thing| thing.kind() != Kind::Group && thing.needs().next().is_none())
         else {
             return;
@@ -286,7 +421,8 @@ impl Drawing {
                 self.turn(ids, if keys.keeps_shape { (by / FRAC_PI_4).round() * FRAC_PI_4 } else { by });
             }
             (Grip::Point(at), [id]) => self.pull_end(id, at, to),
-            (Grip::Point(_), _) => {}
+            (Grip::Between(at), [id]) => self.bend(id, at, to),
+            (Grip::Point(_) | Grip::Between(_), _) => {}
             (Grip::Size(sides), [id]) if self.thing(id).is_some_and(|thing| thing.kind() != Kind::Group) => {
                 self.resize_one(id, sides, [from, to], keys);
             }
@@ -305,7 +441,8 @@ impl Drawing {
 
     /// Turns things around their middle, clockwise. The frame of a group stays upright.
     pub fn turn(&mut self, ids: &[String], angle: f64) {
-        let Some(middle) = self.bounds(ids).map(Rect::middle) else { return };
+        let Some(middle) = self.bounds(ids).map(Rect::middle).filter(|_| angle % TAU != 0.) else { return };
+        let mut loose = Vec::new();
         for id in ids {
             let Some(thing) =
                 self.thing(id).filter(|thing| thing.kind() != Kind::Group && thing.needs().next().is_none())
@@ -318,12 +455,28 @@ impl Drawing {
             self.change(id, |thing| {
                 thing.shift([new[0] - old[0], new[1] - old[1]]);
                 thing.set_angle(angle);
+                // Its pieces go straight across and down again, between the same two ends.
+                if thing.has_corners() {
+                    thing.lay_flat();
+                    thing.set("fixedSegments", Value::Null);
+                }
             });
+            loose.extend(Some(id).filter(|id| self.thing(id).is_some_and(Thing::has_corners)));
         }
         ids.iter().for_each(|id| self.settle(id));
+        // Only now everything is where it has to go around.
+        loose.into_iter().for_each(|id| self.lead(id));
     }
 
     /// One thing gets another size along its own sides, also when it is turned. The other side stays where it is.
+    /// These keys, and those that somebody never has to hold: a photo keeps its shape, and a text at its corners.
+    pub(crate) fn keys_for(&self, ids: &[String], sides: [i8; 2], keys: Keys) -> Keys {
+        let one = if let [id] = ids { self.thing(id) } else { None };
+        let is_fixed =
+            |thing: &Thing| thing.kind() == Kind::Picture || thing.kind() == Kind::Text && !sides.contains(&0);
+        Keys { keeps_shape: keys.keeps_shape || one.is_some_and(is_fixed), ..keys }
+    }
+
     fn resize_one(&mut self, id: &str, sides: [i8; 2], [from, to]: [Point; 2], keys: Keys) {
         let Some(thing) = self.thing(id).filter(|thing| thing.kind() != Kind::Arrow || thing.needs().next().is_none())
         else {
@@ -331,8 +484,7 @@ impl Drawing {
         };
         let (rect, angle) = (thing.rect(), thing.angle());
         let own = |point: Point| turn(point, -angle, rect.middle());
-        let is_whole = matches!(thing.kind(), Kind::Picture) || thing.kind() == Kind::Text && !sides.contains(&0);
-        let keys = Keys { keeps_shape: keys.keeps_shape || is_whole, ..keys };
+        let keys = self.keys_for(std::slice::from_ref(&id.to_owned()), sides, keys);
         let (by, anchor) = scale(rect, sides, [own(from), own(to)], keys);
         let was = turn(anchor, angle, rect.middle());
         // As if it was upright, because the pull is along its own sides.
@@ -351,7 +503,7 @@ impl Drawing {
         let (kind, rect, angle) = (thing.kind(), thing.rect(), thing.angle());
         let to = |[x, y]: Point| [anchor[0] + (x - anchor[0]) * across, anchor[1] + (y - anchor[1]) * down];
         if kind.has_points() {
-            let points: Vec<_> = thing.points().into_iter().map(to).collect();
+            let points: Vec<_> = thing.points().iter().copied().map(to).collect();
             return self.change(id, |thing| thing.set_points(&points));
         }
         // Something that is turned can't be skewed, so each of its sides grows by what the pull does along it.
@@ -380,6 +532,9 @@ impl Drawing {
         let middle = to(rect.middle());
         let place = Rect::new([middle[0] - size[0] / 2., middle[1] - size[1] / 2.], size);
         self.change(id, |thing| thing.set_rect(place));
+        if kind == Kind::Picture && (across < 0. || down < 0.) {
+            self.change(id, |thing| thing.flip([across < 0., down < 0.]));
+        }
         if kind.is_shape() {
             // Its text has to stay in it. What it needs more goes down.
             let needed = self.label(id).map(|label| Self::needed_for(kind, size[0], label)).unwrap_or_default();
@@ -392,14 +547,18 @@ impl Drawing {
     /// Pulls a point of a line or an arrow. The end of an arrow attaches to the shape under it, or comes loose.
     pub fn pull_end(&mut self, id: &str, at: usize, to: Point) {
         let Some(thing) = self.thing(id).filter(|thing| thing.kind().has_points()) else { return };
-        let mut points = thing.points();
+        let mut points = thing.points().to_vec();
         let middle = thing.rect().middle();
         let (angle, last, is_arrow) = (thing.angle(), points.len().saturating_sub(1), thing.kind() == Kind::Arrow);
         if at > last {
             return;
         }
+        // Of an arrow with corners, only the ends can go anywhere.
+        if at != 0 && at != last && thing.has_corners() {
+            return;
+        }
         points.iter_mut().for_each(|point| *point = turn(*point, angle, middle));
-        points[at] = to;
+        thing.put_end(&mut points, at, to);
         let field = [(0, "startBinding"), (last, "endBinding")].into_iter().find(|(end, _)| *end == at && is_arrow);
         let other = thing.ends()[usize::from(at == 0)].map(str::to_owned);
         let under = field.and_then(|_| self.shape_at(to)).filter(|under| Some(under.id()) != other.as_deref());
@@ -418,14 +577,70 @@ impl Drawing {
             if let Some((_, field)) = field {
                 thing.set(field, binding.unwrap_or_default());
                 // From now on it is where they put it.
-                if let Some(aims) = thing.0.get_mut("customData").and_then(|data| data["steno"].as_object_mut()) {
-                    aims.insert("aims".into(), false.into());
-                }
+                thing.stop_aiming();
             }
         });
         self.let_go(id);
         self.bind(id);
         self.lead(id);
+    }
+
+    /// Gives a line another point after this one, or moves that piece of an arrow with corners.
+    fn bend(&mut self, id: &str, at: usize, to: Point) {
+        let Some(thing) = self.thing(id).filter(|thing| matches!(thing.kind(), Kind::Arrow | Kind::Line)) else {
+            return;
+        };
+        let (has_corners, middle, angle) = (thing.has_corners(), thing.rect().middle(), thing.angle());
+        let mut points: Vec<_> = thing.points().iter().map(|point| turn(*point, angle, middle)).collect();
+        if at + 1 >= points.len() || has_corners && (at == 0 || at + 2 >= points.len()) {
+            return;
+        }
+        if has_corners {
+            // Along the way that it goes, it doesn't matter.
+            let axis =
+                usize::from((points[at][1] - points[at + 1][1]).abs() < (points[at][0] - points[at + 1][0]).abs());
+            (points[at][axis], points[at + 1][axis]) = (to[axis], to[axis]);
+        } else {
+            points.insert(at + 1, to);
+        }
+        self.change(id, |thing| {
+            thing.set_angle(0.);
+            thing.set_points(&points);
+            thing.stop_aiming();
+            if has_corners {
+                thing.set("fixedSegments", json!([{ "index": at + 1 }]));
+                thing.keep_pieces(&points);
+            }
+        });
+        self.lead(id);
+    }
+
+    /// Lets arrows go only straight across and down, or straight to where they point again.
+    pub fn corner(&mut self, ids: &[String], has_corners: bool) {
+        for id in ids {
+            let is_other = |thing: &&Thing| thing.kind() == Kind::Arrow && thing.has_corners() != has_corners;
+            if self.thing(id).filter(is_other).is_none() {
+                continue;
+            }
+            self.change(id, |arrow| {
+                arrow.lay_flat();
+                let ends = [arrow.points().first(), arrow.points().last()].map(|end| end.copied().unwrap_or_default());
+                arrow.set("elbowed", has_corners);
+                arrow.set_points(&ends);
+                if has_corners {
+                    arrow.set("roundness", Value::Null);
+                    arrow.set("fixedSegments", Value::Null);
+                    arrow.set("startIsSpecial", false);
+                    arrow.set("endIsSpecial", false);
+                } else {
+                    arrow.set("roundness", json!({ "type": 2 }));
+                    for field in ["fixedSegments", "startIsSpecial", "endIsSpecial"] {
+                        arrow.fields_mut().shift_remove(field);
+                    }
+                }
+            });
+            self.lead(id);
+        }
     }
 
     /// The topmost thing that an arrow can attach to.
@@ -440,7 +655,7 @@ impl Drawing {
 }
 
 /// How much a pull at a side or a corner makes something wider and higher, and the point that stays where it is.
-fn scale(rect: Rect, sides: [i8; 2], [from, to]: [Point; 2], keys: Keys) -> (Point, Point) {
+pub(crate) fn scale(rect: Rect, sides: [i8; 2], [from, to]: [Point; 2], keys: Keys) -> (Point, Point) {
     let parts = sides.map(f64::from);
     let grip = rect.at(parts.map(|part| 0.5 + part / 2.));
     let anchor = if keys.from_middle { rect.middle() } else { rect.at(parts.map(|part| 0.5 - part / 2.)) };

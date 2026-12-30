@@ -3,8 +3,9 @@
 use std::fmt::Write;
 
 use crate::{
+    corners::corners,
     drawing::Drawing,
-    shape::{Point, Rect, bends, turn},
+    shape::{Point, Rect, bends, round, turn},
     thing::{Kind, Thing},
 };
 
@@ -13,6 +14,9 @@ const EDGE: f64 = 40.;
 
 impl Drawing {
     /// These things as an SVG file, or all of them when there are none given.
+    ///
+    /// Never give this text to a model or an agent. It has the bytes of the images in it, and those would be millions of letters.
+    /// Draw it first, and hand out that picture.
     pub fn picture(&self, ids: &[String]) -> String {
         let ids = self.together(ids);
         let has = |id: Option<&str>| ids.iter().any(|other| id == Some(other.as_str()));
@@ -69,13 +73,34 @@ impl Drawing {
                 height / 2.
             ),
             Kind::Diamond => writeln!(svg, "<path d=\"{} Z\" {look}/>", path(&rect.diamond().points)),
-            Kind::Arrow | Kind::Line | Kind::Stroke => {
+            Kind::Stroke => {
+                let clear = thing.number_of("opacity") / 100.;
+                if inside(thing) != "none" {
+                    _ = writeln!(
+                        svg,
+                        "<path d=\"{}\" fill=\"{}\" opacity=\"{clear}\"/>",
+                        path(&thing.outline().points),
+                        escape(inside(thing))
+                    );
+                }
+                let steps =
+                    round(thing.ink()).map(|[a, to]| format!(" Q{:.1},{:.1} {:.1},{:.1}", a[0], a[1], to[0], to[1]));
+                let steps: String = steps.collect();
+                let start = path(thing.ink().get(..1).unwrap_or_default());
+                let color = escape(color(thing, "strokeColor"));
+                writeln!(svg, "<path d=\"{start}{steps} Z\" fill=\"{color}\" opacity=\"{clear}\"/>")
+            }
+            Kind::Arrow | Kind::Line => {
                 let points = thing.points();
-                let is_curved = thing.is_round() && points.len() > 2;
-                let line = if is_curved { curve(&points) } else { path(&points) };
+                let is_curved = thing.is_round() && points.len() > 2 && !thing.has_corners();
+                let line = match (is_curved, thing.has_corners()) {
+                    (true, _) => curve(points),
+                    (_, true) => cornered(points),
+                    _ => path(points),
+                };
                 let round = "stroke-linecap=\"round\" stroke-linejoin=\"round\"";
                 _ = writeln!(svg, "<path d=\"{line}\" {look} {round}/>");
-                self.draw_heads(svg, thing, &points, &look)
+                self.draw_heads(svg, thing, points, &look)
             }
             Kind::Text => self.draw_text_of(svg, thing, &look),
             Kind::Group => {
@@ -87,14 +112,42 @@ impl Drawing {
                     "<text {at} font-family=\"Helvetica, Arial, sans-serif\" font-size=\"14\" fill=\"#777\">{name}</text>"
                 )
             }
+            Kind::Picture if self.image_data(thing).is_some() => self.draw_image_of(svg, thing),
             Kind::Picture | Kind::Other => {
                 writeln!(svg, "<rect {place} fill=\"#eee\" stroke=\"#999\" stroke-dasharray=\"4 4\"/>")
             }
         };
     }
 
+    fn draw_image_of(&self, svg: &mut String, thing: &Thing) -> std::fmt::Result {
+        let ([width, height], middle) = (thing.rect().size(), thing.rect().middle());
+        let part = |field: &str, at: &str| thing.get(field).and_then(|value| value.get(at)?.as_f64());
+        let flips = [0, 1].map(|at| thing.get("scale").and_then(|scale| scale.get(at)?.as_f64()).unwrap_or(1.));
+        let turn = format!("translate({} {}) rotate({})", middle[0], middle[1], thing.angle().to_degrees());
+        // Only a part of it can show.
+        let crop = ["x", "y", "width", "height", "naturalWidth", "naturalHeight"].map(|field| part("crop", field));
+        let [x, y, w, h, whole_width, whole_height] = match crop {
+            [Some(x), Some(y), Some(w), Some(h), Some(whole_width), Some(whole_height)] => {
+                [x, y, w, h, whole_width, whole_height]
+            }
+            _ => [0., 0., width, height, width, height],
+        };
+        let href = escape(self.image_data(thing).unwrap_or_default());
+        writeln!(
+            svg,
+            "<g transform=\"{turn} scale({} {})\" opacity=\"{}\"><svg x=\"{}\" y=\"{}\" width=\"{width}\" height=\"{height}\" \
+             viewBox=\"{x} {y} {w} {h}\" preserveAspectRatio=\"none\"><image width=\"{whole_width}\" height=\"{whole_height}\" \
+             preserveAspectRatio=\"none\" href=\"{href}\"/></svg></g>",
+            flips[0],
+            flips[1],
+            thing.number_of("opacity") / 100.,
+            -width / 2.,
+            -height / 2.,
+        )
+    }
+
     fn draw_heads(&self, svg: &mut String, thing: &Thing, points: &[Point], look: &str) -> std::fmt::Result {
-        let outline = thing.outline().points;
+        let outline = &thing.outline().points;
         let turned = turn([0., 0.], thing.angle(), [0., 0.]);
         debug_assert!(turned == [0., 0.]);
         let ends = [
@@ -106,10 +159,10 @@ impl Drawing {
             if thing.text_of(field).is_empty() {
                 continue;
             }
-            // As long and as wide as Excalidraw makes them.
+            // As long and as wide as Excalidraw makes them, for which its last piece counts.
             let length = (tip[0] - from[0]).hypot(tip[1] - from[1]);
-            let whole: f64 =
-                outline.windows(2).map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1])).sum();
+            let piece = if field == "startArrowhead" { points.first_chunk() } else { points.last_chunk() };
+            let whole = piece.map_or(0., |[a, b]: &[Point; 2]| (a[0] - b[0]).hypot(a[1] - b[1]));
             let size = f64::min(25., whole / 2.);
             let back = [tip[0] - (tip[0] - from[0]) / length * size, tip[1] - (tip[1] - from[1]) / length * size];
             let sides = [-1., 1.].map(|side: f64| turn(back, side * 20_f64.to_radians(), *tip));
@@ -166,6 +219,14 @@ fn inside(thing: &Thing) -> &str {
 fn path(points: &[Point]) -> String {
     let steps = points.iter().enumerate();
     steps.map(|(at, [x, y])| format!("{}{x:.1},{y:.1}", if at == 0 { "M" } else { " L" })).collect()
+}
+
+fn cornered(points: &[Point]) -> String {
+    let point = |[x, y]: Point| format!("{x:.1},{y:.1}");
+    let turns = corners(points).map(|[from, at, to]| format!(" L{} Q{} {}", point(from), point(at), point(to)));
+    let turns: String = turns.collect();
+    let [start, end] = [points.first(), points.last()].map(|end| end.copied().map(point).unwrap_or_default());
+    format!("M{start}{turns} L{end}")
 }
 
 fn curve(points: &[Point]) -> String {

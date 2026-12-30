@@ -9,7 +9,7 @@ mod common;
 use std::time::Instant;
 
 use common::{Random, ids};
-use steno_board::{Board, Drawing, Kind, Rect, Step};
+use steno_board::{Board, Drawing, Eraser, Kind, Pen, Rect, Step, Weight};
 
 /// 800 boxes with a text and 400 arrows between them.
 fn big() -> Drawing {
@@ -57,8 +57,77 @@ fn a_board_with_2000_things_answers_in_time() {
     let mut moved = drawing.clone();
     moved.shift(&one, [10., 10.]);
     slowest("the step of a move", 2., || assert!(!Step::between(&drawing, &moved).is_empty()));
+    let lines: Vec<_> = (0..400).map(|at| format!("arrow-{at}")).collect();
+    let mut corners = drawing.clone();
+    let count = |at: &i32| drawing.arrows(&format!("box-{at}")).count();
+    let busiest = (0..800).max_by_key(count).map(|at| format!("box-{at}")).unwrap();
+    assert!(drawing.arrows(&busiest).count() >= 3);
+    corners.corner(&lines, true);
+    slowest("a move with corners on the screen", 2., || {
+        let mut new = corners.clone();
+        new.shift(std::slice::from_ref(&busiest), [10., 10.]);
+    });
+    // With an image of 3 MB on it, and lines for what it snaps to.
+    let mut pictured = drawing.clone();
+    let bytes: Vec<_> = [0x89, b'P', b'N', b'G'].into_iter().chain((0..3_000_000).map(|at| at as u8)).collect();
+    pictured.draw_image("photo", "photo.png", &bytes, [400., 300.], [-900., 0.]).unwrap();
+    let view = Rect::new([0., 0.], [4_000., 2_000.]);
+    slowest("a move that snaps, beside an image", 2., || {
+        let snap = pictured.snap_shift(&one, [13., 11.], view, 6.);
+        let mut new = pictured.clone();
+        new.shift(&one, snap.by);
+    });
     let board = Board::new(drawing.clone());
     let step = Step::between(&drawing, &moved);
     let mut boards: Vec<_> = (0..200).map(|_| board.clone()).collect();
     slowest("the board takes it over", 4., || boards.pop().unwrap().edit(&step));
+}
+
+/// A page full of handwriting: 200 strokes of 3,000 points, all across each other.
+#[test]
+#[ignore = "only a build for use is as fast"]
+fn strokes_with_thousands_of_points_answer_in_time() {
+    let (mut drawing, mut random) = (big(), Random(7));
+    let scribble = |random: &mut Random| {
+        let mut at = [random.below(4_000) as f64, random.below(2_000) as f64];
+        let mut pen = Pen::new(Weight::Medium, at, None);
+        for _ in 1..3_000 {
+            at = [at[0] + random.about(9), at[1] + random.about(9)];
+            pen.pull(at, None);
+        }
+        pen
+    };
+    for stroke in 0..200 {
+        scribble(&mut random).lift(&mut drawing, &format!("stroke-{stroke}"));
+    }
+    let mut pen = scribble(&mut random);
+    slowest("the next point of a long stroke", 2., || {
+        pen.pull([random.below(4_000) as f64, 500.], None);
+        assert!(pen.ink().len() > 100);
+    });
+    let start = Instant::now();
+    assert!(drawing.hit([-90_000., 0.], 4.).is_none());
+    println!("the first hit of all: {:.2} ms", start.elapsed().as_secs_f64() * 1_000.);
+    // The window has drawn them all by now.
+    drawing.things().for_each(|thing| assert_eq!(thing.ink().is_empty(), thing.kind() != Kind::Stroke));
+    let mut hits = 0;
+    slowest("a hit among strokes", 2., || {
+        let point = [random.below(4_000) as f64, random.below(2_000) as f64];
+        hits += usize::from(drawing.hit(point, 4.).is_some_and(|thing| thing.kind() == Kind::Stroke));
+    });
+    assert!(hits > 20, "{hits}");
+    let one = ids(["stroke-100"]);
+    let mut moved = drawing.clone();
+    slowest("a move of a stroke", 2., || {
+        moved = drawing.clone();
+        moved.shift(&one, [10., 10.]);
+        assert!(moved.thing("stroke-100").unwrap().ink().len() > 100);
+    });
+    slowest("the step of a stroke", 2., || assert!(!Step::between(&drawing, &moved).is_empty()));
+    let mut eraser = Eraser::new(&drawing, [0., 0.], 8.);
+    let mut at = 0.;
+    slowest("a pull of the eraser", 2., || {
+        at += 15.;
+        eraser.pull(&drawing, [at, 700.]);
+    });
 }

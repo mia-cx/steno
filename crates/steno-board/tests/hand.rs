@@ -138,7 +138,7 @@ fn an_arrow_stays_attached_and_goes_around_what_is_in_its_way() {
     add_box(&mut drawing, "b", "Mail", [0., 400.]);
     drawing.connect("e", ["a", "b"]);
     drawing.write("e", "order");
-    let points = |drawing: &Drawing| drawing.thing("e").unwrap().points();
+    let points = |drawing: &Drawing| drawing.thing("e").unwrap().points().to_vec();
     assert_eq!(points(&drawing).len(), 2);
     let [_, end] = points(&drawing)[..] else { panic!() };
     assert!((end[0] - 50.).abs() < 0.1 && end[1] == 394., "{end:?}");

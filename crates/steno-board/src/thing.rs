@@ -1,19 +1,55 @@
 //! One thing on the board, as it is in the file. What this code doesn't know stays in it.
 
-use std::f64::consts::PI;
+use std::{f64::consts::PI, sync::OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    shape::{Outline, Point, Rect, curved, turn},
+    ink::{self, Nib},
+    shape::{Outline, Point, Rect, curved, distance, turn},
     words::{Font, LINE},
 };
 
 /// A box, a line, a text and so on, with every field that the file has for it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Thing(pub(crate) Map<String, Value>);
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(from = "Map<String, Value>")]
+pub struct Thing {
+    #[serde(flatten)]
+    fields: Map<String, Value>,
+    /// Worked out when somebody asks for it, and kept until a field changes.
+    #[serde(skip)]
+    drawn: Drawn,
+}
+
+/// What it takes some time to read from the fields.
+#[derive(Debug, Default)]
+struct Drawn {
+    kind: OnceLock<Kind>,
+    points: OnceLock<Vec<Point>>,
+    outline: OnceLock<Outline>,
+    bounds: OnceLock<Rect>,
+    ink: OnceLock<Outline>,
+}
+
+/// Whoever takes a copy wants to change something, so it starts without what was worked out.
+impl Clone for Thing {
+    fn clone(&self) -> Self {
+        self.fields.clone().into()
+    }
+}
+
+impl PartialEq for Thing {
+    fn eq(&self, other: &Self) -> bool {
+        self.fields == other.fields
+    }
+}
+
+impl From<Map<String, Value>> for Thing {
+    fn from(fields: Map<String, Value>) -> Self {
+        Self { fields, drawn: Drawn::default() }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +67,9 @@ pub enum Kind {
     /// Something that Steno doesn't know. It keeps its place and can be moved.
     Other,
 }
+
+/// A line of which the ends are this near is closed, as in Excalidraw.
+const CLOSES: f64 = 8.;
 
 /// The sides of a box where arrows start and end, as parts of its width and height. Excalidraw doesn't want an exact half.
 pub(crate) const SIDES: [(&str, Point); 4] =
@@ -94,7 +133,10 @@ impl Thing {
                 "points": [], "startBinding": null, "endBinding": null, "startArrowhead": null,
                 "endArrowhead": if kind == Kind::Arrow { json!("arrow") } else { Value::Null },
             }),
-            Kind::Stroke => json!({ "points": [], "pressures": [], "simulatePressure": true }),
+            Kind::Stroke => json!({
+                "points": [], "pressures": [], "simulatePressure": true,
+                "strokeOptions": { "variability": "variable", "streamline": ink::BEHIND },
+            }),
             Kind::Group => json!({ "name": null }),
             _ => json!({}),
         };
@@ -102,7 +144,7 @@ impl Thing {
         if kind == Kind::Arrow {
             fields.insert("elbowed".into(), false.into());
         }
-        let mut thing = Self(fields);
+        let mut thing = Self::from(fields);
         thing.set_rect(place);
         thing
     }
@@ -112,7 +154,7 @@ impl Thing {
     }
 
     pub fn kind(&self) -> Kind {
-        match self.text_of("type") {
+        *self.drawn.kind.get_or_init(|| match self.text_of("type") {
             "rectangle" | "stickynote" => Kind::Box,
             "ellipse" => Kind::Ellipse,
             "diamond" => Kind::Diamond,
@@ -123,16 +165,25 @@ impl Thing {
             "image" => Kind::Picture,
             "frame" | "magicframe" => Kind::Group,
             _ => Kind::Other,
-        }
+        })
     }
 
     /// A field of the file.
     pub fn get(&self, field: &str) -> Option<&Value> {
-        self.0.get(field)
+        self.fields.get(field)
+    }
+
+    pub(crate) fn fields(&self) -> &Map<String, Value> {
+        &self.fields
+    }
+
+    pub(crate) fn fields_mut(&mut self) -> &mut Map<String, Value> {
+        self.drawn = Drawn::default();
+        &mut self.fields
     }
 
     pub(crate) fn set(&mut self, field: &str, value: impl Into<Value>) {
-        self.0.insert(field.into(), value.into());
+        self.fields_mut().insert(field.into(), value.into());
     }
 
     pub fn text_of(&self, field: &str) -> &str {
@@ -160,6 +211,11 @@ impl Thing {
     pub(crate) fn words(&self) -> &str {
         match self.kind() {
             Kind::Group => self.text_of("name"),
+            // All that anybody reads of an image is its name.
+            Kind::Picture => {
+                let data = self.get("customData").and_then(|data| data["steno"]["name"].as_str());
+                data.unwrap_or_default()
+            }
             _ if self.get("originalText").is_some() => self.text_of("originalText"),
             _ => self.text_of("text"),
         }
@@ -189,6 +245,20 @@ impl Thing {
         ["startBinding", "endBinding"].map(|end| self.get(end)?.get("elementId")?.as_str())
     }
 
+    pub(crate) fn text_field(&self, field: &str) -> Option<&str> {
+        self.get(field).and_then(Value::as_str)
+    }
+
+    /// What it goes together with, from the smallest to the biggest.
+    pub(crate) fn bundles(&self) -> impl Iterator<Item = &str> {
+        self.get("groupIds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)
+    }
+
+    /// Whether it is an arrow that only goes straight across and down.
+    pub fn has_corners(&self) -> bool {
+        self.is("elbowed")
+    }
+
     /// Everything that it can't be without.
     pub(crate) fn needs(&self) -> impl Iterator<Item = &str> {
         self.holder().into_iter().chain(self.ends().into_iter().flatten())
@@ -204,7 +274,7 @@ impl Thing {
     pub fn rect(&self) -> Rect {
         let [x, y, width, height] = ["x", "y", "width", "height"].map(|field| self.number_of(field));
         if self.kind().has_points() {
-            let points = self.points();
+            let points = self.points().iter().copied();
             return Rect::around(points).unwrap_or(Rect::new([x, y], [0., 0.]));
         }
         Rect::new([x, y], [width, height])
@@ -228,11 +298,12 @@ impl Thing {
     }
 
     /// The points of a line, an arrow or a stroke, on the board and not yet turned.
-    pub fn points(&self) -> Vec<Point> {
-        let (x, y) = (self.number_of("x"), self.number_of("y"));
-        let points = self.get("points").and_then(Value::as_array).into_iter().flatten();
-        let points = points.filter_map(|point| Some([x + point.get(0)?.as_f64()?, y + point.get(1)?.as_f64()?]));
-        points.collect()
+    pub fn points(&self) -> &[Point] {
+        self.drawn.points.get_or_init(|| {
+            let (x, y) = (self.number_of("x"), self.number_of("y"));
+            let points = self.get("points").and_then(Value::as_array).into_iter().flatten();
+            points.filter_map(|point| Some([x + point.get(0)?.as_f64()?, y + point.get(1)?.as_f64()?])).collect()
+        })
     }
 
     pub(crate) fn set_points(&mut self, points: &[Point]) {
@@ -244,14 +315,59 @@ impl Thing {
         self.set("points", points.collect::<Vec<_>>());
     }
 
+    /// Whether it comes this near to a straight line. Its inside only counts where that `is_whole`, but ink always does.
+    pub(crate) fn is_touched(&self, line: [Point; 2], near: f64, is_whole: impl Fn() -> bool) -> bool {
+        let width = self.number_of("strokeWidth");
+        let is_ink = self.kind() == Kind::Stroke;
+        // The ink reaches at most this far from where the hand was, and only its own edge says where it is.
+        let [most, near] = if is_ink { [near + width * 4.25 + 3., near] } else { [near + width / 2.; 2] };
+        let way = Rect::new(line[0], [0., 0.]).with(Rect::new(line[1], [0., 0.]));
+        way.wider(most + 0.5).overlaps(self.bounds())
+            && (self.outline().holds(line[1]) && is_whole()
+                || is_ink && self.edge().covers(line[1])
+                || self.edge().is_near(line, near))
+    }
+
+    /// Has the angle in its points from now on, so that they are where they are seen.
+    pub(crate) fn lay_flat(&mut self) {
+        let (angle, middle) = (self.angle(), self.rect().middle());
+        let points: Vec<_> = self.points().iter().map(|point| turn(*point, angle, middle)).collect();
+        self.set_angle(0.);
+        self.set_points(&points);
+    }
+
     /// Whether its corners are round.
     pub fn is_round(&self) -> bool {
         self.get("roundness").is_some_and(|roundness| !roundness.is_null())
     }
 
     /// Its edge as it is drawn.
-    pub fn outline(&self) -> Outline {
-        self.outline_with(0.)
+    pub fn outline(&self) -> &Outline {
+        self.drawn.outline.get_or_init(|| self.outline_with(0.))
+    }
+
+    /// The edge of the ink of a stroke, to be filled with its color. Its corners are meant to be round, see [`round`](crate::round).
+    pub fn ink(&self) -> &[Point] {
+        if self.kind() == Kind::Stroke { &self.edge().points } else { &[] }
+    }
+
+    /// The edge of what is painted, where a hand touches it. Of a stroke it is the ink, and that is not where the hand was.
+    pub(crate) fn edge(&self) -> &Outline {
+        if self.kind() != Kind::Stroke {
+            return self.outline();
+        }
+        self.drawn.ink.get_or_init(|| {
+            let numbers = |field: &str| self.get(field).and_then(Value::as_array).into_iter().flatten();
+            let is_measured = self.get("simulatePressure") == Some(&Value::Bool(false));
+            let pressures = numbers("pressures").filter(|_| is_measured).filter_map(Value::as_f64).collect::<Vec<_>>();
+            let options = self.get("strokeOptions");
+            let varies = options.is_none_or(|options| options["variability"] != "constant");
+            // Excalidraw's own numbers.
+            let size = self.number_of("strokeWidth") * if varies { 4.25 } else { 2.8 };
+            let behind = options.and_then(|options| options["streamline"].as_f64()).unwrap_or(ink::BEHIND);
+            let edge = ink::edge(self.points(), &pressures, Nib { size, behind, varies });
+            Outline::new(edge, true).turned(self.angle(), self.rect().middle())
+        })
     }
 
     /// The same with this much room around it.
@@ -262,9 +378,10 @@ impl Thing {
             Kind::Diamond => rect.wider(room).diamond(),
             _ if kind.has_points() => {
                 let points = self.points();
-                let is_closed = kind != Kind::Arrow && points.len() > 2 && points.first() == points.last();
-                let points = if self.is_round() && !self.is("elbowed") { curved(&points) } else { points };
-                Outline { points, is_closed }
+                let ends = points.first().zip(points.last()).filter(|_| kind != Kind::Arrow && points.len() > 2);
+                let is_closed = ends.is_some_and(|(first, last)| distance(*first, *last) <= CLOSES);
+                let is_curved = self.is_round() && !self.has_corners();
+                Outline::new(if is_curved { curved(points) } else { points.to_vec() }, is_closed)
             }
             _ => rect.wider(room).box_outline(),
         };
@@ -273,8 +390,10 @@ impl Thing {
 
     /// The box around it as it is drawn.
     pub fn bounds(&self) -> Rect {
-        let is_plain = self.angle() == 0. && !self.kind().has_points();
-        if is_plain { self.rect() } else { Rect::around(self.outline().points).unwrap_or_default() }
+        *self.drawn.bounds.get_or_init(|| {
+            let is_plain = self.angle() == 0. && !self.kind().has_points();
+            if is_plain { self.rect() } else { Rect::around(self.outline().points.iter().copied()).unwrap_or_default() }
+        })
     }
 
     /// Whether its inside is painted.

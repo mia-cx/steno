@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 # Fields and numbers come out of a file as they went in.
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
