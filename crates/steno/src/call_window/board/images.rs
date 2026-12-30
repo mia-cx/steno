@@ -5,8 +5,6 @@ use gpui_kit::*;
 use std::{cell::RefCell, collections::HashMap, fs, path::PathBuf, rc::Rc, sync::Arc};
 use steno_board::{Drawing, Kind, Step, Thing};
 
-actions!(board, [Copy, Cut, Paste]);
-
 /// Between images that come at once.
 const APART: f64 = 24.;
 
@@ -124,15 +122,19 @@ enum Source {
     Bytes(Vec<u8>),
 }
 
+/// What came of Copy or Cut.
+enum Copied {
+    Nothing,
+    /// One of the images can't be read.
+    NoImage,
+    /// For the clipboard, and what goes away with Cut.
+    Text(String, Step),
+}
+
 impl BoardPane {
     /// Gets the images that the board has since the last time. The rest of the board doesn't wait for them.
     pub(super) fn load_images(&mut self, cx: &mut Context<Self>) {
-        let there = |thing: &Thing| self.images.loaded.contains_key(thing.text_of("fileId"));
-        let new: Vec<_> = self.shown.things().filter(|thing| thing.kind() == Kind::Picture && !there(thing)).collect();
-        let new: Vec<(String, String)> =
-            new.into_iter().map(|thing| (thing.text_of("fileId").to_owned(), thing.id().to_owned())).collect();
-        for (file, id) in new {
-            self.images.loaded.insert(file.clone(), None);
+        for (file, id) in self.new_images() {
             let (drawing, svg) = (self.shown.clone(), cx.svg_renderer());
             let (images, call, name) = (self.steno.images.clone(), self.page.read(cx).id, file.clone());
             let load =
@@ -146,6 +148,19 @@ impl BoardPane {
             })
             .detach();
         }
+    }
+
+    /// The files that nobody loads yet, each once and with something that shows it.
+    pub(super) fn new_images(&mut self) -> Vec<(String, String)> {
+        let mut new = Vec::new();
+        for thing in self.shown.things().filter(|thing| thing.kind() == Kind::Picture) {
+            let file = thing.text_of("fileId");
+            if !self.images.loaded.contains_key(file) {
+                self.images.loaded.insert(file.to_owned(), None);
+                new.push((file.to_owned(), thing.id().to_owned()));
+            }
+        }
+        new
     }
 
     pub(super) fn choose_images(&mut self, cx: &mut Context<Self>) {
@@ -168,20 +183,32 @@ impl BoardPane {
             return;
         }
         let (drawing, images, call) = (self.drawing.clone(), self.steno.images.clone(), self.page.read(cx).id);
+        (self.has_no_copy, self.has_no_image) = (false, false);
         let copy = cx.background_spawn(async move {
             let mut whole = images.put_into(call, &drawing, None);
-            let copied = if is_cut { whole.cut(&ids) } else { whole.copy(&ids) };
-            copied.map(|copied| copied.map(|text| (text, Step::between(&drawing, &whole))))
+            let text = whole.copy(&ids)?;
+            // Paste would bring back an empty place for an image that can't be read now.
+            let is_in = |id: &str| text.as_ref().is_some_and(|text| text.contains(&format!("\"fileId\":\"{id}\"")));
+            if is_cut && whole.missing_files().into_iter().any(is_in) {
+                return Ok(Copied::NoImage);
+            }
+            let text = if is_cut { whole.cut(&ids)? } else { text };
+            Ok(text.map_or(Copied::Nothing, |text| Copied::Text(text, Step::between(&drawing, &whole))))
         });
         cx.spawn(async move |this, cx| {
-            let copied = copy.await;
+            let copied: steno_board::Result<Copied> = copy.await;
             let _ = this.update(cx, |this, cx| {
-                this.has_no_copy = copied.is_err();
-                if let Ok(Some((text, step))) = copied {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    if is_cut {
-                        this.act(step, cx);
+                match copied {
+                    Err(_) => this.has_no_copy = true,
+                    Ok(Copied::NoImage) => this.has_no_image = true,
+                    // Whatever goes away has to be on the clipboard as it is now.
+                    Ok(Copied::Text(text, step)) if !is_cut || step.fits(&this.drawing) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        if is_cut {
+                            this.act(step, cx);
+                        }
                     }
+                    Ok(_) => {}
                 }
                 cx.notify();
             });

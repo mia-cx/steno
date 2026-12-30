@@ -418,6 +418,10 @@ fn an_empty_document_can_still_be_done_and_written_in(cx: &mut TestAppContext) {
     shown.press("enter", cx);
     shown.step(cx, |window, cx| window.input("Bring gloves.", cx));
     assert_eq!(shown.page(cx).papers[0].sheet.text().trim(), "Bring gloves.");
+    // Escape is Done too, and Tab goes on from there.
+    shown.press("escape", cx);
+    assert!(!shown.has("Done", cx) && shown.has("Edit", cx));
+    shown.tab_to("Edit", cx);
 }
 
 #[gpui_kit::test]

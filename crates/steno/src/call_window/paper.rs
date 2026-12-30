@@ -28,6 +28,12 @@ use std::{
 };
 use steno_store::CallId;
 
+actions!(paper, [Done]);
+
+pub(super) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", Done, Some("DraftText"))]);
+}
+
 pub struct PaperPane {
     steno: Steno,
     page: Entity<Page>,
@@ -200,6 +206,12 @@ impl Render for PaperPane {
         if let Some((editor, _)) = &self.editor {
             let editor =
                 Textarea::new(editor).appearance(false).h_full().text_size(px(BODY)).aria_label("Text of the draft");
+            let done = cx.listener(|this, _: &Done, window, cx| {
+                this.finish(cx);
+                window.focus(&this.focus, cx);
+                cx.notify();
+            });
+            let all = all.key_context("DraftText").on_action(done);
             return all.px(px(8.)).pb(px(8.)).child(editor).into_any_element();
         }
         let Some(paper) = self.paper(cx) else { return all.into_any_element() };

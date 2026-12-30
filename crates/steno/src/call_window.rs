@@ -694,6 +694,7 @@ fn layout(kept: &PanelState, known: &BTreeMap<&str, Arc<dyn PanelView>>, cx: &Ap
 pub fn bind_keys(cx: &mut App) {
     transcript::bind_keys(cx);
     board::bind_keys(cx);
+    paper::bind_keys(cx);
     let here = Some("Call");
     cx.bind_keys([
         KeyBinding::new("ctrl-cmd-left", MoveLeft, here),

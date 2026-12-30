@@ -6,6 +6,7 @@ use crate::{
     state::Shown,
 };
 use core::prelude::v1::test;
+use gpui_kit::component::input as menu;
 use gpui_kit::test::TestWindowExt;
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::SystemTime};
 use steno_board::{Agent, Board, BoxChange, Color, Thing};
@@ -764,6 +765,34 @@ fn things_are_copied_cut_and_pasted(cx: &mut TestAppContext) {
     table.keys(&["cmd-v", "escape"], cx);
     assert_eq!(table.see(cx, |pane| pane.shown.words("pump").trim().to_owned()), format!("{PUMP}Old"));
 
+    // The Edit menu has actions of its own, and macOS gives these keys to it first.
+    let does = |action: &dyn Action, cx: &mut TestAppContext| {
+        let action = action.boxed_clone();
+        table.hands.step(cx, |window, cx| window.dispatch_action(action, cx));
+        table.hands.step(cx, |_, _| {});
+    };
+    cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+    table.click([100., 1.], cx);
+    does(&menu::Copy, cx);
+    assert!(text(cx).contains(TAP));
+    let there = table.count(cx);
+    for (action, count) in
+        [(&menu::Paste as &dyn Action, there + 2), (&menu::Cut, there), (&menu::Undo, there + 2), (&menu::Redo, there)]
+    {
+        does(action, cx);
+        assert_eq!(table.count(cx), count, "{action:?}");
+    }
+    does(&menu::SelectAll, cx);
+    assert!(table.selected(cx).len() > 3);
+    // While somebody writes it is about the text, also when that has nothing to copy or to undo.
+    table.press([100., 230.], Modifiers::none(), 2, cx);
+    table.let_go([100., 230.], cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("Old".into()));
+    does(&menu::Copy, cx);
+    does(&menu::Undo, cx);
+    assert_eq!((text(cx), table.count(cx)), ("Old".into(), there));
+    table.keys(&["escape"], cx);
+
     // What can't be on a board leaves it alone, and the owner hears it.
     let there = table.count(cx);
     let broken = r#"{"type":"excalidraw/clipboard","elements":[{"id":"a","type":"rectangle","x":1e300}]}"#;
@@ -800,6 +829,71 @@ fn an_image_that_is_only_in_the_store_is_copied_and_cut(cx: &mut TestAppContext)
     }
     assert!(table.see(cx, |pane| pane.shown.thing("pond").is_none()));
     table.settle(cx);
+}
+
+/// The images come from the store, and until then somebody else can do something.
+#[gpui_kit::test]
+fn a_cut_takes_away_nothing_that_is_not_on_the_clipboard(cx: &mut TestAppContext) {
+    let table = table(garden(), cx);
+    let text = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+    let cuts = |ids: &[&str], cx: &mut TestAppContext| {
+        cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+        table.pane.update(cx, |pane, cx| {
+            pane.selected = ids.iter().map(|id| (*id).to_owned()).collect();
+            pane.copy(true, cx);
+        });
+    };
+    cuts(&["tap"], cx);
+    let mut after = table.engine.borrow().board.drawing().clone();
+    after.write("tap", "Tap in the kitchen");
+    let step = Step::between(table.engine.borrow().board.drawing(), &after);
+    table.engine.borrow_mut().board.edit(&step);
+    table.tell(cx);
+    assert_eq!((text(cx).as_str(), table.see(cx, |pane| pane.shown.thing("tap").is_some())), ("before", true));
+    // Nothing happened since, so now it works.
+    cuts(&["tap"], cx);
+    cx.run_until_parked();
+    assert!(text(cx).contains("Tap in the kitchen") && table.see(cx, |pane| pane.shown.thing("tap").is_none()));
+
+    // The store doesn't have the image any more.
+    let folder = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(image_file(&folder, "a pond.png")).unwrap();
+    let mut after = table.see(cx, |pane| pane.drawing.clone());
+    after.draw_image("pond", "a pond", &bytes, [40., 20.], [600., 0.]).unwrap();
+    after.take_files();
+    table.pane.update(cx, |pane, cx| {
+        let step = Step::between(&pane.drawing, &after);
+        pane.act(step, cx);
+    });
+    for ids in [&["pond"][..], &["pond", "pump"]] {
+        cuts(ids, cx);
+        cx.run_until_parked();
+        assert_eq!((text(cx).as_str(), table.see(cx, |pane| pane.shown.thing("pond").is_some())), ("before", true));
+        assert!(table.see(cx, |pane| pane.has_no_image && !pane.has_no_copy), "the owner hears why");
+    }
+    // The rest can go.
+    cuts(&["pump"], cx);
+    cx.run_until_parked();
+    assert!(table.see(cx, |pane| pane.shown.thing("pump").is_none()));
+    table.settle(cx);
+}
+
+#[gpui_kit::test]
+fn a_photo_that_is_there_many_times_is_loaded_once(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let bytes = std::fs::read(image_file(&folder, "a pond.png")).unwrap();
+    let mut drawing = Drawing::default();
+    for at in 0..9 {
+        drawing.draw_image(&format!("{at}"), "a pond", &bytes, [40., 20.], [60. * f64::from(at), 0.]).unwrap();
+    }
+    drawing.take_files();
+    assert_eq!(drawing.missing_files().len(), 1);
+    let table = table(drawing, cx);
+    table.pane.update(cx, |pane, _| {
+        assert_eq!(pane.new_images().len(), 0, "the window has it already");
+        pane.images = Images::default();
+        assert_eq!(pane.new_images().len(), 1);
+    });
 }
 
 #[test]

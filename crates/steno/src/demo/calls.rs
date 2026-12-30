@@ -205,9 +205,10 @@ fn studio() -> Drawing {
     let look = |color: Color, fill: Fill| Look { color: Some(color), fill: Some(fill), ..Look::default() };
     drawing.draw("pump", steno_board::Kind::Box, Rect::new([0., 0.], [180., 80.]));
     drawing.write("pump", "Pump");
+    drawing.look(&["pump".into()], look(Color::Violet, Fill::Lines));
     drawing.draw("pond", steno_board::Kind::Ellipse, Rect::new([330., 150.], [240., 130.]));
     drawing.write("pond", "The pond, one meter deep");
-    drawing.look(&["pond".into()], look(Color::Blue, Fill::Solid));
+    drawing.look(&["pond".into()], look(Color::Blue, Fill::Lines));
     drawing.draw("dry", steno_board::Kind::Diamond, Rect::new([20., 180.], [140., 110.]));
     drawing.write("dry", "Dry?");
     drawing.look(&["dry".into()], look(Color::Orange, Fill::Solid));
@@ -216,6 +217,10 @@ fn studio() -> Drawing {
     drawing.look(&["hose".into()], Look { weight: Some(Weight::Bold), ..Look::default() });
     drawing.connect("asks", ["pump", "dry"]);
     drawing.look(&["asks".into()], Look { line: Some(Line::Dashed), ..Look::default() });
+    // Whatever is in the frame when it moves belongs to it.
+    drawing.draw("shed", steno_board::Kind::Group, Rect::new([-40., -50.], [260., 380.]));
+    drawing.write("shed", "Shed");
+    drawing.shift(&["pump".into(), "dry".into()], [0., 0.]);
     // A wave around the pond, as a hand draws it.
     let wave = |at: usize| {
         let angle = at as f64 / 14.;

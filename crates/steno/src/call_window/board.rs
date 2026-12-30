@@ -24,13 +24,13 @@ use gpui_kit::{
     component::{
         Sizable,
         button::Button,
-        input::{InputEvent, Position, Textarea, TextareaState},
+        input::{Copy, Cut, InputEvent, Paste, Position, Redo, SelectAll, Textarea, TextareaState, Undo},
         menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
     *,
 };
-use images::{Copy, Cut, Images, Paste};
+use images::Images;
 use paint::{Paint, Stroke};
 use std::{
     collections::VecDeque,
@@ -55,10 +55,7 @@ struct Nudge(i8, i8, bool);
 #[action(namespace = board, no_json)]
 struct Order(Layer);
 
-actions!(
-    board,
-    [Undo, Redo, Edit, Remove, Escape, All, Copies, Bundle, Unbundle, ShowAll, Larger, Smaller, RealSize, Next, Before]
-);
+actions!(board, [Edit, Remove, Escape, Copies, Bundle, Unbundle, ShowAll, Larger, Smaller, RealSize, Next, Before]);
 
 /// How far an arrow key moves something, and with Shift.
 const NUDGE: f64 = 1.;
@@ -717,6 +714,14 @@ impl BoardPane {
         }
     }
 
+    /// While the owner writes, the Edit menu is about the text. The field lets an action go when it has nothing to do for it.
+    fn is_free(&self, cx: &mut Context<Self>) -> bool {
+        if self.editor.is_some() {
+            cx.propagate();
+        }
+        self.editor.is_none()
+    }
+
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.is_some() {
             self.finish(cx);
@@ -1096,8 +1101,8 @@ impl Render for BoardPane {
             Order(layer) => Order => |this, _window, cx| {
                 this.change_selected(|drawing, ids| drawing.layer(ids, *layer), cx);
             };
-            _ => Undo => |this, _window, cx| this.undo(cx);
-            _ => Redo => |this, _window, cx| this.redo(cx);
+            _ => Undo => |this, _window, cx| if this.is_free(cx) { this.undo(cx) };
+            _ => Redo => |this, _window, cx| if this.is_free(cx) { this.redo(cx) };
             _ => Edit => |this, window, cx| this.enter(window, cx);
             _ => Remove => |this, _window, cx| this.change_selected(Drawing::delete, cx);
             _ => Escape => |this, window, cx| this.escape(window, cx);
@@ -1107,7 +1112,7 @@ impl Render for BoardPane {
                 this.change_selected(|drawing, ids| drawing.bundle(ids, &id), cx);
             };
             _ => Unbundle => |this, _window, cx| this.change_selected(Drawing::unbundle, cx);
-            _ => All => |this, _window, cx| {
+            _ => SelectAll => |this, _window, cx| if this.is_free(cx) {
                 let all = this.drawing.things().filter(|thing| thing.holder().is_none() && !thing.is_locked());
                 this.selected = all.map(|thing| thing.id().to_owned()).collect();
                 cx.notify();
@@ -1119,9 +1124,9 @@ impl Render for BoardPane {
             _ => Larger => |this, _window, cx| this.zoom(1.25, cx);
             _ => Smaller => |this, _window, cx| this.zoom(0.8, cx);
             _ => RealSize => |this, _window, cx| this.zoom(1. / this.now().scale, cx);
-            _ => Copy => |this, _window, cx| this.copy(false, cx);
-            _ => Cut => |this, _window, cx| this.copy(true, cx);
-            _ => Paste => |this, window, cx| this.paste(window, cx);
+            _ => Copy => |this, _window, cx| if this.is_free(cx) { this.copy(false, cx) };
+            _ => Cut => |this, _window, cx| if this.is_free(cx) { this.copy(true, cx) };
+            _ => Paste => |this, window, cx| if this.is_free(cx) { this.paste(window, cx) };
             _ => Next => |this, window, cx| this.step(false, window, cx);
             _ => Before => |this, window, cx| this.step(true, window, cx);
         );
@@ -1218,7 +1223,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-c", Copy, here),
         KeyBinding::new("cmd-x", Cut, here),
         KeyBinding::new("cmd-v", Paste, here),
-        KeyBinding::new("cmd-a", All, here),
+        KeyBinding::new("cmd-a", SelectAll, here),
         KeyBinding::new("cmd-d", Copies, here),
         KeyBinding::new("cmd-g", Bundle, here),
         KeyBinding::new("shift-cmd-g", Unbundle, here),

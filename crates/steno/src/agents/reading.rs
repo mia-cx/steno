@@ -229,12 +229,22 @@ impl Reading {
         let change: steno_board::Change =
             serde_json::from_value(change).map_err(|error| format!("That is no change of a board: {error}."))?;
         // When somebody changed the board meanwhile, it is worked out again on the new one. So the agent hears what came of it.
+        // Its names stay about the first one.
+        let mut seen: Option<Board> = None;
         for _ in 0..TRIES {
             let (page, _) = self.open(call, gone)?;
             let (paper, before, session) = self.board(&page, name)?;
             // On the copy that the agent sees, so all that it hears is about its own words and about stand-ins.
             let mut after = before.clone();
-            let outcome = after.change(Agent::Asked, change.clone());
+            let outcome = match &seen {
+                None => after.change(Agent::Asked, change.clone()),
+                Some(seen) => after.change_since(seen, change.clone()).map_err(|touched| {
+                    let touched = touched.join(". ");
+                    format!(
+                        "Somebody changed this board just now, so nothing was done. {touched}. Read it and try again."
+                    )
+                })?,
+            };
             let words = |board: &Board, id: &str| board.words(id).to_owned();
             let things = after.drawing().things().filter(|thing| thing.holder().is_none());
             let is_new = |id: &String| before.drawing().thing(id).is_none() || words(&before, id) != words(&after, id);
@@ -257,6 +267,7 @@ impl Reading {
                     Ok(()) => {}
                     Err(NotDrawn::Because(why)) => return Err(why),
                     Err(NotDrawn::IsOlder) => {
+                        seen.get_or_insert(before);
                         thread::sleep(A_MOMENT);
                         continue;
                     }

@@ -393,7 +393,11 @@ impl<P: Parts> Desk<P> {
         // has the sound of a Call to look after.
         if let Sheet::Board(board) = &mut paper.sheet {
             for (id, image) in board.take_files() {
-                self.keep(call, format!("image {id}"), move |store| store.save_image(call, &id, &image.to_string()));
+                let what = format!("image {id}");
+                // One that waits for the disk keeps its place, or a board would be there before its image.
+                if !self.late.iter().any(|late| (late.call, &late.what) == (call, &what)) {
+                    self.keep(call, what, move |store| store.save_image(call, &id, &image.to_string()));
+                }
             }
         }
         let artifact = Artifact { name: paper.name.clone(), content: paper.sheet.settled().into_bytes() };

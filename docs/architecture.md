@@ -64,7 +64,7 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 ## Whiteboards
 
 - The owner and a model change the same board, and neither waits for the other. So a change never travels as a whole board. It only says which things are different, with how they were. Undo gives way to whatever is newer.
-- Every change of a board gives it a new number. An agent's change only counts on the number that it was worked out on. On another one it is worked out again, a few times at most, so ids never meet and the agent hears what really happened.
+- Every change of a board gives it a new number. An agent's change only counts on the number that it was worked out on. On another one it is worked out again, a few times at most, so ids never meet and the agent hears what really happened. Its names stay about the board that it saw first. When somebody changed what it names, nothing happens and the agent hears what is different.
 - Every letter is saved at once, but a text only counts as changed when the owner is done with it. Until then a model, an agent and the file in the folder have the text from before. This begins with the keyboard in the text and ends when the owner is done, and nothing else on the board ends it. It is the same for a document while its editor is open.
 - When the window closes or Steno quits, the Engine hears the end of a text before it lets go of the Call. After a crash the next start ends it, before anybody reads it.
 - What the owner holds with the mouse is theirs until they let go. The window tells the Engine, and puts what the hand does on top of every board that comes from there.

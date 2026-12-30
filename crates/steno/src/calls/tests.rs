@@ -733,22 +733,27 @@ fn an_agent_hears_what_really_happened_on_a_board_that_changed_meanwhile() {
     let mut room = Room::new();
     let call = with_plan(&mut room);
     let agent = AsAgent::new(&room, &[]);
-    let change = json!({ "boxes": [{ "id": "x", "text": "Pond" }], "remove": ["b"] });
+    let change = json!({ "boxes": [{ "id": "b1", "text": "Pond" }, { "id": "a", "color": "red" }] });
     let mut count = 0;
     let said = agent.change_while(&mut room, call, change, |room| {
         count += 1;
         if count == 1 {
-            // Takes the name that the agent's box was about to get, and what the agent wants to remove.
-            draw(room, call, |board| {
-                draw_box(board, "b1", "Shed", 0.);
-                board.delete(&["b".into()]);
-            });
+            // Takes the name that the agent has for its own box.
+            draw(room, call, |board| draw_box(board, "b1", "Shed", 0.));
         }
     });
     let (said, now) = (said.unwrap(), drawing(&room));
     assert_eq!((now.words("b1"), now.words("b2")), ("Shed", "Pond"), "both are there");
-    assert!(said.contains("x is b2 now.") && said.contains("Not done"), "{said}");
+    assert!(said.contains("b1 is b2 now."), "{said}");
     assert_eq!(count, 2);
+
+    // Somebody changed just what the agent wants to change, so it has to look first.
+    let change = json!({ "boxes": [{ "id": "b1", "text": "Barn" }, { "id": "y", "text": "Lilies" }] });
+    let said = agent.change_while(&mut room, call, change, |room| {
+        draw(room, call, |board| board.write("b1", "Our shed"));
+    });
+    assert!(said.unwrap_err().contains("b1 says \"Our shed\" now"));
+    assert!(drawing(&room).words("b1") == "Our shed" && drawing(&room).find("Lilies").is_none());
 
     // Somebody who never stops wins, and the agent hears that.
     let change = json!({ "boxes": [{ "id": "y", "text": "Lilies" }] });
@@ -2160,6 +2165,28 @@ fn an_image_is_in_the_store_once_and_goes_with_the_last_board_that_has_it() {
     assert!(store(&room).image(call, &file).unwrap().is_some());
     room.wish(Wish::Close(call));
     assert_eq!(store(&room).image(call, &file).unwrap(), None);
+}
+
+/// The same photo comes on two boards while the disk is full.
+#[test]
+fn no_board_is_stored_before_its_image() {
+    let (disk, mut room, call) = on_a_small_disk();
+    let names = ["the plan", "the pond"].map(|asked| {
+        room.wish(Wish::Board(call, asked.into()));
+        format!("{asked}.excalidraw")
+    });
+    disk.fill();
+    let mut after = steno_board::Drawing::default();
+    after.draw_image("photo", "a pond", &photo(1, 3_000_000), [40., 30.], [0., 0.]).unwrap();
+    let step = Step::between(&steno_board::Drawing::default(), &after);
+    names.iter().for_each(|name| room.wish(Wish::EditBoard(call, name.clone(), step.clone().into())));
+    let late = &room.calls.as_ref().unwrap().desk.late;
+    let waits: Vec<_> = late.iter().map(|late| late.what.split(' ').next().unwrap()).collect();
+    assert_eq!(waits, ["image", "document", "document", "file"]);
+    disk.make_room();
+    room.wait(seconds(5));
+    let store = &room.calls.as_ref().unwrap().desk.store;
+    assert!(store.image(call, drawing(&room).file_ids().next().unwrap()).unwrap().is_some());
 }
 
 #[test]

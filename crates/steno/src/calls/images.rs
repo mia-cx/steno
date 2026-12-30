@@ -22,6 +22,7 @@ impl Images {
         let read = |id: &str| serde_json::from_str::<Value>(&store.image(call, id).ok()??).ok();
         let images: Vec<_> = drawing
             .missing_files()
+            .into_iter()
             .filter(|id| only.is_none_or(|only| only == *id))
             .filter_map(read)
             .map(Arc::new)
