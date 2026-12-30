@@ -4,7 +4,7 @@ use std::{fs, io, path::Path, thread, time::Duration};
 
 use rusqlite::{OptionalExtension, params};
 
-use crate::{CallId, Result, Store};
+use crate::{CallId, Result, Store, folder::Naming};
 
 /// A program that opened the file before Steno wrote it can still write into the old one for a moment.
 const LAST_WORDS: Duration = Duration::from_millis(if cfg!(debug_assertions) { 20 } else { 100 });
@@ -74,8 +74,8 @@ impl Store {
         }
         let sql = "UPDATE board_files SET known = ?3, next = ?4 WHERE call = ?1 AND name = ?2";
         self.db.execute(sql, params![call.0, name, known, content])?;
-        if !self.replace_file(&path, there.as_deref(), content)? {
-            // Somebody was faster by a hair. The next look finds what they did.
+        if !self.replace_file(&path, there.as_deref(), content, is_wanted)? {
+            // Somebody was faster by a hair. The next look finds what they did, or that nobody wants it.
             return Ok(Exchange::Unreadable);
         }
         self.took_board(call, name, content)?;
@@ -111,7 +111,7 @@ impl Store {
             // Before the file is there, so that it isn't somebody else's after a crash.
             let sql = "INSERT INTO board_files (call, name, file, known, next) VALUES (?1, ?2, ?3, ?4, ?4)";
             self.db.execute(sql, params![call.0, name, file, content])?;
-            match self.replace_file(&path, None, content) {
+            match self.replace_file(&path, None, content, &is_wanted) {
                 Ok(true) => return Ok(Exchange::Same),
                 result => {
                     let sql = "DELETE FROM board_files WHERE call = ?1 AND name = ?2";
@@ -124,14 +124,22 @@ impl Store {
     }
 
     /// Writes a file in place of one that holds `expected`, or a new one. Gives `false`, and changes nothing, when it holds
-    /// something else by then.
-    fn replace_file(&self, path: &Path, expected: Option<&str>, content: &str) -> Result<bool> {
+    /// something else by then or isn't wanted any more.
+    fn replace_file(
+        &self,
+        path: &Path,
+        expected: Option<&str>,
+        content: &str,
+        is_wanted: impl Fn() -> bool,
+    ) -> Result<bool> {
         let write = |file: &mut fs::File| Ok(io::Write::write_all(file, content.as_bytes())?);
-        let Some(expected) = expected else { return self.write_file(path, false, write) };
+        let Some(expected) = expected else {
+            return Ok(matches!(self.write_file(path, false, is_wanted, write)?, Naming::Done));
+        };
         self.swap_file(path, write, |other| {
             // Both files are there now, and nobody can take away what this one gets.
             thread::sleep(LAST_WORDS);
-            fs::read(other).is_ok_and(|there| there == expected.as_bytes())
+            is_wanted() && fs::read(other).is_ok_and(|there| there == expected.as_bytes())
         })
     }
 }
@@ -141,25 +149,13 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
-    use crate::{Error, KeyStore};
-
-    struct Key;
-
-    impl KeyStore for Key {
-        fn read(&self, _: &str) -> Result<Vec<u8>> {
-            Err(Error::KeyMissing)
-        }
-
-        fn write(&self, _: &str, _: &[u8]) -> Result<()> {
-            Ok(())
-        }
-    }
+    use crate::folder::tests::Keys;
 
     /// Between the last look and the write there is always a moment.
     #[test]
     fn what_somebody_writes_right_after_the_last_look_comes_back() {
         let folder = tempfile::tempdir().unwrap();
-        let store = Store::open(&folder.path().join("store"), &Key).unwrap();
+        let store = Store::open(&folder.path().join("store"), &Keys::default()).unwrap();
         let path = folder.path().join("a.canvas");
         for theirs in ["{mine}", "{other}"] {
             fs::write(&path, "{known}").unwrap();

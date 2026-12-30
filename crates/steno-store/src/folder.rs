@@ -368,13 +368,13 @@ fn unfinished_files(db: &Connection) -> Result<Vec<String>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::KeyStore;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[derive(Default)]
-    struct Keys(Mutex<Option<Vec<u8>>>);
+    pub(crate) struct Keys(Mutex<Option<Vec<u8>>>);
 
     impl KeyStore for Keys {
         fn read(&self, _: &str) -> Result<Vec<u8>> {
