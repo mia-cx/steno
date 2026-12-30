@@ -513,36 +513,38 @@ impl<P: Parts> Tabs<P> {
     fn write(&mut self, now: Duration) {
         let time = self.parts.time();
         while let Some(key) = self.pressed.pop_front() {
-            let is_there = key.number == self.turn && self.around.is_some() && !self.is_hidden;
-            let is_for_this = is_there && self.tab.suggestion().is_some_and(|left| left.starts_with(&key.text));
-            let left = self.tab.focus().filter(|_| is_for_this);
-            let Some(old) = left.map(|focus| focus.field.clone()) else {
+            let is_for_this = key.number == self.turn && self.around.is_some() && !self.is_hidden;
+            let focus = self.tab.focus().filter(|_| is_for_this && !key.text.is_empty());
+            let Some((field, old)) = focus.map(|focus| (focus.id.clone(), focus.field.clone())) else {
                 self.parts.give_back(key);
                 continue;
             };
             // A write uses the place up, and the look after it brings the next one.
-            if self.spot.is_none() {
-                return self.pressed.push_front(key);
-            }
-            let taken = self.tab.take_shown(&key.text, key.take == Take::All, time);
-            let (taken, place) = taken.zip(self.spot.take()).expect("there is a suggestion and a place");
+            let Some(place) = self.spot.take() else { return self.pressed.push_front(key) };
+            let Some(taken) = self.tab.take_shown(&key.text, key.take == Take::All, time) else {
+                // A key before it took those words. It was pressed for them, and a Tab that comes now would go to another
+                // field, so nobody gets it.
+                self.spot = Some(place);
+                continue;
+            };
             self.waits_until = Some(now + HANGS);
             // Somebody quick pressed the next one while this word still showed.
-            for key in &mut self.pressed {
-                if let Some(rest) = key.text.strip_prefix(&taken.text) {
+            self.pressed.retain_mut(|key| match key.text.strip_prefix(&taken.text) {
+                Some(rest) => {
                     key.text = rest.into();
+                    !key.text.is_empty()
                 }
-            }
-            let focus = self.tab.focus().expect("a field");
-            let texts = [old, focus.field.clone()];
-            self.writing = Some(Writing { field: focus.id.clone(), texts });
+                None => true,
+            });
+            let new = self.tab.focus().map_or_else(|| old.clone(), |focus| focus.field.clone());
+            self.writing = Some(Writing { field, texts: [old, new] });
             self.parts.write(taken.text, place, key);
             self.take(Step { ask: taken.ask, learned: Vec::new() }, now);
         }
     }
 
     fn written(&mut self, result: Insertion, key: KeyPress) {
-        let writing = self.writing.take().expect("one write at a time");
+        let Some(writing) = self.writing.take() else { return };
         if result != Insertion::Confirmed {
             self.turn += 1;
         }

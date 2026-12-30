@@ -141,6 +141,8 @@ pub struct Fake {
     /// Looks and writes wait until the test lets them go on.
     pub is_slow: bool,
     pub wants_look: bool,
+    /// What the model says next. It has a pace of its own.
+    pub words: VecDeque<Input<(App, Paper)>>,
     pub on_its_way: Option<(String, (App, Paper), KeyPress)>,
     /// The write that is on its way lost its permission.
     pub is_off: bool,
@@ -251,7 +253,8 @@ impl Parts for Fake {
                 // Word by word, so a suggestion can get longer while somebody looks at it.
                 let pieces = ["leaf", "tree", "root"].map(|kind| Some(format!(" {kind}{word}")));
                 let pieces = pieces.into_iter().filter(|_| ask != READY).chain([None]);
-                self.answers.extend(pieces.map(|piece| Input::Answer { ask, piece }));
+                let pieces = pieces.map(|piece| Input::Answer { ask, piece });
+                if self.is_slow { self.words.extend(pieces) } else { self.answers.extend(pieces) }
             }
             Model::Hangs => {}
             Model::Real(thinker) => thinker.ask(ask, model, prompt, most),
@@ -343,6 +346,7 @@ impl Desk {
             result: Insertion::Confirmed,
             is_slow: false,
             wants_look: false,
+            words: VecDeque::new(),
             on_its_way: None,
             is_off: false,
             written: Vec::new(),
