@@ -19,6 +19,11 @@ use gpui_kit::{
     *,
 };
 use objc2::MainThreadMarker;
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    path::Path,
+};
 
 pub struct PaperPane {
     steno: Steno,
@@ -86,7 +91,8 @@ impl PaperPane {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = path.await else { return };
             // Not inside an update, because macOS lets other events in while it does this.
-            let is_saved = MainThreadMarker::new().is_some_and(|mtm| steno_mac::pdf::save(&html, &path, mtm));
+            let pdf = MainThreadMarker::new().and_then(|mtm| steno_mac::pdf::make(&html, mtm));
+            let is_saved = pdf.is_some_and(|pdf| put(&path, &pdf).is_ok());
             let _ = this.update(cx, |this, cx| {
                 this.has_no_pdf = !is_saved;
                 cx.notify();
@@ -126,6 +132,20 @@ impl PaperPane {
                 })
         })
     }
+}
+
+/// Writes it beside the old file, which then makes room for it. So a full disk costs nothing.
+fn put(path: &Path, content: &[u8]) -> io::Result<()> {
+    let beside = path.with_file_name(format!(".steno-{}.pdf", std::process::id()));
+    let written = File::create(&beside).and_then(|mut file| {
+        file.write_all(content)?;
+        file.sync_all()
+    });
+    let result = written.and_then(|()| fs::rename(&beside, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&beside);
+    }
+    result
 }
 
 /// Pictures stay out, because loading one would tell its server something.
@@ -180,7 +200,7 @@ impl Render for PaperPane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Running, call_window::tests::screen};
+    use crate::{Running, call_window::tests::screen, made_up::Disk};
     use core::prelude::v1::test;
 
     #[gpui_kit::test]
@@ -197,6 +217,20 @@ mod tests {
                 assert!(pane.for_paper(cx).contains("Bring <em>gloves</em>"), "{}", pane.for_paper(cx));
             });
         });
+    }
+
+    #[test]
+    fn a_file_that_does_not_fit_costs_nothing() {
+        let disk = Disk::new();
+        let path = disk.path().join("plan.pdf");
+        put(&path, b"the first").unwrap();
+        put(&path, b"the second").unwrap();
+        disk.fill();
+        assert!(put(&path, &[1; 1 << 20]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"the second");
+        let names = || fs::read_dir(disk.path()).unwrap().map(|entry| entry.unwrap().file_name());
+        let ours: Vec<_> = names().filter(|name| name.to_string_lossy().contains("pdf")).collect();
+        assert_eq!(ours, ["plan.pdf"], "nothing else is left");
     }
 
     /// macOS loads whatever this names, so it may name nothing.

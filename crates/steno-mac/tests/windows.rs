@@ -1263,10 +1263,10 @@ fn pdf() {
         (1..=count).map(|number| format!("<li>Bed {number} is für die Tulpen 🌷</li>")).collect()
     };
     let html = format!("<h1>The garden</h1><p><b>Hi</b> Sam,</p><ul>{}</ul>", list(120));
-    let is_saved = steno_mac::pdf::save(&html, &path, main_thread());
+    let file = steno_mac::pdf::make(&html, main_thread()).unwrap_or_default();
+    std::fs::write(&path, &file).expect("a place for the test");
     let text = pages(&path);
-    check("a document becomes a file of several pages", is_saved && text.len() > 1, text.len());
-    let file = std::fs::read(&path).unwrap_or_default();
+    check("a document becomes a file of several pages", text.len() > 1, text.len());
     let fonts: Vec<_> = String::from_utf8_lossy(&file)
         .split("/BaseFont /")
         .skip(1)
@@ -1284,10 +1284,8 @@ fn pdf() {
         first.len(),
     );
     check("and the last ones on the last", last.contains("Bed 120 is für die Tulpen"), last.len());
-    let is_saved = steno_mac::pdf::save(&list(20_000), &path, main_thread());
-    check("one that would take seconds is refused", !is_saved, is_saved);
-    let is_saved = steno_mac::pdf::save(&html, std::path::Path::new("/nowhere/at/all.pdf"), main_thread());
-    check("a place that isn't there says so", !is_saved, is_saved);
+    let long = steno_mac::pdf::make(&list(20_000), main_thread());
+    check("one that would take seconds is refused", long.is_none(), long.is_some());
     if std::env::var_os("STENO_KEEP_PDF").is_none() {
         let _ = std::fs::remove_file(&path);
     } else {

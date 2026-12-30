@@ -989,7 +989,7 @@ impl<W: World> Engine<W> {
         if let Some(store) = for_calls.filter(|_| !self.has_calls) {
             let settings = self.settings_for_calls();
             self.call_settings = Some(settings.clone());
-            self.world.start_calls(store, settings, calls::mac::servers(&self.state.server));
+            self.world.start_calls(store, settings);
             self.has_calls = true;
         }
         if self.tab_settings.is_none()
@@ -1065,6 +1065,7 @@ impl<W: World> Engine<W> {
             cleans: state.model_trouble.is_none(),
             reminds: state.is_on(Switch::RemindInCall),
             notes,
+            servers: calls::mac::servers(&state.server),
             drafts: state.drafts.map(|service| match service {
                 Service::ClaudeCode => TextModel::ClaudeCode,
                 Service::Codex => TextModel::Codex,

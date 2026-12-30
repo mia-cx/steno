@@ -62,6 +62,7 @@ pub struct Fake {
     streams: BTreeMap<u64, Stream>,
     /// Everything that a text model got to see.
     pub asked: Vec<String>,
+    pub servers: Vec<String>,
     pub updates: Vec<Update>,
     pub now: Option<Now>,
 }
@@ -241,6 +242,10 @@ impl Parts for Fake {
 
     fn stop(&mut self, _: u64) {}
 
+    fn use_servers(&mut self, servers: Vec<String>) {
+        self.servers = servers;
+    }
+
     fn pressure(&self) -> Pressure {
         self.pressure
     }
@@ -375,6 +380,7 @@ impl Room {
             recording: (0, 0),
             streams: BTreeMap::new(),
             asked: Vec::new(),
+            servers: Vec::new(),
             updates: Vec::new(),
             now: None,
         };

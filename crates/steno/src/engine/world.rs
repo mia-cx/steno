@@ -62,8 +62,8 @@ pub trait World {
     fn download(&mut self, number: u64, package: Package, folder: PathBuf);
     fn stop_download(&mut self);
 
-    /// Starts the Engine of Calls with a store of its own. The llama servers in `servers` may be used.
-    fn start_calls(&mut self, store: Store, settings: calls::Settings, servers: Vec<String>);
+    /// Starts the Engine of Calls with a store of its own.
+    fn start_calls(&mut self, store: Store, settings: calls::Settings);
     fn tell_calls(&mut self, input: calls::Input);
     /// Starts the Engine of Tab with a store of its own.
     fn start_tabs(&mut self, store: Store, settings: tab::Settings);

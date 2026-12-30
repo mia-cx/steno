@@ -114,7 +114,9 @@ impl Whiteboard {
                 self.removed.push(text);
             }
         }
-        self.is_emptied = new.nodes.is_empty() && (self.is_emptied || !old.nodes.is_empty());
+        // A board with nothing but blank boxes was empty already.
+        let had_words = old.nodes.iter().any(|node| !words(&before(&node.id)).is_empty());
+        self.is_emptied = new.nodes.is_empty() && (self.is_emptied || had_words);
 
         for (id, text) in new.texts() {
             match old.words_of(id).map(str::to_owned).or_else(|| self.gone.remove(id)) {

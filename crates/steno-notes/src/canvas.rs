@@ -366,14 +366,17 @@ impl Rect {
 /// How high a box has to be for its text.
 pub(crate) fn height(text: &str) -> i64 {
     let width = |word: &str| word.chars().map(|char| if char >= '\u{2e80}' { 2 } else { 1 }).sum::<usize>();
-    let (mut lines, mut used) = (1, 0);
-    for word in text.split_whitespace().map(width) {
-        if used > 0 && used + 1 + word > LETTERS {
-            (lines, used) = (lines + 1, 0);
+    let lines = text.split('\n').map(|line| {
+        let (mut lines, mut used) = (1, 0);
+        for word in line.split_whitespace().map(width) {
+            if used > 0 && used + 1 + word > LETTERS {
+                (lines, used) = (lines + 1, 0);
+            }
+            used += word + usize::from(used > 0);
+            // A word that is too long goes on.
+            (lines, used) = (lines + used.saturating_sub(1) / LETTERS, used.saturating_sub(1) % LETTERS + 1);
         }
-        used += word + usize::from(used > 0);
-        // A word that is too long goes on.
-        (lines, used) = (lines + used.saturating_sub(1) / LETTERS, used.saturating_sub(1) % LETTERS + 1);
-    }
-    LINE * lines as i64 + 36
+        lines
+    });
+    LINE * lines.sum::<usize>() as i64 + 36
 }

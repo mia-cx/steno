@@ -501,6 +501,17 @@ fn the_mouse_moves_boxes_and_draws_arrows(cx: &mut TestAppContext) {
     shown.step(cx, |window, cx| window.drag(handle, pond.center(), cx));
     assert_eq!(on_board(&shown, cx).len(), count + 1);
     assert!(shown.has("Arrow from Tap in the kitchen to Pond waits until next year", cx));
+    // A new box that stays blank goes, also when they drew an arrow somewhere else meanwhile.
+    shown.press("cmd-z", cx);
+    assert_eq!(on_board(&shown, cx).len(), count);
+    shown.tab_to("Add Box", cx);
+    shown.press("enter", cx);
+    shown.step(cx, |window, cx| window.input("  ", cx));
+    shown.step(cx, |window, cx| window.drag(handle, pond.center(), cx));
+    assert_eq!(on_board(&shown, cx).len(), count + 2);
+    shown.press("escape", cx);
+    assert!(shown.has("Arrow from Tap in the kitchen to Pond waits until next year", cx));
+    assert_eq!(on_board(&shown, cx).len(), count + 1);
     // Beside every box, nothing comes of it.
     let far = shown.step(cx, |window, _| window.find("board").bounds()).origin + point(px(3.), px(3.));
     shown.step(cx, |window, cx| window.drag(handle, far, cx));

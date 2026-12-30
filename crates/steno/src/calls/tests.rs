@@ -926,6 +926,14 @@ fn a_setting_that_changes_during_an_answer_loses_no_detail() {
 }
 
 #[test]
+fn another_server_counts_at_once() {
+    let mut room = Room::new();
+    let settings = Settings { servers: vec!["http://127.0.0.1:7000".into()], ..room.settings.clone() };
+    room.send(Input::Settings(Box::new(settings)));
+    assert_eq!(room.fake().servers, ["http://127.0.0.1:7000"]);
+}
+
+#[test]
 fn a_call_that_had_to_wait_in_the_middle_of_a_word_still_ends() {
     let mut room = Room::new();
     room.wish(teams());

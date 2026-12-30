@@ -200,7 +200,9 @@ impl History {
 }
 
 fn kept(before: &str) -> String {
-    tail(before.rsplit('\n').next().unwrap_or_default(), BEFORE_KEPT).into()
+    /// Everything that Unicode knows as the end of a line.
+    const ENDS: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+    tail(before.rsplit(ENDS).next().unwrap_or_default(), BEFORE_KEPT).into()
 }
 
 pub(crate) fn passage(how: How, before: &str, text: &str, place: &Place, now: Time) -> Passage {

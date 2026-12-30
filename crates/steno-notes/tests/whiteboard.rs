@@ -279,6 +279,14 @@ fn what_the_owner_did_stays() {
 }
 
 #[test]
+fn a_box_is_high_enough_for_every_line() {
+    let heights = ["one", "one two", "one\ntwo", "one\n\ntwo\n"].map(Whiteboard::height);
+    assert_eq!(heights, [60, 60, 84, 132]);
+    let long = "a text that needs more than one line";
+    assert_eq!(Whiteboard::height(&format!("{long}\n{long}")), Whiteboard::height(long) * 2 - 36);
+}
+
+#[test]
 fn an_arrow_that_the_owner_deleted_stays_away() {
     let (turns, notes) = (turns(&TALK), Notes::default());
     let mut board = shop(&turns);
@@ -468,8 +476,12 @@ fn a_group_that_the_owner_deleted_stays_away() {
 fn a_broken_answer_changes_nothing_and_an_emptied_board_stays_empty() {
     let (turns, notes) = (turns(&TALK), Notes::default());
     let mut board = Whiteboard::new("the shop");
-    // Before anything is there, there is nothing to empty.
-    board.edit(r#"{"nodes": [], "edges": []}"#, None).unwrap();
+    // Before anything is there, there is nothing to empty. A box without a word is nothing.
+    let nothing = r#"{"nodes": [], "edges": []}"#;
+    let blank = json!({ "id": "a", "type": "text", "text": " ", "x": 0, "y": 0, "width": 260, "height": 60 });
+    for file in [nothing.to_owned(), json!({ "nodes": [blank], "edges": [] }).to_string(), nothing.to_owned()] {
+        board.edit(&file, None).unwrap();
+    }
     let request = board.next(&call(&turns), &notes).unwrap();
     assert_eq!(board.take(&request, ""), Err(Error::Broken));
     let shorter = board.next(&call(&turns), &notes).unwrap();

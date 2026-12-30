@@ -64,7 +64,6 @@ pub struct Links {
 }
 
 impl Mac {
-    /// `servers` are the llama servers to look at before Steno starts its own.
     pub fn new(links: Links, servers: Vec<String>) -> Self {
         let Links { inbox, engine, window, models, speech, texts, older, log } = links;
         let thinker = Thinker::new(texts, servers, log, inbox.clone());
@@ -228,6 +227,10 @@ impl Parts for Mac {
         }
     }
 
+    fn use_servers(&mut self, servers: Vec<String>) {
+        self.thinker.local = local(&self.thinker.texts, servers);
+    }
+
     fn pressure(&self) -> Pressure {
         pressure()
     }
@@ -270,6 +273,10 @@ pub fn pressure() -> Pressure {
     }
 }
 
+fn local(texts: &Arc<Texts>, servers: Vec<String>) -> Local {
+    Local::new(texts.clone(), TOKENS as u32, servers, IDLE)
+}
+
 /// Asks text models, on threads of its own.
 struct Thinker {
     texts: Arc<Texts>,
@@ -281,7 +288,7 @@ struct Thinker {
 
 impl Thinker {
     fn new(texts: Arc<Texts>, servers: Vec<String>, log: Log, inbox: Sender<Input>) -> Self {
-        let local = Local::new(texts.clone(), TOKENS as u32, servers, IDLE);
+        let local = local(&texts, servers);
         Self { texts, local, asked: HashMap::new(), log: Arc::new(log), inbox }
     }
 

@@ -75,6 +75,11 @@ impl Step {
         self.nodes.is_empty() && self.edges.is_empty()
     }
 
+    /// Whether it makes the box with this id.
+    pub fn adds(&self, id: &str) -> bool {
+        self.nodes.iter().any(|piece| piece.before.is_none() && piece.id() == id)
+    }
+
     /// Takes this back, or does it again after that. What changed since stays.
     pub fn undone(self) -> Self {
         let turn = |pieces: Vec<Piece>| {
