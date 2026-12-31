@@ -2349,10 +2349,9 @@ fn a_folder_that_is_gone_is_said_and_one_that_is_taken_away_is_not_read_any_more
     room.think();
     assert!(room.seen.as_ref().unwrap().papers[3].sheet.text().contains("friday"));
 
-    // Made again without a folder, a draft has nothing to say about one.
-    room.fake().thinks = true;
-    let name = room.seen.as_ref().unwrap().papers[1].name.clone();
-    room.wish(Wish::DraftAgain(call, name));
+    // The last pass has no folder any more, so no draft has anything to say about one.
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
     assert!(room.seen.as_ref().unwrap().papers.iter().all(|paper| !paper.misses_project));
     room.restart();
     assert_eq!(room.page(call).project, None);
