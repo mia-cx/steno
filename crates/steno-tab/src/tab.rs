@@ -87,7 +87,7 @@ pub struct Taken {
 /// Follows the field that has the cursor.
 #[derive(Debug, Default)]
 pub struct Tab {
-    /// What suggests the owner's own words, before the model is asked.
+    /// What finishes the owner's own words, before the model is asked.
     pub words: WordModel,
     /// Set this when the system gives Steno no keys in this app. Reads then tell what was typed, and [`Tab::key`]
     /// isn't needed.
@@ -501,7 +501,9 @@ impl Tab {
         if before.chars().filter(|character| !character.is_whitespace()).nth(LEAST_LETTERS - 1).is_none() {
             return;
         }
-        if let Some(text) = self.words.complete(&before, &focus.place, now) {
+        // A word that goes on behind the cursor is there already.
+        let is_open = !focus.field.after.starts_with(char::is_alphanumeric);
+        if let Some(text) = is_open.then(|| self.words.complete(&before, &focus.place, now)).flatten() {
             self.current = Some(Suggestion { id: 0, before, text, finished: true, learned: false });
             return;
         }
