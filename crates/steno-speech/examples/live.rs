@@ -37,7 +37,7 @@ fn main() -> Result<()> {
     let samples = read(Path::new(sound))?;
     let get = |file: ModelFile| {
         let percent = |bytes| {
-            eprint!("\r{} {}%", file.name, bytes * 100 / file.bytes);
+            eprint!("\r{} {}%", file.name(), bytes * 100 / file.bytes);
             ControlFlow::Continue(())
         };
         download(&file, Path::new(folder), percent)

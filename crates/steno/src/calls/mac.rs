@@ -86,7 +86,7 @@ impl Mac {
     }
 
     fn file(&self, file: &ModelFile) -> PathBuf {
-        self.models.join(file.name)
+        self.models.join(file.name())
     }
 }
 

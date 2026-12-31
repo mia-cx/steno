@@ -24,7 +24,7 @@ fn killing_the_helper_loses_no_words_in_either_language() {
     let mut sound = speak("Samantha", "Good morning, we are going to talk about the new project.");
     sound.extend(speak("Xander", "Wij hebben gisteren vastgesteld dat de planning niet meer klopt."));
     sound.extend(speak("Samantha", "That means we have to move the deadline by two weeks."));
-    let company = Company::Alone { voice: models.join(ModelFile::VOICE.name) };
+    let company = Company::Alone { voice: models.join(ModelFile::VOICE.name()) };
 
     let undisturbed = listen(&models, company.clone(), &sound, None);
     for word in ["morning", "project", "hebben", "gisteren", "planning", "That means", "deadline"] {
@@ -40,7 +40,7 @@ fn several_people_are_heard_to_the_end() {
     let mut sound = speak("Samantha", "Shall we start with the garden?");
     sound.extend(speak("Daniel", "Yes, I looked at the budget yesterday."));
     sound.truncate(sound.len() / 1_600 * 1_600);
-    let company = Company::Several { speakers: models.join(ModelFile::SPEAKERS.name) };
+    let company = Company::Several { speakers: models.join(ModelFile::SPEAKERS.name()) };
     let text = listen(&models, company, &sound, None);
     assert!(text.contains("garden") && text.contains("yesterday"));
 }
@@ -55,7 +55,7 @@ fn a_whole_recording_becomes_words() {
     let (sender, events) = channel();
     let helper = Helper::new(env!("CARGO_BIN_EXE_steno-speech-helper").into());
     let client = Client::start(helper, |_, _, _| unreachable!(), move |event| drop(sender.send(event)));
-    let words = models.join(ModelFile::WORDS.name);
+    let words = models.join(ModelFile::WORDS.name());
     client.load(words.clone());
     let recording = client.transcribe(SOURCE, words, Some("en".into()), Vec::new(), sound);
     let tokens = events.iter().find_map(|event| match event {
@@ -77,11 +77,11 @@ fn moments_are_the_same_in_pieces_of_any_size() {
     let sentences = ["Good morning.", "Shall we start?", "I looked at the budget.", "That is fine."];
     let sound: Vec<f32> = sentences.into_iter().flat_map(|text| speak("Samantha", text)).collect();
     let settings = Settings {
-        words: models.join(ModelFile::WORDS.name),
+        words: models.join(ModelFile::WORDS.name()),
         delay: Delay::Long,
         language: Some("en".into()),
         terms: Vec::new(),
-        company: Company::Alone { voice: models.join(ModelFile::VOICE.name) },
+        company: Company::Alone { voice: models.join(ModelFile::VOICE.name()) },
     };
     // The words, and after every half second up to where they are certain. A voice that waits for its words holds that.
     let hear = |piece: usize| {
@@ -107,7 +107,7 @@ fn listen(models: &Path, company: Company, sound: &[f32], kill_at: Option<usize>
     let (sender, events) = channel();
     let helper = Helper::new(env!("CARGO_BIN_EXE_steno-speech-helper").into());
     let client = Client::start(helper, |_, _, _| unreachable!(), move |event| drop(sender.send(event)));
-    let words = models.join(ModelFile::WORDS.name);
+    let words = models.join(ModelFile::WORDS.name());
     let settings = Settings { words, delay: Delay::Long, language: None, terms: Vec::new(), company };
     let job = client.listen(SOURCE, settings, 0, 0);
     let (before, after) = sound.split_at(kill_at.unwrap_or(0));
@@ -143,9 +143,9 @@ fn hear(events: &Receiver<Event>, turns: &mut Turns, transcript: &mut Transcript
 fn models(needed: &[ModelFile]) -> Option<PathBuf> {
     let folder = std::env::var_os("STENO_MODELS").unwrap_or("/Volumes/Daedalus/steno-scratch/models/gguf".into());
     let folder = PathBuf::from(folder);
-    let missing = needed.iter().find(|file| !folder.join(file.name).exists());
+    let missing = needed.iter().find(|file| !folder.join(file.name()).exists());
     if let Some(file) = missing {
-        eprintln!("SKIPPED: {} isn't in {}", file.name, folder.display());
+        eprintln!("SKIPPED: {} isn't in {}", file.name(), folder.display());
         return None;
     }
     if !Path::new("/usr/bin/say").exists() {
