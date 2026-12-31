@@ -4,14 +4,23 @@
 //! evaluate <gguf> <adapter or -> <texts.json> <how many texts to know> <what Tab uses> <how many texts to write>
 //!
 //! What Tab uses, as letters: `s` the starter examples of the first day, `e` examples and a description from earlier
-//! writing, `w` the word model, and `-` nothing but the text itself. It prints one line of JSON.
+//! writing, `w` the word model, and `-` nothing but the text itself. Or the parts of `e` alone: `r` what was written
+//! last, `v` the description, and `m` texts about the same subject by Apple's embeddings, from `meaning.swift` as the
+//! program in `MEANING`. `k` is `m` that chooses after three words and then every eight, so that the prompt stays the same
+//! for longer. `p` adds phrases, with `PHRASE` as `<words before it> <share> <evidence>`. It takes more than one
+//! way, with commas in between, and prints one line of JSON for each.
 //!
 //! evaluate header: what stands before the text when Tab uses nothing else. Training needs the same.
+//! evaluate phrases <texts.json> <how many texts to know>: how often a phrase is right, for each certainty, on the texts
+//! that nothing else is tested with. This needs no model.
 //! evaluate say <gguf> <adapter or -> <file with one prompt a line>: what the server writes after each of them.
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
+    io::{BufRead, BufReader, Write},
+    process::{ChildStdin, ChildStdout, Command, Stdio},
     time::Instant,
 };
 
@@ -96,6 +105,40 @@ impl Meaning {
     }
 }
 
+/// Apple's embeddings, from a small Swift program: a JSON text on each line in, and its numbers out.
+struct Apple(RefCell<(ChildStdin, BufReader<ChildStdout>)>);
+
+impl Apple {
+    fn start() -> Self {
+        let program = std::env::var("MEANING").expect("the program of meaning.swift");
+        let mut child = Command::new(program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("it starts");
+        Self(RefCell::new((child.stdin.take().expect("in"), BufReader::new(child.stdout.take().expect("out")))))
+    }
+
+    /// Empty when there is nothing to go on.
+    fn of(&self, text: &str) -> Vec<f32> {
+        let (to, from) = &mut *self.0.borrow_mut();
+        writeln!(to, "{}", json!(text)).expect("it listens");
+        let mut line = String::new();
+        from.read_line(&mut line).expect("it answers");
+        serde_json::from_str(&line).expect("numbers")
+    }
+}
+
+/// The first three words, or eleven, or nineteen, as far as they are there. Nothing before that.
+fn calm(before: &str) -> &str {
+    let ends: Vec<_> = before.match_indices(' ').map(|(at, _)| at).collect();
+    let count = ends.len().checked_sub(3).map(|more| more / 8 * 8 + 3);
+    count.map_or("", |count| &before[..ends[count - 1]])
+}
+
+/// How certain a phrase has to be, from `PHRASE`.
+fn phrase() -> (usize, f64, f64) {
+    let all = std::env::var("PHRASE").expect("PHRASE");
+    let [words, share, evidence] = all.split(' ').collect::<Vec<_>>()[..] else { panic!("three numbers") };
+    (words.parse().expect("a number"), share.parse().expect("a number"), evidence.parse().expect("a number"))
+}
+
 /// What Tab knows about the writer.
 struct Known {
     uses: String,
@@ -104,6 +147,7 @@ struct Known {
     meaning: Meaning,
     voice: String,
     words: WordModel,
+    apple: Option<(Apple, Vec<Vec<f32>>)>,
     now: f64,
 }
 
@@ -122,7 +166,13 @@ impl Known {
         if uses.contains('w') {
             passages.iter().for_each(|passage| words.learn(passage));
         }
+        let apple = uses.contains(['m', 'k']).then(|| {
+            let apple = Apple::start();
+            let vectors = texts.iter().map(|text| apple.of(text)).collect();
+            (apple, vectors)
+        });
         Self {
+            apple,
             uses: uses.into(),
             vectors: texts.iter().map(|text| meaning.of(text)).collect(),
             voice: describe_voice(texts.iter().rev().take(200).copied()).unwrap_or_default(),
@@ -135,6 +185,26 @@ impl Known {
 
     fn prompt(&self, before: &str) -> String {
         let place = place();
+        if self.uses.contains(['r', 'v', 'm', 'k']) {
+            let uses = |part| self.uses.contains(part);
+            let settings = PromptSettings {
+                recent: uses('r'),
+                similar: uses('m') || uses('k'),
+                voice: uses('v'),
+                ..PromptSettings::default()
+            };
+            let recent = if uses('r') { recent(&self.passages, &place, self.now) } else { Vec::new() };
+            let similar = self.apple.as_ref().map(|(apple, vectors)| {
+                // What is there already doesn't come twice.
+                let others = self.passages.iter().zip(vectors.iter().map(Vec::as_slice));
+                let others = others.filter(|(passage, _)| !recent.contains(passage));
+                let about = if uses('k') { calm(before) } else { before };
+                similar(others, &apple.of(about), &place, self.now)
+            });
+            let voice = &self.voice;
+            let context = Context { recent, similar: similar.unwrap_or_default(), voice, place, ..Context::default() };
+            return prompt(&settings, &context, before, "");
+        }
         if !self.uses.contains('e') {
             let settings = if self.uses.contains('s') { PromptSettings::default() } else { bare() };
             return prompt(&settings, &Context { place, ..Context::default() }, before, "");
@@ -166,6 +236,7 @@ async fn main() {
     let [model, adapter, file, count, uses, tests] = arguments[..] else {
         match arguments[..] {
             ["header"] => print!("{}", prompt(&bare(), &Context { place: place(), ..Context::default() }, "", "")),
+            ["phrases", file, count] => phrases(file, count.parse().expect("a number")),
             ["say", model, adapter, file] => say(&open(model, adapter).await, file).await,
             _ => panic!("see the top of main.rs"),
         }
@@ -178,11 +249,29 @@ async fn main() {
     let (learn, test) = (part("learn"), part("test"));
     let count: usize = count.parse().expect("a number");
     // The latest ones, as after a shorter time.
-    let known = Known::new(&learn[learn.len() - count..], uses);
     let model = open(model, adapter).await;
+    // The same question gets the same answer, so ways that ask the same don't need the model twice.
+    let mut answers = HashMap::<String, (String, f64)>::new();
+    for uses in uses.split(',') {
+        let known = Known::new(&learn[learn.len() - count..], uses);
+        write(&model, &known, &test, tests, &mut answers, [file, adapter]).await;
+    }
+}
 
+/// Writes the held-out texts, and prints what came of it.
+async fn write(
+    model: &Model,
+    known: &Known,
+    test: &[&str],
+    tests: &str,
+    answers: &mut HashMap<String, (String, f64)>,
+    [file, adapter]: [&str; 2],
+) {
+    let (count, uses) = (known.passages.len(), &known.uses);
+    let phrase = uses.contains('p').then(phrase);
     let started = Instant::now();
     let (mut results, mut waits, mut asked, mut from_words) = (Vec::new(), Vec::new(), 0, 0);
+    let (mut phrases, mut right_phrases) = (0, 0);
     // Spread over all held-out texts, because neighbours are about one thing.
     let tests: usize = tests.parse::<usize>().expect("a number").min(test.len());
     for text in (0..tests).map(|index| test[index * test.len() / tests]) {
@@ -195,9 +284,16 @@ async fn main() {
             let can_ask = before.chars().filter(|c| c.is_alphanumeric()).count() >= LEAST_LETTERS;
             if can_ask && suggestion.is_empty() {
                 let own = known.words.complete(before, &place(), known.now);
+                let next = phrase.filter(|_| own.is_none());
+                let next = next.and_then(|(words, share, evidence)| known.words.next(before, words, share, evidence));
                 suggestion = if let Some(own) = own {
                     from_words += 1;
                     own
+                } else if let Some(next) = next {
+                    phrases += 1;
+                    let after = rest.strip_prefix(next.as_str());
+                    right_phrases += usize::from(after.is_some_and(|after| !after.starts_with(char::is_alphanumeric)));
+                    next
                 } else {
                     asked += 1;
                     let tidy = |raw: &str| clean(raw, false, before, &[], Style::Base);
@@ -206,9 +302,14 @@ async fn main() {
                         let text = tidy(raw);
                         first_word(&text).len() < text.len() || (raw.contains('\n') && !raw.trim().is_empty())
                     };
-                    let (raw, first) = go_on(&model, known.prompt(before), MAX_TOKENS, enough).await;
-                    waits.push(first);
-                    first_word(&tidy(&raw)).to_string()
+                    let prompt = known.prompt(before);
+                    if !answers.contains_key(&prompt) {
+                        let answer = go_on(model, prompt.clone(), MAX_TOKENS, enough).await;
+                        waits.push(answer.1);
+                        answers.insert(prompt.clone(), answer);
+                    }
+                    let raw = &answers[&prompt].0;
+                    first_word(&tidy(raw)).to_string()
                 };
             }
             words += usize::from(is_start && can_ask);
@@ -235,11 +336,37 @@ async fn main() {
     let report = json!({
         "texts": file, "adapter": adapter, "count": count, "uses": uses,
         "next_word": sum(0) / sum(1), "keys_saved": 1.0 - sum(2) / sum(3), "words": sum(1),
-        "asked": asked, "from_words": from_words, "first_ms": waits.get(waits.len() / 2).map(|wait| wait * 1000.0),
+        "asked": asked, "from_words": from_words, "phrases": phrases, "right_phrases": right_phrases, "first_ms": waits.get(waits.len() / 2).map(|wait| wait * 1000.0),
         "prompt_letters": known.prompt(test[0]).chars().count(), "seconds": started.elapsed().as_secs_f64(),
         "each": results,
     });
     println!("{report}");
+}
+
+fn phrases(file: &str, count: usize) {
+    let texts: Value = serde_json::from_str(&std::fs::read_to_string(file).expect("texts")).expect("JSON");
+    let part = |name: &str| -> Vec<&str> {
+        texts[name].as_array().expect("a list").iter().map(|text| text.as_str().expect("a text")).collect()
+    };
+    let (learn, stop) = (part("learn"), part("stop"));
+    let known = Known::new(&learn[learn.len() - count..], "w");
+    // Every place where a next word starts.
+    let places: Vec<_> =
+        stop.iter().flat_map(|text| text.match_indices(' ').map(|(at, _)| text.split_at(at))).collect();
+    for words in 1..=4 {
+        for share in [0.5, 0.7, 0.9] {
+            for evidence in [2.0, 3.0, 5.0] {
+                let said = places.iter().filter_map(|(before, rest)| {
+                    let next = known.words.next(before, words, share, evidence)?;
+                    let after = rest.strip_prefix(next.as_str());
+                    Some(after.is_some_and(|after| !after.starts_with(char::is_alphanumeric)))
+                });
+                let said: Vec<bool> = said.collect();
+                let right = said.iter().filter(|is_right| **is_right).count();
+                println!("{words} {share} {evidence}: {right} of {} right, {} places", said.len(), places.len());
+            }
+        }
+    }
 }
 
 async fn say(model: &Model, file: &str) {
