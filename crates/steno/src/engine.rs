@@ -42,7 +42,7 @@ use steno_core::{
     word_lists::Pair,
 };
 use steno_mac::{
-    apple_model,
+    GlobeUse, apple_model,
     microphone::{self, Loudness},
     permissions::{AppSound, Control, Microphone, Permissions},
 };
@@ -69,7 +69,11 @@ pub enum Input {
     Press,
     Release,
     Escape,
+    /// The key to talk was down for another key, such as 🌐+E.
+    Combined,
     ShortcutTaken(bool),
+    /// What macOS does with 🌐.
+    GlobeUse(Option<GlobeUse>),
     /// From the window, the menu or the bar.
     Action(Action),
 
@@ -346,6 +350,11 @@ impl<W: World> Engine<W> {
             }
             Input::Release => self.tell(Event::Released, now),
             Input::Escape => self.tell(Event::Escaped, now),
+            Input::Combined => self.tell(Event::Combined, now),
+            Input::GlobeUse(does) => {
+                self.state.globe_use = does;
+                self.is_changed = true;
+            }
             Input::ShortcutTaken(is_taken) => {
                 self.state.is_shortcut_taken = is_taken;
                 self.is_changed = true;
@@ -568,12 +577,17 @@ impl<W: World> Engine<W> {
 
     fn turn_talk(&mut self, now: Duration) {
         let is_on = self.is_on();
-        self.world.show(Update::Keys { talk: is_on, escape: false });
+        self.show_talk_key();
         if !is_on {
             self.tell(Event::TurnedOff, now);
         } else if self.has_speech {
             self.tell(Event::TurnedOn, now);
         }
+    }
+
+    fn show_talk_key(&mut self) {
+        let key = self.is_on().then_some(self.state.talk_key);
+        self.world.show(Update::TalkKey(key));
     }
 
     fn press(&mut self, now: Duration) {
@@ -671,10 +685,7 @@ impl<W: World> Engine<W> {
                     self.delete(saved);
                 }
             }
-            Escape(is_on) => {
-                let talk = self.is_on();
-                self.world.show(Update::Keys { talk, escape: is_on });
-            }
+            Escape(is_on) => self.world.show(Update::Escape(is_on)),
             Show(bar) => {
                 if !matches!(bar, Some(talk::Bar::Ask { .. })) {
                     self.asking = None;
@@ -929,6 +940,7 @@ impl<W: World> Engine<W> {
             _ => {}
         }
         let is_talk = matches!(action, Action::Set(Switch::Mode(Mode::Talk), _));
+        let is_key = matches!(action, Action::SetTalkKey(_));
         let to_download = if let Action::Download(package) = &action { Some(*package) } else { None };
         let is_keep = matches!(action, Action::Keep(..));
         let is_deleting = matches!(action, Action::DeleteEntry(_) | Action::DeleteApp(_));
@@ -948,6 +960,9 @@ impl<W: World> Engine<W> {
         self.save();
         if is_talk {
             self.turn_talk(now);
+        }
+        if is_key {
+            self.show_talk_key();
         }
         if let Some(package) = to_download {
             self.download(package);

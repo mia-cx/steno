@@ -33,7 +33,7 @@ use menu::Line;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSProcessInfo};
 use search::Search;
-use state::{Action, Shown, State, Steno};
+use state::{Action, Shown, State, Steno, TalkKey};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -45,7 +45,7 @@ use std::{
     },
     time::Duration,
 };
-use steno_mac::{Press, Shortcut, Shortcuts, permissions::Permissions};
+use steno_mac::{Globe, GlobePress, GlobeUse, Press, Shortcut, Shortcuts, permissions::Permissions};
 use steno_store::{CallId, PasswordStore};
 use window::{Main, Page};
 
@@ -331,10 +331,24 @@ fn real(again: u32, cx: &mut App) -> Steno {
                         let _ = window.update(cx, |_, window, _| window.remove_window());
                     }
                 }
-                Update::Keys { talk, escape } => keys.set(talk, escape),
+                Update::TalkKey(key) => keys.talk_with(key),
+                Update::Escape(is_on) => keys.take_escape(is_on),
                 Update::Unsaved(call) => ask_to_lose(call, cx),
                 Update::Left => cx.quit(),
             });
+        }
+    })
+    .detach();
+    let for_globe = inbox.clone();
+    cx.spawn(async move |cx| {
+        let mtm = MainThreadMarker::new().expect("the app's own tasks run on the main thread");
+        let mut last = None;
+        loop {
+            let now = GlobeUse::now(mtm);
+            if last.replace(now) != Some(now) && for_globe.send(Input::GlobeUse(now)).is_err() {
+                return;
+            }
+            cx.background_executor().timer(Duration::from_secs(1)).await;
         }
     })
     .detach();
@@ -447,60 +461,83 @@ fn close(cx: &mut App) {
     let _ = front.update(cx, |_, window, _| window.remove_window());
 }
 
-/// The keys that Steno takes from every other app. They belong to the main thread.
+/// The keys that Steno hears in every app. They belong to the main thread.
 struct TalkKeys {
     shortcuts: Option<Rc<Shortcuts>>,
+    /// Is there while 🌐 is the key to talk.
+    globe: Option<Globe>,
+    key: Option<TalkKey>,
     inbox: Sender<Input>,
-    is_on: [bool; 2],
+    gate: Arc<calls::Gate>,
 }
 
 impl TalkKeys {
     fn new(inbox: Sender<Input>, gate: Arc<calls::Gate>, for_tab: Sender<tab::Input>) -> Self {
-        let send = inbox.clone();
+        let (send, for_calls) = (inbox.clone(), gate.clone());
         let on_press = move |shortcut, press| {
             if tab::mac::hear_key(shortcut, press) {
                 return;
             }
-            let input = match press {
-                Press::Down if shortcut == escape() => Input::Escape,
-                Press::Down => {
-                    gate.key_down();
-                    Input::Press
-                }
-                Press::Up if shortcut == escape() => return,
-                Press::Up => Input::Release,
-            };
-            let _ = send.send(input);
+            match press {
+                Press::Down if shortcut == escape() => drop(send.send(Input::Escape)),
+                Press::Up if shortcut == escape() => {}
+                Press::Down => hear_talk_key(GlobePress::Down, &for_calls, &send),
+                Press::Up => hear_talk_key(GlobePress::Up, &for_calls, &send),
+            }
         };
         let mtm = MainThreadMarker::new().expect("the app starts on the main thread");
         let shortcuts = Shortcuts::new(on_press, mtm).ok().map(Rc::new);
         // A test never takes a key from the person who works on this Mac, and shows nothing over their apps.
-        if let Some(shortcuts) = shortcuts.clone().filter(|_| !is_driven()) {
+        let shortcuts = shortcuts.filter(|_| !is_driven());
+        if let Some(shortcuts) = shortcuts.clone() {
             tab::mac::open_screen(shortcuts, for_tab, mtm);
         }
-        Self { shortcuts, inbox, is_on: [false; 2] }
+        Self { shortcuts, globe: None, key: None, inbox, gate }
     }
 
-    fn set(&mut self, talk: bool, throws_away: bool) {
-        // A test never takes a key from the person who works on this Mac.
-        let Some(shortcuts) = self.shortcuts.as_ref().filter(|_| !is_driven()) else { return };
-        let to_talk = "alt+space".parse().expect("a shortcut");
-        for ((shortcut, wanted), is_on) in [(to_talk, talk), (escape(), throws_away)].into_iter().zip(&mut self.is_on) {
-            if wanted == *is_on {
-                continue;
-            }
-            *is_on = wanted;
-            if !wanted {
-                shortcuts.turn_off(shortcut);
-                continue;
-            }
-            let is_taken = shortcuts.turn_on(shortcut).is_err();
-            *is_on = !is_taken;
-            if shortcut == to_talk {
-                let _ = self.inbox.send(Input::ShortcutTaken(is_taken));
-            }
+    fn talk_with(&mut self, key: Option<TalkKey>) {
+        // Without shortcuts this is a test, which doesn't listen to 🌐 either.
+        let Some(shortcuts) = self.shortcuts.as_ref().filter(|_| self.key != key) else { return };
+        match self.key {
+            Some(TalkKey::Globe) => self.globe = None,
+            Some(TalkKey::OptionSpace) => shortcuts.turn_off(option_space()),
+            None => {}
+        }
+        self.key = key;
+        if key == Some(TalkKey::Globe) {
+            let mtm = MainThreadMarker::new().expect("the keys belong to the main thread");
+            let (inbox, gate) = (self.inbox.clone(), self.gate.clone());
+            self.globe = Some(Globe::new(move |press| hear_talk_key(press, &gate, &inbox), mtm));
+        }
+        let is_taken = key == Some(TalkKey::OptionSpace) && shortcuts.turn_on(option_space()).is_err();
+        let _ = self.inbox.send(Input::ShortcutTaken(is_taken));
+    }
+
+    fn take_escape(&self, is_on: bool) {
+        let Some(shortcuts) = &self.shortcuts else { return };
+        if is_on {
+            // When another app has it, the owner can't throw a dictation away.
+            let _ = shortcuts.turn_on(escape());
+        } else {
+            shortcuts.turn_off(escape());
         }
     }
+}
+
+fn hear_talk_key(press: GlobePress, gate: &calls::Gate, inbox: &Sender<Input>) {
+    let input = match press {
+        GlobePress::Down => {
+            gate.key_down();
+            Input::Press
+        }
+        GlobePress::Up => Input::Release,
+        GlobePress::Combined => Input::Combined,
+    };
+    let _ = inbox.send(input);
+}
+
+fn option_space() -> Shortcut {
+    "alt+space".parse().expect("a shortcut")
 }
 
 fn escape() -> Shortcut {

@@ -239,7 +239,7 @@ impl Main {
     fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = self.look;
         let front = window.is_window_active();
-        let needs_setup = self.state(cx).needs_setup();
+        let needs_setup = self.state(cx).needs_setup() || self.state(cx).in_the_way().is_some();
         div()
             .id("sidebar")
             .role(Role::TabList)

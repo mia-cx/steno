@@ -3,7 +3,7 @@ use super::{Input, log::Log};
 use crate::{
     agents, calls,
     models::Package,
-    state::{AppRule, Permission, State},
+    state::{AppRule, Permission, State, TalkKey},
     tab,
 };
 use std::path::{Path, PathBuf};
@@ -97,11 +97,10 @@ pub enum Update {
     Unsaved(CallId),
     /// Everything is finished, so the app can go.
     Left,
-    /// Which keys Steno takes from other apps.
-    Keys {
-        talk: bool,
-        escape: bool,
-    },
+    /// The key to talk, and `None` while Talk is off.
+    TalkKey(Option<TalkKey>),
+    /// Whether Escape belongs to Steno.
+    Escape(bool),
 }
 
 /// Where the Engine keeps its things.
