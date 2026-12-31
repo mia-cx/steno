@@ -164,13 +164,14 @@ fn a_question_that_nobody_waits_for_is_stopped() {
 fn the_model_reads_the_prompt_as_soon_as_a_field_has_the_cursor() {
     let mut desk = Desk::new();
     desk.fake().model = Model::Hangs;
+    desk.opens(app("com.apple.Notes", "Notes"), "passed by");
+    desk.fake().stopped.clear();
     desk.opens(app("com.apple.mail", "Mail"), "mail");
-    desk.wait(100);
-    assert!(desk.fake().asked.is_empty(), "the cursor may only pass by");
-    desk.wait(100);
-    let (ask, ready, most) = desk.fake().asked[0].clone();
+    assert!(desk.fake().stopped.contains(&READY), "the cursor only passed by the first one");
+    let (ask, ready, most) = desk.fake().asked.last().unwrap().clone();
     assert_eq!((ask, most), (READY, 1));
     assert!(ready.contains("in Mail"));
+    desk.fake().stopped.clear();
     desk.types("Than");
     assert!(desk.fake().stopped.contains(&READY), "the question doesn't wait behind it");
     // The model only has to read what is new.
@@ -443,7 +444,7 @@ fn a_change_of_the_settings_ends_everything_that_is_open() {
             let asked = std::mem::take(&mut desk.fake().asked);
             desk.fake().is_slow = true;
             desk.set(change.clone());
-            assert!(desk.tabs.asking.is_empty() && desk.tabs.ready_at.is_none());
+            assert!(desk.tabs.asking.is_empty() && desk.fake().stopped.contains(&READY));
             assert!(asked.iter().all(|(ask, ..)| desk.tabs.parts.stopped.contains(ask)), "{change:?}, {text:?}");
             // Nobody listens to the answer any more.
             asked.iter().for_each(|(ask, ..)| desk.send(Input::Answer { ask: *ask, piece: Some(" late".into()) }));

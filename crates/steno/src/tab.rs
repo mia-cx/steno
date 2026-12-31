@@ -30,8 +30,6 @@ use steno_tab::{
 
 /// The question that only gets the model ready. Its answer goes nowhere.
 const READY: u64 = u64::MAX;
-/// How long the cursor has to stay in a field before the model gets ready for it.
-const STAYS: Duration = Duration::from_millis(150);
 /// How many of the latest texts are in memory. More of them hardly change what is suggested.
 const MOST: usize = 5_000;
 /// An accepted text that is deleted within this many seconds was a mistake.
@@ -113,8 +111,6 @@ pub struct Tabs<P: Parts> {
     /// because the model only has to read again what comes after the first difference.
     preface: Option<Preface>,
     asking: Vec<Asking>,
-    /// When the model gets ready for the field that has the cursor.
-    ready_at: Option<Duration>,
     /// Whether the grey text shows now.
     is_shown: bool,
 
@@ -185,7 +181,6 @@ impl<P: Parts> Tabs<P> {
             place: None,
             preface: None,
             asking: Vec::new(),
-            ready_at: None,
             is_shown: false,
             call_needs_memory: false,
             has_rival: false,
@@ -226,7 +221,7 @@ impl<P: Parts> Tabs<P> {
             Asked::Waits(until) => Some(until),
             _ => None,
         });
-        waits.chain(self.waits_until).chain(self.ready_at).chain(self.is_wanted().then_some(self.looks_at)).min()
+        waits.chain(self.waits_until).chain(self.is_wanted().then_some(self.looks_at)).min()
     }
 
     /// Whether the owner turned Tab on, and it has what it needs.
@@ -281,7 +276,7 @@ impl<P: Parts> Tabs<P> {
         drop(self.tab.leave());
         self.taken.clear();
         self.text.clear();
-        (self.around, self.spot, self.place, self.preface, self.ready_at) = (None, None, None, None, None);
+        (self.around, self.spot, self.place, self.preface) = (None, None, None, None);
         self.turn += 1;
         self.parts.call_off();
         for asking in self.asking.drain(..).filter(|asking| asking.step == Asked::Runs) {
@@ -403,11 +398,12 @@ impl<P: Parts> Tabs<P> {
         self.place = Some((focus.id.clone(), focus.place.clone()));
         let text = focus.field.text();
         let step = self.tab.read(*focus, time);
-        if is_new {
-            // A question gets the model ready as well as nothing at all.
-            self.ready_at = step.ask.is_none().then_some(now + STAYS);
-        }
+        // A question gets the model ready as well.
+        let gets_ready = is_new && step.ask.is_none();
         self.take(step, now);
+        if gets_ready {
+            self.get_ready();
+        }
         // A field that is emptied all at once was sent.
         let is_sent = text.trim().is_empty();
         if !is_sent {
@@ -454,14 +450,19 @@ impl<P: Parts> Tabs<P> {
                 asking.step = Asked::Looks(number);
             });
         }
-        if self.ready_at.take_if(|at| *at <= now).is_some()
-            && let (Some((_, place)), Some(model), Some(around)) =
-                (self.place.clone(), self.settings.model.clone(), &self.around)
-        {
-            let (before, after) = (around.before.clone(), around.after.clone());
-            let prompt = self.prompt(&place, &before, &after);
-            self.parts.ask(READY, model, prompt, 1);
-        }
+    }
+
+    /// The model reads everything that comes before the text now. That takes longer than typing a word, so it can't wait for
+    /// one.
+    fn get_ready(&mut self) {
+        let (Some((_, place)), Some(model), Some(around)) =
+            (self.place.clone(), self.settings.model.clone(), &self.around)
+        else {
+            return;
+        };
+        let (before, after) = (around.before.clone(), around.after.clone());
+        let prompt = self.prompt(&place, &before, &after);
+        self.parts.ask(READY, model, prompt, 1);
     }
 
     fn ask(&mut self, index: usize) {
@@ -470,7 +471,6 @@ impl<P: Parts> Tabs<P> {
         let (id, place) = (question.id, place.clone());
         let (before, after) = (question.before.clone(), question.after.clone());
         self.asking[index].step = Asked::Runs;
-        self.ready_at = None;
         // What it read until now stays, and the question goes on from there.
         self.parts.stop(READY);
         let prompt = self.prompt(&place, &before, &after);

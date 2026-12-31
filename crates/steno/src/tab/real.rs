@@ -37,17 +37,19 @@ impl Real {
         let texts = Arc::new(Texts::new(desk.models.clone()).unwrap());
         let log = Log::to(desk.folder.path().join("model.log"));
         desk.fake().model = Model::Real(mac::Thinker::new(texts, Vec::new(), log, tell));
-        // As many examples as fit in the prompt, because the model reads those before the first suggestion in a field.
+        // As many examples as fit in the prompt, because the model reads those before the first suggestion in a field. No word
+        // comes twice, or the word model would answer.
+        let words = std::fs::read_to_string("/usr/share/dict/words").unwrap();
+        let mut words = words.lines().filter(|word| word.len() > 3).step_by(311);
         let wrote = (0..20).map(|number| {
-            let text = TEXTS.iter().cycle().skip(number).take(3).map(|(_, text)| *text).collect::<Vec<_>>().join(". ");
+            let text = words.by_ref().take(16).collect::<Vec<_>>().join(" ");
             let place = Place { app: Some("com.apple.Notes".into()), ..Place::default() };
             let at = 1_779_000_000. + number as f64;
-            (
-                moment(at),
-                Learned::from_before(true, vec![(String::new(), format!("{number}: {text}"), at)], place).unwrap(),
-            )
+            (moment(at), Learned::from_before(true, vec![(String::new(), text, at)], place).unwrap())
         });
         desk.tabs.store.add_all_learned(wrote).unwrap();
+        // What it types here comes back in the second round, and would be an example then.
+        desk.set(Action::Set(Switch::LearnTyping, false));
         // The same as a click in the window, so that Tab opens the file.
         for is_on in [false, true] {
             desk.set(Action::Set(Switch::Mode(Mode::Tab), is_on));

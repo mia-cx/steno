@@ -61,8 +61,11 @@ const STARTERS: [&str; 11] = [
     "no worries, that works for me",
 ];
 
-/// All examples together have no more letters than this. A prompt that doesn't fit in the model gives no answer at all.
-const EXAMPLES_LENGTH: usize = 3_200;
+/// So many examples are always there. More of them save more keys, but the model reads them all when the cursor comes to
+/// another field, and that has to be done before the owner has typed a word. So more only come when all of them together
+/// are no longer than this (`docs/research/training-on-the-mac.md`).
+const LEAST_EXAMPLES: usize = 5;
+const EXAMPLES_LENGTH: usize = 1_000;
 
 /// What the owner lets Tab tell the model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,10 +159,11 @@ fn examples(passages: &[&Passage]) -> String {
         let (before, text) = (tail(&passage.before, 300), head(&passage.text, 300));
         format!("Text:\n{MARK}{before}\nInsertion:\n{MARK}{text}")
     };
-    let mut room = EXAMPLES_LENGTH;
-    let fits = |example: &String| {
-        room = room.saturating_sub(example.chars().count());
-        room > 0
+    let mut length = 0;
+    let fits = |(index, example): &(usize, String)| {
+        length += example.chars().count();
+        *index < LEAST_EXAMPLES || length <= EXAMPLES_LENGTH
     };
-    passages.iter().map(example).take_while(fits).collect::<Vec<_>>().join("\n\n")
+    let examples = passages.iter().map(example).enumerate().take_while(fits);
+    examples.map(|(_, example)| example).collect::<Vec<_>>().join("\n\n")
 }

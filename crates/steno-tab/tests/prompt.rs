@@ -101,14 +101,13 @@ fn uses_made_up_examples_until_there_are_real_ones() {
 }
 
 #[test]
-fn long_examples_leave_room_for_the_text() {
-    let examples: Vec<_> = (0..10).map(|n| passage(&format!("{n}{}", "é".repeat(400)), &"long ".repeat(200))).collect();
-    let context = Context { recent: examples.iter().collect(), ..Context::default() };
-    let with = prompt(&PromptSettings::default(), &context, "hello", "");
-    assert!(with.chars().count() < 4_000 && with.matches("Insertion:").count() == 5, "{}", with.chars().count());
-    let short: Vec<_> = (0..20).map(|n| passage("", &format!("short {n}"))).collect();
-    let context = Context { recent: short.iter().collect(), ..Context::default() };
-    assert_eq!(prompt(&PromptSettings::default(), &context, "hello", "").matches("Insertion:").count(), 20);
+fn there_are_more_examples_when_they_are_short() {
+    for (length, count) in [(4, 20), (50, 14), (120, 7), (290, 5), (2_000, 5)] {
+        let examples: Vec<_> = (0..20).map(|_| passage("", &"é".repeat(length))).collect();
+        let context = Context { recent: examples.iter().collect(), ..Context::default() };
+        let text = prompt(&PromptSettings::default(), &context, "hello", "");
+        assert_eq!(text.matches("Insertion:").count(), count, "of {length} letters");
+    }
 }
 
 #[test]
