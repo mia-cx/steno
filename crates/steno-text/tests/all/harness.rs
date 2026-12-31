@@ -265,3 +265,96 @@ async fn codex_reports_a_usage_limit() {
     let reply = codex(folder.path(), &format!("{CODEX_START}{play}"), None);
     assert!(matches!(failure(reply).await, Error::Limit));
 }
+
+/// A project with a file, and with links that lead to files elsewhere.
+fn with_links() -> TempDir {
+    let folder = folders();
+    let path = |name: &str| folder.path().join(name);
+    fs::create_dir(path("elsewhere")).unwrap();
+    fs::write(path("elsewhere/secret.txt"), "heliotrope").unwrap();
+    fs::write(path("project/plan.txt"), "Tuesday").unwrap();
+    std::os::unix::fs::symlink("plan.txt", path("project/same.txt")).unwrap();
+    std::os::unix::fs::symlink(path("elsewhere/secret.txt"), path("project/file.txt")).unwrap();
+    std::os::unix::fs::symlink("../elsewhere", path("project/folder")).unwrap();
+    folder
+}
+
+const INSIDE: [&str; 2] = ["plan.txt", "same.txt"];
+const OUTSIDE: [&str; 3] = ["file.txt", "folder/secret.txt", "../elsewhere/secret.txt"];
+
+/// Claude Code looks where a link leads, and asks before it reads anything outside its folders
+/// (<https://code.claude.com/docs/en/permissions#symlinks>). This one does the same, and only then reads.
+#[tokio::test]
+async fn claude_may_not_follow_a_link_out_of_the_project() {
+    let folder = with_links();
+    let play = format!(
+        r#"
+root=$(cd "$OLDPWD" && pwd -P)
+for file in {} {}; do
+  place="$root/$file"; real=$(realpath "$place"); may=yes
+  case "$real" in "$root"/*) ;; *)
+    say '{{"type":"control_request","request_id":"'"$file"'","request":{{"subtype":"can_use_tool","tool_name":"Read","input":{{"file_path":"'"$place"'"}}}}}}'
+    read -r line; printf "%s\n" "$line" >> got
+    case "$line" in *'"behavior":"allow"'*) ;; *) may=no ;; esac ;;
+  esac
+  [ $may = yes ] && text="$text $(cat "$place")"
+done
+say '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"'"$text"'"}}}}}}'
+say '{{"type":"result","subtype":"success","is_error":false}}'
+read -r line"#,
+        INSIDE.join(" "),
+        OUTSIDE.join(" ")
+    );
+    let answer = soon(claude(folder.path(), &format!("{CLAUDE_START}{play}"), None).finish()).await.unwrap();
+    assert_eq!(answer.text.trim(), "Tuesday Tuesday");
+    let refused: Vec<_> = kept(folder.path(), "got").split_off(1);
+    assert_eq!(refused.iter().map(|got| got["response"]["request_id"].as_str().unwrap()).collect::<Vec<_>>(), OUTSIDE);
+    assert!(refused.iter().all(|got| got["response"]["response"]["behavior"] == "deny"));
+    // It keeps to these folders by itself too, and only the one for drafts is added to the project.
+    let args = fs::read_to_string(folder.path().join("args")).unwrap();
+    assert!(args.contains("--restricted") && args.matches("--add-dir").count() == 1, "{args}");
+    assert!(!args.contains("elsewhere") && !args.contains("Bash"), "{args}");
+}
+
+/// Codex puts its commands in the sandbox of macOS, with the folders that it gets from here. So this gives the same folders to
+/// that sandbox, and tries what a command could.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn codex_may_not_follow_a_link_out_of_the_project() {
+    let folder = with_links();
+    let play = r#"say '{"method":"turn/completed","params":{"turn":{"id":"u1","status":"completed"}}}'; next"#;
+    soon(codex(folder.path(), &format!("{CODEX_START}{play}"), None).finish()).await.unwrap();
+    let start = &kept(folder.path(), "got")[3]["params"];
+    let given = &start["config"]["permissions"]["drafts"]["filesystem"];
+    assert_eq!(
+        (&start["approvalPolicy"], &start["config"]["default_permissions"]),
+        (&json!("never"), &json!("drafts"))
+    );
+
+    let mut rules = String::from("(version 1)(allow default)(deny file-read* file-write*)(allow file-read-metadata)");
+    // What every command needs to start, which Codex calls minimal.
+    rules += "(allow file-read* (literal \"/\") (subpath \"/bin\") (subpath \"/usr\") (subpath \"/System\") (subpath \"/dev\"))";
+    rules += "(allow file-read* (subpath \"/private/var/db/dyld\") (subpath \"/Library/Apple\"))";
+    for (place, may) in given.as_object().unwrap().iter().filter(|(place, _)| !place.starts_with(':')) {
+        let may = match may.as_str().unwrap() {
+            "read" => "file-read*",
+            "write" => "file-read* file-write*",
+            other => panic!("{other}"),
+        };
+        rules += &format!("(allow {may} (subpath {place:?}))");
+    }
+    let project = folder.path().join("project").canonicalize().unwrap();
+    let run = |command: &str| {
+        let mut run = std::process::Command::new("/usr/bin/sandbox-exec");
+        let run = run.args(["-p", &rules, "/bin/sh", "-c", command]).current_dir(&project).output().unwrap();
+        (run.status.success(), String::from_utf8_lossy(&run.stdout).into_owned())
+    };
+    for file in INSIDE {
+        assert_eq!(run(&format!("cat {file}")), (true, "Tuesday".into()), "{file}");
+    }
+    for file in OUTSIDE {
+        assert_eq!(run(&format!("cat {file}")), (false, String::new()), "{file}");
+    }
+    assert!(!run("echo x > new.txt").0 && !run("echo x > folder/new.txt").0);
+    assert!(run("echo x > '../my drafts/new.txt'").0, "the folder for drafts is writable");
+}
