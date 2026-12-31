@@ -90,7 +90,9 @@ async fn a_proxy_gets_nothing_that_stays_on_this_computer() {
     let mut again = tokio::process::Command::new(std::env::current_exe().unwrap());
     again.args(["--exact", "models::a_proxy_gets_nothing_that_stays_on_this_computer"]).env(PROXY, "1");
     again.env_remove("NO_PROXY").env_remove("no_proxy");
-    ["http_proxy", "HTTP_PROXY", "all_proxy"].into_iter().for_each(|name| drop(again.env(name, &proxy.url)));
+    for name in ["http_proxy", "HTTP_PROXY", "all_proxy"] {
+        again.env(name, &proxy.url);
+    }
     let output = again.output().await.unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
     assert!(proxy.paths().is_empty());
