@@ -61,6 +61,15 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 - Tab has one thread that reads fields, and one write at a time. Every look has a rising number, and so has every text that a suggestion is for. An answer, a key or a look with an older number counts for nothing. A new setting makes everything older.
 - Every write has a permission of its own, and one that was taken back stays that way. A key only takes what showed when it was pressed, and waits at most half a second behind something that hangs.
 
+## Model files
+
+- `crates/steno/models.jsonl` has every model, one per line. A model that Steno can run has `files`, each with its address at one fixed version, its size and its checksum. `scripts/model-files` looks those up on Hugging Face. A file with another checksum is thrown away.
+- The files of a model are in the same order as the memory in its jobs, the best one first. Steno takes the first one that fits the Mac.
+- A job uses the model that the owner chose, once it is there. Until then it goes on with one that is there. So a download, a deleted file or a later version of the table never leaves a job without a model.
+- A Call that runs keeps the model for its Notes, and nothing is deleted while a Call runs.
+- A download needs room for the whole file and 1 GB more. What broke off goes on later from where it was. What the owner stopped is deleted.
+- Giving a model `files` is all it takes to offer it. The code that runs a job asks `State::ready` which model does it now.
+
 ## Cloud models
 
 - Text goes to a service only when the owner chose it for that: one choice for drafts and whiteboards, and one for the Notes. Nothing takes the place of a model on this Mac by itself.

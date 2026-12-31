@@ -320,6 +320,26 @@ struct Desk {
     stenotab: Vec<i64>,
 }
 
+fn package(job: Job, model: &str) -> Package {
+    Package::of(job, model, 16).expect("it is in the table")
+}
+
+fn speech() -> Package {
+    package(Job::TalkSpeech, "Nemotron Labs Unified 0.6B")
+}
+
+fn speakers() -> Package {
+    package(Job::CallVoices, "Nemotron 3 Diarization")
+}
+
+fn notes() -> Package {
+    package(Job::CallNotes, "Ministral 3 3B 2512")
+}
+
+fn tab_model() -> Package {
+    package(Job::Tab, "Qwen3 1.7B Base")
+}
+
 impl Desk {
     fn empty() -> Self {
         let folder = tempfile::tempdir().unwrap();
@@ -337,13 +357,13 @@ impl Desk {
     }
 
     fn get_models(&self) {
-        [Package::Speech, Package::Speakers].iter().for_each(|package| self.get(*package));
+        [speech(), speakers()].into_iter().for_each(|package| self.get(package));
     }
 
     fn get(&self, package: Package) {
         let models = self.folder.path().join("models");
         fs::create_dir_all(&models).unwrap();
-        package.files().iter().for_each(|file| fs::write(models.join(file.name), []).unwrap());
+        package.files().for_each(|file| fs::write(models.join(file.name()), []).unwrap());
     }
 
     fn start(&mut self) {
@@ -888,33 +908,33 @@ fn the_same_change_twice_makes_the_bar_ask() {
 #[test]
 fn a_new_installation_gets_its_model_and_then_talk_works() {
     let mut desk = Desk::empty();
-    desk.get(Package::Speakers);
+    desk.get(speakers());
     desk.start();
     assert_eq!((desk.world().downloads.len(), desk.state().modes[&Mode::Talk]), (1, Now::NoModel));
     assert!(desk.state().needs_setup());
     for state in [desk.state(), &new_installation(16)] {
-        assert_eq!(state.chosen[&models::Job::TalkSpeech], Package::Speech.model());
+        assert_eq!(state.chosen[&Job::TalkSpeech], speech().model());
     }
     desk.press();
     assert_eq!(desk.bar(), Some(&Bar::Notice(Notice::ModelNotThere)));
-    let half = Package::Speech.files().iter().map(|file| file.bytes).sum::<u64>() / 2;
+    let half = speech().bytes() / 2;
     desk.downloads(Progress::Bytes(half));
-    assert!((desk.state().downloading[&Package::Speech] - 0.5).abs() < 0.01);
+    assert!((desk.state().downloading[&speech()] - 0.5).abs() < 0.01);
 
     // Who stops it isn't told that it failed, and can go on later.
     let (first, _) = desk.world().downloads[0];
-    let from_first = |progress| Input::Download { number: first, package: Package::Speech, progress };
-    desk.act(Action::StopDownload(Package::Speech));
+    let from_first = |progress| Input::Download { number: first, package: speech(), progress };
+    desk.act(Action::StopDownload(speech()));
     assert!(desk.state().downloading.is_empty() && desk.state().download_failed.is_empty());
-    desk.act(Action::Download(Package::Speech));
+    desk.act(Action::Download(speech()));
     // The one that was stopped only ends now, and that says nothing about the new one.
     desk.send(from_first(Progress::Bytes(half)));
-    desk.send(from_first(Progress::Failed("the download was stopped".into())));
-    assert_eq!(desk.state().downloading[&Package::Speech], 0.);
+    desk.send(from_first(Progress::Failed(NotThere::BrokeOff, "the download was stopped".into())));
+    assert_eq!(desk.state().downloading[&speech()], 0.);
     assert!(desk.state().download_failed.is_empty());
-    desk.downloads(Progress::Failed("no network".into()));
-    assert!(desk.state().download_failed.contains(&Package::Speech));
-    desk.act(Action::Download(Package::Speech));
+    desk.downloads(Progress::Failed(NotThere::BrokeOff, "no network".into()));
+    assert!(desk.state().download_failed.contains_key(&speech()));
+    desk.act(Action::Download(speech()));
     assert_eq!(desk.world().downloads.len(), 3);
 
     desk.get_models();
@@ -1499,26 +1519,94 @@ fn the_engine_of_calls_hears_what_changes_for_it() {
     assert!(desk.engine.as_ref().unwrap().has_left(desk.now));
 }
 
+/// The owner changes the model of a job, and it never has none.
+#[test]
+fn another_model_takes_over_once_it_is_there() {
+    let mut desk = Desk::empty();
+    desk.get_models();
+    desk.get(tab_model());
+    desk.start();
+    desk.send(Input::Permissions(allowed()));
+    desk.act(Action::Set(Switch::Mode(Mode::Tab), true));
+    assert!(desk.world().downloads.is_empty(), "it is there already");
+    let small = package(Job::Tab, "Qwen3.5 0.8B Base");
+    let models = desk.folder.path().join("models");
+    let runs = |desk: &Desk| desk.world().tab_settings.as_ref().unwrap().model.clone();
+    let (old, new) = (Some(tab_model().path(&models)), Some(small.path(&models)));
+    let choose = || Action::UseModel(Job::Tab, small.model().into());
+
+    desk.act(choose());
+    assert_eq!(desk.world().downloads.last().unwrap().1, small);
+    assert_eq!((runs(&desk), desk.state().ready(Job::Tab)), (old.clone(), Some(tab_model())));
+    // The owner thinks again, or it breaks off, and everything is as it was.
+    desk.act(Action::StopDownload(small));
+    assert_eq!((runs(&desk), desk.state().next.len(), desk.state().downloading.len()), (old.clone(), 0, 0));
+    desk.act(choose());
+    desk.downloads(Progress::Failed(NotThere::NoRoom(7), "full".into()));
+    assert_eq!((runs(&desk), desk.state().download_failed[&small]), (old.clone(), NotThere::NoRoom(7)));
+
+    desk.act(choose());
+    assert!(desk.state().download_failed.is_empty());
+    desk.act(Action::DeleteModel(tab_model()));
+    assert!(old.as_ref().unwrap().exists(), "Tab still needs it");
+    desk.get(small);
+    desk.downloads(Progress::Done);
+    assert_eq!((runs(&desk), desk.state().next.len()), (new.clone(), 0));
+
+    // Only the one without a job goes.
+    desk.act(Action::DeleteModel(small));
+    desk.act(Action::DeleteModel(tab_model()));
+    assert!(new.as_ref().unwrap().exists() && !old.as_ref().unwrap().exists());
+    desk.restart();
+    assert_eq!(runs(&desk), new, "the choice still counts");
+
+    // The one that suits this Mac comes back the same way. A job without any model only gets its choice.
+    desk.act(Action::PickModels);
+    assert_eq!(desk.world().downloads.iter().map(|(_, package)| *package).collect::<Vec<_>>(), [tab_model()]);
+    assert_eq!((runs(&desk), desk.state().ready(Job::CallNotes)), (new, None));
+}
+
+/// Somebody deletes a file in Finder, or a later version doesn't know a model.
+#[test]
+fn a_choice_that_isnt_there_stops_nothing() {
+    let mut desk = Desk::empty();
+    desk.get_models();
+    desk.get(tab_model());
+    desk.start();
+    desk.act(Action::UseModel(Job::Tab, "Qwen3.5 0.8B Base".into()));
+    desk.engine.as_mut().unwrap().state.chosen.insert(Job::Tab, "A model of another version".into());
+    desk.act(Action::StopDownload(package(Job::Tab, "Qwen3.5 0.8B Base")));
+    desk.restart();
+    assert_eq!(desk.state().ready(Job::Tab), Some(tab_model()));
+    assert_eq!(desk.state().chosen[&Job::Tab], "A model of another version", "it can come back");
+}
+
+fn allowed() -> Permissions {
+    use steno_mac::permissions::{AppSound, Control, Microphone};
+    let (microphone, app_sound, control) = (Microphone::Allowed, AppSound::Allowed, Control::Everywhere);
+    Permissions { microphone, app_sound, control, is_quiet: true }
+}
+
 #[test]
 fn downloads_go_one_after_another() {
     let mut desk = Desk::empty();
     desk.start();
     // What Talk needs comes first.
-    assert_eq!(desk.world().downloads, [(1, Package::Speech)]);
-    desk.act(Action::Download(Package::Notes));
+    assert_eq!(desk.world().downloads, [(1, speech())]);
+    desk.act(Action::Download(notes()));
     assert_eq!(desk.world().downloads.len(), 1);
-    desk.get(Package::Speech);
-    desk.send(Input::Download { number: 1, package: Package::Speech, progress: Progress::Done });
-    assert_eq!(desk.world().downloads.last(), Some(&(2, Package::Speakers)));
+    desk.get(speech());
+    desk.send(Input::Download { number: 1, package: speech(), progress: Progress::Done });
+    assert_eq!(desk.world().downloads.last(), Some(&(2, speakers())));
     assert_eq!(desk.state().modes[&Mode::Talk], Now::Ready);
     // One that waits can be taken out, and the one that runs goes on.
-    desk.act(Action::StopDownload(Package::Notes));
+    desk.act(Action::StopDownload(notes()));
     assert_eq!(desk.world().downloads.len(), 2);
-    desk.act(Action::Download(Package::Notes));
-    let failed = Progress::Failed("no network".into());
-    desk.send(Input::Download { number: 2, package: Package::Speakers, progress: failed });
-    assert_eq!(desk.world().downloads.last(), Some(&(3, Package::Notes)));
-    assert!(desk.state().download_failed.contains(&Package::Speakers));
+    desk.act(Action::Download(notes()));
+    let failed = Progress::Failed(NotThere::BrokeOff, "no network".into());
+    desk.send(Input::Download { number: 2, package: speakers(), progress: failed });
+    assert_eq!(desk.world().downloads.last(), Some(&(3, notes())));
+    assert!(desk.state().download_failed.contains_key(&speakers()));
 }
 
 #[test]
@@ -1545,7 +1633,7 @@ fn an_older_version_gets_calls_turned_on() {
 fn a_call_that_goes_on_after_a_start_has_its_models() {
     let mut desk = Desk::empty();
     desk.get_models();
-    desk.get(Package::Notes);
+    desk.get(notes());
     desk.start();
     let settings = desk.world().calls_settings.as_ref().expect("Calls run");
     assert!(settings.notes.is_some());
@@ -1607,11 +1695,11 @@ fn tab_gets_its_model_and_says_what_it_does() {
     assert_eq!((desk.state().status(Mode::Tab), model(&desk)), ("Turned Off", None));
 
     desk.act(Action::Set(Switch::Mode(Mode::Tab), true));
-    assert_eq!(desk.world().downloads.last().unwrap().1, Package::Tab);
+    assert_eq!(desk.world().downloads.last().unwrap().1, tab_model());
     desk.send(Input::Tab(tab::Update::Doing(Now::NoModel)));
     desk.downloads(Progress::Bytes(1));
     assert_eq!(desk.state().status(Mode::Tab), "Downloading Model");
-    desk.get(Package::Tab);
+    desk.get(tab_model());
     desk.downloads(Progress::Done);
     assert!(model(&desk).is_some_and(|file| file.exists()));
 

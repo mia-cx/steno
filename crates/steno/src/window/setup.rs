@@ -1,8 +1,8 @@
 //! What macOS has to allow, and how.
-use super::Main;
+use super::{Main, models::why_not};
 use crate::{
     look::{Look, push, symbol},
-    models::Package,
+    models::{Job, Package},
     state::{Action, Mode, OldWriting, Permission, State},
 };
 use gpui_kit::{
@@ -55,14 +55,12 @@ impl Main {
             QuietMac => has(Mode::Tab),
         });
         // Everything else is of no use without the first one.
-        let packages = Package::ALL.into_iter().filter(|package| match package {
-            Package::Speech => true,
-            Package::Tab => has(Mode::Tab),
-            _ => has(Mode::Call),
-        });
+        let jobs = [Job::TalkSpeech, Job::CallVoices, Job::CallNotes, Job::Tab];
+        let jobs = jobs.into_iter().filter(|job| has(job.mode()));
+        let packages = jobs.filter_map(|job| Some((job, state.package(job)?)));
         let permissions = needed.map(|one| self.permission(one, cx));
         let mut sections = vec![
-            self.look.section("Models", packages.map(|package| self.package(package, state))),
+            self.look.section("Models", packages.map(|(job, package)| self.package(job, package, state))),
             self.look.section("Permissions", permissions.chain(state.in_the_way().map(|does| self.globe(does)))),
         ];
         if !state.granted.contains(&Apps) {
@@ -96,19 +94,22 @@ impl Main {
         self.look.row("Your writing from StenoTab", detail, button).into_any_element()
     }
 
-    fn package(&self, package: Package, state: &State) -> AnyElement {
+    fn package(&self, job: Job, package: Package, state: &State) -> AnyElement {
         let look = self.look;
         let name = package.model();
-        let has_failed = state.download_failed.contains(&package);
+        let failed = state.download_failed.get(&package).map(|why| why_not(package, *why));
+        let has_failed = failed.is_some();
         let (icon, tint, detail) = match () {
-            () if state.downloaded.contains(&package) => ("checkmark.circle.fill", look.green, "Ready"),
+            () if state.downloaded.contains(&package) => ("checkmark.circle.fill", look.green, "ready".into()),
             () if state.downloading.contains_key(&package) => {
-                ("arrow.down.circle.fill", look.accent_ink, "Downloading")
+                ("arrow.down.circle.fill", look.accent_ink, "downloading".into())
             }
-            () if has_failed => ("exclamationmark.circle.fill", look.secondary, "The download stopped"),
-            () => ("arrow.down.circle", look.secondary, "Not downloaded"),
+            () => match failed {
+                Some(why) => ("exclamationmark.circle.fill", look.secondary, why),
+                None => ("arrow.down.circle", look.secondary, "not downloaded".into()),
+            },
         };
-        let detail = format!("{}, {}, {}", package.purpose(), package.size(), detail.to_lowercase());
+        let detail = format!("{}, {}, {}", job.purpose(), package.size(), detail);
         let control = if let Some(done) = state.downloading.get(&package) {
             Some(self.downloading(package, *done).into_any_element())
         } else if state.downloaded.contains(&package) {
@@ -117,7 +118,7 @@ impl Main {
             let label = if has_failed { "Try Again" } else { "Download" };
             // The first model is what somebody needs to begin.
             let button = push(SharedString::from(format!("download {name}")), label);
-            let button = if package == Package::Speech { button.primary() } else { button };
+            let button = if job == Job::TalkSpeech { button.primary() } else { button };
             let button = button.accessibility_label(format!("{label}: {name}"));
             Some(button.on_click(self.sends(Action::Download(package))).into_any_element())
         };

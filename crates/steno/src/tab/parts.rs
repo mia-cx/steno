@@ -1,4 +1,5 @@
 //! Everything outside the Engine of Tab: the field with the cursor, the grey text, the model and the owner's keys.
+use crate::models::Job;
 use crate::state::{AppRule, AppSwitch, Context, Mode, Now, State, Switch};
 use std::{
     collections::BTreeMap,
@@ -133,10 +134,9 @@ impl Settings {
     pub fn of(state: &State, models: &Path) -> Self {
         let set = |app: &AppRule| Some((app.id.clone(), *app.set.get(&AppSwitch::Suggest)?));
         let reads = |what| state.is_on(Switch::Read(what));
-        let package = crate::models::Package::Tab;
         Self {
             is_on: state.is_on(Switch::Mode(Mode::Tab)) && state.may_work(Mode::Tab),
-            model: state.downloaded.contains(&package).then(|| models.join(package.files()[0].name)),
+            model: state.ready(Job::Tab).map(|package| package.path(models)),
             servers: crate::calls::mac::servers(&state.server),
             rules: Rules {
                 others: state.is_on(Switch::OtherApps(AppSwitch::Suggest)),

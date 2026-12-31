@@ -3,8 +3,11 @@
 //! ```sh
 //! STENO_MODELS=<folder> scripts/cargo test -p steno -- --ignored --nocapture tab::real
 //! ```
+//!
+//! `STENO_TAB=<model>` takes another one of the table, and shows what it suggests.
 use super::{made_up::*, *};
 use crate::{
+    models::{self, Job},
     state::{Action, Mode, Switch},
     texts::Texts,
 };
@@ -32,6 +35,10 @@ struct Real {
 impl Real {
     fn new() -> Self {
         let mut desk = Desk::new();
+        if let Ok(model) = std::env::var("STENO_TAB") {
+            desk.state.chosen.insert(Job::Tab, model);
+            desk.state.downloaded = models::Package::all().collect();
+        }
         let (tell, inbox) = channel();
         desk.models = std::env::var_os("STENO_MODELS").expect("STENO_MODELS").into();
         let texts = Arc::new(Texts::new(desk.models.clone()).unwrap());
@@ -100,7 +107,16 @@ impl Real {
             self.desk.screen().paper.as_mut().unwrap().before.push(letter);
             self.desk.notice();
         }
-        self.wait(Duration::from_secs(3), true).then(|| typed.elapsed().as_secs_f64() * 1_000.)
+        let is_shown = self.wait(Duration::from_secs(3), true);
+        let time = typed.elapsed().as_secs_f64() * 1_000.;
+        if std::env::var_os("STENO_TAB").is_some() {
+            println!(
+                "{:?} goes on with {:?}",
+                self.desk.screen().paper.as_ref().unwrap().before,
+                self.desk.tabs.tab.suggestion()
+            );
+        }
+        is_shown.then_some(time)
     }
 }
 

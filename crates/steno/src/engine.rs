@@ -17,10 +17,10 @@ pub use world::{Chore, Folders, Update, World};
 use crate::{
     agents,
     calls::{self, CALL, TextModel},
-    models::{self, Package},
+    models::{self, Job, Package},
     state::{
-        Action, AppRule, AppSwitch, CallApp, Deleted, Detail, Entry, Export, Kept, Kind, Mode, ModelTrouble, Now,
-        OldWriting, Pairs, Permission, Secret, Service, State, Switch, Trouble,
+        Action, AppRule, AppSwitch, CallApp, Deleted, Detail, Entry, Export, Kept, Kind, Mode, ModelTrouble, NotThere,
+        Now, OldWriting, Pairs, Permission, Secret, Service, State, Switch, Trouble,
     },
     tab,
 };
@@ -179,7 +179,8 @@ struct Leaves {
 pub enum Progress {
     Bytes(u64),
     Done,
-    Failed(String),
+    /// With the reason in the words of the system, for the log.
+    Failed(NotThere, String),
 }
 
 pub struct Engine<W> {
@@ -340,13 +341,9 @@ impl<W: World> Engine<W> {
             self.state.chosen = models::pick(self.state.memory);
         }
         self.world.wake_cleaner();
-        if !self.has_speech {
-            self.download(Package::Speech);
-        }
-        // It is small, and without it everybody in an app is the same person.
-        if !self.state.downloaded.contains(&Package::Speakers) {
-            self.download(Package::Speakers);
-        }
+        // Talk can't do without the first one. The second one is small, and without it everybody in an app is the same person.
+        self.get_for(Job::TalkSpeech);
+        self.get_for(Job::CallVoices);
         self.turn_talk(now);
         self.settle(now);
     }
@@ -980,8 +977,12 @@ impl<W: World> Engine<W> {
                 }
             }
             // Nothing else can be done without it.
-            Action::Set(Switch::Mode(Mode::Tab), true) if !self.state.downloaded.contains(&Package::Tab) => {
-                self.download(Package::Tab);
+            Action::Set(Switch::Mode(Mode::Tab), true) => self.get_for(Job::Tab),
+            Action::DeleteModel(package) if self.state.can_delete(*package) => {
+                if let Err(error) = std::fs::remove_file(package.path(&self.folders.models)) {
+                    self.folders.log.write(&format!("a model isn't deleted: {error}"));
+                    return;
+                }
             }
             Action::ForgetWriting => {
                 self.world.tell_tabs(tab::Input::Forget);
@@ -1042,7 +1043,8 @@ impl<W: World> Engine<W> {
         if is_key {
             self.show_talk_key();
         }
-        if let Some(package) = to_download {
+        // A model that is chosen comes by itself.
+        for package in to_download.into_iter().chain(self.state.next.values().copied()).collect::<Vec<_>>() {
             self.download(package);
         }
         if is_keep {
@@ -1182,8 +1184,12 @@ impl<W: World> Engine<W> {
 
     fn settings_for_calls(&self) -> calls::Settings {
         let state = &self.state;
-        let has_notes = state.downloaded.contains(&Package::Notes);
-        let notes = has_notes.then(|| TextModel::Local(self.folders.models.join(Package::Notes.files()[0].name)));
+        let notes = state.ready(Job::CallNotes);
+        let notes = notes.map(|package| TextModel::Local(package.path(&self.folders.models)));
+        // A Call that runs stays with the model that it began with.
+        let begun = self.call_settings.as_ref().and_then(|settings| settings.notes.clone());
+        let begun = begun.filter(|model| state.in_call() && matches!(model, TextModel::Local(_)));
+        let notes = begun.or(notes);
         let cloud = || Some(TextModel::Cloud(state.cloud.clone()?, self.cloud_key.clone()));
         // Only the owner sends the Notes there. Without it, they are made here again.
         let notes = if state.has_cloud_notes { cloud() } else { notes };
@@ -1464,11 +1470,18 @@ impl<W: World> Engine<W> {
     }
 
     fn look_for_speech(&mut self) {
-        let is_there =
-            |package: &Package| package.files().iter().all(|file| self.folders.models.join(file.name).exists());
-        self.state.downloaded = Package::ALL.into_iter().filter(is_there).collect();
-        self.has_speech = self.state.downloaded.contains(&Package::Speech);
+        self.state.downloaded = Package::all().filter(|package| package.is_in(&self.folders.models)).collect();
+        self.has_speech = self.state.ready(Job::TalkSpeech).is_some();
         self.is_changed = true;
+    }
+
+    /// Gets the model for a job that has none.
+    fn get_for(&mut self, job: Job) {
+        if self.state.ready(job).is_none()
+            && let Some(package) = self.state.package(job)
+        {
+            self.download(package);
+        }
     }
 
     fn download(&mut self, package: Package) {
@@ -1501,23 +1514,24 @@ impl<W: World> Engine<W> {
         self.is_changed = true;
         match progress {
             Progress::Bytes(bytes) => {
-                let all: u64 = package.files().iter().map(|file| file.bytes).sum();
                 if let Some(done) = self.state.downloading.get_mut(&package) {
-                    *done = bytes as f32 / all as f32;
+                    *done = bytes as f32 / package.bytes() as f32;
                 }
             }
             Progress::Done => {
-                self.state.downloading.remove(&package);
+                self.state.arrived(package);
                 self.look_for_speech();
+                self.save();
                 self.after_download(package);
-                if package == Package::Speech {
+                if self.state.package(Job::TalkSpeech) == Some(package) {
                     self.turn_talk(now);
                 }
             }
-            Progress::Failed(reason) => {
+            Progress::Failed(why, reason) => {
                 self.folders.log.write(&format!("the download stopped: {reason}"));
-                if self.state.downloading.remove(&package).is_some() {
-                    self.state.download_failed.insert(package);
+                if self.state.downloading.contains_key(&package) {
+                    self.state.broke_off(package);
+                    self.state.download_failed.insert(package, why);
                 }
                 self.after_download(package);
             }

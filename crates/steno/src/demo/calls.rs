@@ -6,7 +6,7 @@
 use crate::{
     calls::{self, Change, Page, Paper, Sheet, Wish, Work},
     change_call,
-    models::Package,
+    models::Job,
     search::{Found, What},
     state::{self, State},
 };
@@ -364,7 +364,7 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
             page = garden(CallId(1), "Garden plans");
             (page.notes, page.wants_notes) = (Notes::default(), true);
             state.update(cx, |state, cx| {
-                state.downloaded.remove(&Package::Notes);
+                state.ready(Job::CallNotes).map(|package| state.downloaded.remove(&package));
                 cx.notify();
             });
         }
@@ -425,7 +425,7 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
             page.notes = Notes::default();
             state.update(cx, |state, _| {
                 state.drafts = None;
-                state.downloaded.remove(&Package::Notes);
+                state.ready(Job::CallNotes).map(|package| state.downloaded.remove(&package));
             });
         }
         "long" => {

@@ -11,7 +11,11 @@ use super::{
     mac::{Links, Mac, Older, read_older},
     *,
 };
-use crate::{engine, made_up::Keys, models::Package};
+use crate::{
+    engine,
+    made_up::Keys,
+    models::{Job, Package},
+};
 use core::prelude::v1::test;
 use futures::channel::mpsc::unbounded;
 use std::{
@@ -214,7 +218,7 @@ fn a_real_call_from_two_recordings() {
     let settings = Settings {
         memory: 16,
         cleans: true,
-        notes: Some(TextModel::Local(models.join(Package::Notes.files()[0].name))),
+        notes: Some(TextModel::Local(Package::of(Job::CallNotes, "Ministral 3 3B 2512", 16).unwrap().path(&models))),
         folder: Some(folder.join("files")),
         ..Settings::default()
     };

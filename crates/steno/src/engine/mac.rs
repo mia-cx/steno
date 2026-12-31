@@ -9,16 +9,20 @@ use crate::{
     guard::Guard,
     models::Package,
     search::Search,
-    state::{AppRule, CallApp, Permission},
+    state::{AppRule, CallApp, NotThere, Permission},
     tab::{self, Tabs},
     texts::Texts,
 };
 use futures::channel::mpsc::UnboundedSender;
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSBundle, NSLocale, NSString};
+use objc2_foundation::{
+    NSBundle, NSLocale, NSNumber, NSString, NSURL, NSURLVolumeAvailableCapacityForImportantUsageKey,
+};
 use std::{
     collections::HashMap,
+    ffi::CString,
+    fs,
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::{
@@ -40,8 +44,11 @@ use steno_mac::{
     microphone::Recording,
     permissions::{self, AppSound, Microphone, Pane, Permissions},
 };
-use steno_speech::{Helper, download};
+use steno_speech::{Helper, ModelFile, download};
 use steno_store::{CallId, StenoTab, Store};
+
+/// A download leaves this many bytes free for everything else on the Mac.
+const SPARE: u64 = 1_000_000_000;
 
 /// Apple's model falls asleep about 5 seconds after it did something.
 const AWAKE: Duration = Duration::from_secs(3);
@@ -239,6 +246,31 @@ impl Drop for Ended {
     }
 }
 
+/// How many bytes of this are still to come.
+fn needed(package: Package, folder: &Path) -> u64 {
+    let have = |path: PathBuf| path.metadata().map_or(0, |file| file.len());
+    let left =
+        |file: &ModelFile| file.bytes.saturating_sub(have(folder.join(file.name())).max(have(file.part(folder))));
+    package.files().map(left).sum()
+}
+
+/// How many bytes macOS can make free in this folder for something that the owner asked for. It clears its own caches then.
+/// A disk that doesn't know gives what is free right now.
+fn free_room(folder: &Path) -> Option<u64> {
+    let existing = folder.ancestors().find(|folder| folder.exists())?;
+    let url = NSURL::fileURLWithPath(&NSString::from_str(existing.to_str()?));
+    let mut value = None;
+    let key = unsafe { NSURLVolumeAvailableCapacityForImportantUsageKey };
+    let found = unsafe { url.getResourceValue_forKey_error(&mut value, key) };
+    let important = found.ok().and(value).and_then(|value| value.downcast::<NSNumber>().ok());
+    let important = important.map_or(0, |number| number.unsignedLongLongValue());
+    let path = CString::new(existing.to_str()?).ok()?;
+    let mut now: libc::statfs = unsafe { std::mem::zeroed() };
+    let is_known = unsafe { libc::statfs(path.as_ptr(), &mut now) } == 0;
+    let now = if is_known { now.f_bavail * u64::from(now.f_bsize) } else { 0 };
+    Some(important.max(now)).filter(|free| *free > 0)
+}
+
 impl World for Mac {
     fn front_app(&mut self) -> Option<AppRule> {
         front_app()
@@ -404,6 +436,11 @@ impl World for Mac {
         let (inbox, before) = (self.inbox.clone(), self.downloads.take());
         self.downloads = Some(after(before, move || {
             let send = |progress| drop(inbox.send(Input::Download { number, package, progress }));
+            let (needs, free) = (needed(package, &folder), free_room(&folder));
+            if free.is_some_and(|free| free < needs + SPARE) {
+                let reason = format!("it needs {needs} bytes, and there are {free:?}");
+                return send(Progress::Failed(NotThere::NoRoom(free.unwrap_or_default()), reason));
+            }
             let (mut done, mut told) = (0, Instant::now());
             for file in package.files() {
                 let progress = |bytes| {
@@ -414,7 +451,11 @@ impl World for Mac {
                     if stop.load(Ordering::Relaxed) { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
                 };
                 if let Err(error) = download(file, &folder, progress) {
-                    return send(Progress::Failed(error.to_string()));
+                    if matches!(error, steno_speech::Error::Stopped) {
+                        // The owner doesn't want it, so it takes no room either.
+                        let _ = fs::remove_file(file.part(&folder));
+                    }
+                    return send(Progress::Failed(NotThere::BrokeOff, error.to_string()));
                 }
                 done += file.bytes;
             }

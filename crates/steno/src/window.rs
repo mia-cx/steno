@@ -233,7 +233,9 @@ impl Main {
         self.job = job;
         // Every list starts at the top.
         self.scroll = ScrollHandle::new();
-        self.first_model = self.state(cx).chosen.get(&job).cloned();
+        let state = self.state(cx);
+        let built_in = state.chosen.get(&job).cloned();
+        self.first_model = state.ready(job).map(|package| package.model().to_owned()).or(built_in);
         cx.notify();
     }
 

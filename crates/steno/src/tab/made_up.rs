@@ -8,7 +8,7 @@ use super::{
 use crate::{
     engine,
     made_up::Keys,
-    models::Package,
+    models::Job,
     state::{Action, AppRule, Mode, Permission, State, Switch},
 };
 use std::{
@@ -319,7 +319,7 @@ impl Desk {
     pub fn new() -> Self {
         let mut state = engine::new_installation(16);
         state.apply(Action::Set(Switch::Mode(Mode::Tab), true));
-        state.downloaded = Package::ALL.into();
+        state.downloaded = state.package(Job::Tab).into_iter().collect();
         state.granted = [Permission::Apps].into();
         state.apps = vec![app("com.apple.Notes", "Notes"), app("com.apple.mail", "Mail")];
         Self::with(state)
