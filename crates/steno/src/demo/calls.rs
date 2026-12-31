@@ -1,7 +1,7 @@
 //! Made-up Calls, and answers to what the owner does in their window. No names here belong to anybody.
 //!
 //! `--demo call` is a Call that runs. These show it at other moments: `call-start`, `call-muted`, `call-lost`,
-//! `call-forbidden`, `call-full`, `call-small`, `call-ending`, `call-tidying`, `call-done`, `call-unfinished`, `call-draft`, `call-writing`,
+//! `call-forbidden`, `call-full`, `call-small`, `call-ending`, `call-tidying`, `call-done`, `call-unfinished`, `call-draft`, `call-long-draft`, `call-writing`,
 //! `call-failed`, `call-no-key`, `call-project`, `call-no-project`, `call-board`, `call-studio`, `call-drawing` and `call-no-model`. `call-long` has two hours, and more words every moment.
 use crate::{
     calls::{self, Change, Page, Paper, Sheet, Wish, Work},
@@ -393,10 +393,11 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
         }
         "done" => page = garden(CallId(1), "Garden plans"),
         "no-key" => page.notes_failed = Some(calls::Failure::SignIn),
-        "draft" | "writing" | "failed" | "project" | "no-project" => {
+        "draft" | "long-draft" | "writing" | "failed" | "project" | "no-project" => {
             page = garden(CallId(1), "Garden plans");
             page.papers = vec![match moment {
                 "-draft" | "-project" | "-no-project" => paper(MAIL, Work::Done),
+                "-long-draft" => paper(&MAIL.repeat(40), Work::Done),
                 "-writing" => paper("", Work::Runs),
                 _ => paper("", Work::Failed(calls::Failure::SignIn)),
             }];
@@ -597,6 +598,14 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             },
             cx,
         ),
+        Wish::OpenInT3Code(call, name) => {
+            let page = shown(call, cx);
+            let Some(paper) = page.iter().flat_map(|page| &page.papers).find(|paper| paper.name == name) else {
+                return;
+            };
+            let text = calls::ForT3Code { title: name.trim_end_matches(".md").into(), text: paper.sheet.text() };
+            change_call(call, Change::ForT3Code(name, Box::new(text)), cx);
+        }
         Wish::DeleteDraft(call, name) => {
             let paper = shown(call, cx).and_then(|page| page.papers.into_iter().find(|paper| paper.name == name));
             paper.into_iter().for_each(|paper| change_call(call, Change::NoPaper(Box::new(paper)), cx));

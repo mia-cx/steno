@@ -169,6 +169,13 @@ impl Sheet {
     }
 }
 
+/// A document as T3 Code gets it, with stand-ins for private details.
+#[derive(Clone, Debug)]
+pub struct ForT3Code {
+    pub title: String,
+    pub text: String,
+}
+
 /// How far a model is with a paper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Work {
@@ -192,6 +199,8 @@ pub enum Change {
     NoPaper(Box<Paper>),
     /// An agent did this on the board with this name, and the owner can take it back.
     Drawn(String, Box<Step>),
+    /// The owner wants the document with this name in T3 Code.
+    ForT3Code(String, Box<ForT3Code>),
     Title(String),
     Project(Option<Project>),
     Status(Option<Status>),
@@ -226,6 +235,7 @@ impl Page {
             Change::NoPaper(paper) => self.papers.retain(|there| there.name != paper.name),
             // The board itself comes right after it.
             Change::Drawn(..) => {}
+            Change::ForT3Code(..) => {}
             Change::Title(title) => self.title = title,
             Change::Project(project) => self.project = project,
             Change::Status(status) => self.status = status,

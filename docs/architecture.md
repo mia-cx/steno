@@ -76,6 +76,7 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
   - **Codex** starts in the folder for drafts. When the owner trusts a project, Codex takes `.codex/config.toml` from the folder that it starts in, with limits, servers and `AGENTS.md`. Its limits get a new name every time, because it adds up all limits of one name. The sandbox of macOS refused every link, and also held for commands that the owner's own rules allow.
   - Codex answers a start with the limits that count. When they are wider than Steno's, it gets no question.
 - When the owner takes the folder away, a model that still reads it stops at once.
+- A draft goes to T3 Code only with a click, with stand-ins for private details, and as a text that the owner still has to send there ([how](research/t3-code.md)).
 
 ## Whiteboards
 

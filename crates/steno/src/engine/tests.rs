@@ -75,6 +75,7 @@ struct Fake {
     stenotab: Vec<i64>,
     /// The number of each import that read it, which asks the owner.
     stenotab_reads: Vec<u64>,
+    has_t3_code: bool,
     state: State,
     bars: Vec<Option<Bar>>,
     /// The key to talk, and whether Escape is Steno's.
@@ -273,6 +274,10 @@ impl World for Fake {
         self.is_guarded = is_on;
     }
 
+    fn has_t3_code(&self) -> bool {
+        self.has_t3_code
+    }
+
     fn countries(&self) -> Vec<String> {
         Vec::new()
     }
@@ -377,6 +382,7 @@ impl Desk {
             is_guarded: false,
             stenotab: self.stenotab.clone(),
             stenotab_reads: Vec::new(),
+            has_t3_code: false,
             state: State::default(),
             bars: Vec::new(),
             keys: (None, false),
@@ -1705,6 +1711,17 @@ fn a_key_is_only_in_the_password_store() {
     let (notes, drafts) = told(&desk).unwrap();
     assert!(!matches!(notes, Some(calls::TextModel::Cloud(..))) && drafts.is_none());
     assert_eq!(holds(&desk.folder.path().join("keys")), 0);
+}
+
+/// The owner can install it or throw it away while Steno runs.
+#[test]
+fn a_call_that_opens_knows_whether_t3_code_is_there() {
+    let mut desk = Desk::new();
+    for is_there in [false, true, false] {
+        desk.play().has_t3_code = is_there;
+        desk.act(Action::Call(calls::Wish::Open(CallId(1))));
+        assert_eq!(desk.state().has_t3_code, is_there);
+    }
 }
 
 #[test]

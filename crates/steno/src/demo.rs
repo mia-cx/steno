@@ -175,6 +175,7 @@ pub fn state() -> State {
             .map(|(id, name, is_in_call)| CallApp { id: id.into(), name: name.into(), is_in_call })
             .into(),
         drafts: Some(Service::ClaudeCode),
+        has_t3_code: true,
         keep: [(Kept::DictatedText, 90), (Kept::DictatedSound, 7), (Kept::CallSound, 30), (Kept::Writing, 90)].into(),
         stored_bytes: 48_300_000,
         learned: 214,

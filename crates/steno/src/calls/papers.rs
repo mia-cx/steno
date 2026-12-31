@@ -1,5 +1,5 @@
 //! The documents and whiteboards that the owner asks for, in a Call or afterwards. A model works on one at a time.
-use super::{Answer, Change, Desk, Failure, Paper, Parts, Project, Question, Sheet, Work, Written, restore};
+use super::{Answer, Change, Desk, Failure, ForT3Code, Paper, Parts, Project, Question, Sheet, Work, Written, restore};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -197,6 +197,14 @@ impl Papers {
             self.wait(call, &paper);
             desk.change(call, Change::Paper(Box::new(Paper { work: Work::Waits, ..paper })));
         }
+    }
+
+    /// Gives a document to its window, which opens T3 Code with it. The thread there goes to a cloud model.
+    pub fn open_in_t3_code<P: Parts>(&self, call: CallId, name: &str, desk: &mut Desk<P>) {
+        let Some(paper) = desk.paper(call, name).filter(|paper| paper.sheet.board().is_none()) else { return };
+        let mut hide = |text: &str| desk.hide_from_services(call, text, &paper.hidden).0;
+        let (title, text) = (hide(name.trim_end_matches(".md")), hide(&paper.sheet.text()));
+        desk.change(call, Change::ForT3Code(name.into(), Box::new(ForT3Code { title, text })));
     }
 
     pub fn delete<P: Parts>(&mut self, call: CallId, name: &str, desk: &mut Desk<P>) {

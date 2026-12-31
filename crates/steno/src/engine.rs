@@ -922,7 +922,14 @@ impl<W: World> Engine<W> {
     /// Does what the owner asked for in the window, the menu or the bar.
     fn act(&mut self, action: Action, now: Duration) {
         let action = match action {
-            Action::Call(wish) => return self.world.tell_calls(calls::Input::Wish(wish)),
+            Action::Call(wish) => {
+                // The owner can install it while Steno runs.
+                if let calls::Wish::Start(_) | calls::Wish::Open(_) | calls::Wish::OpenAt(..) = wish {
+                    let has_t3_code = self.world.has_t3_code();
+                    self.is_changed |= std::mem::replace(&mut self.state.has_t3_code, has_t3_code) != has_t3_code;
+                }
+                return self.world.tell_calls(calls::Input::Wish(wish));
+            }
             action => action,
         };
         self.is_changed = true;
