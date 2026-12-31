@@ -34,6 +34,8 @@ struct Mac {
     calls: Receiver<Input>,
 }
 
+/// Those who answer agents have a low priority, so on a busy Mac an answer can take a while.
+const PATIENCE: Duration = Duration::from_secs(60);
 const CARD: &str = "4111 1111 1111 1111";
 
 impl Mac {
@@ -201,7 +203,7 @@ fn a_new_key_ends_what_is_connected() {
     let socket = mac.socket();
     let asked = Ask::AddDocument { call: call.0, name: "a mail".into(), text: "Hi".into() };
     let waits = thread::spawn(move || ask(&socket, "new", &asked));
-    let input = mac.calls.recv_timeout(Duration::from_secs(5));
+    let input = mac.calls.recv_timeout(PATIENCE);
     let Ok(Input::Document { answer, is_still, .. }) = input else { panic!("nothing") };
     assert!(is_still());
     mac.set(|settings| settings.key = Some("newer".into()));
@@ -288,7 +290,7 @@ fn add(mac: &Mac, call: CallId, name: &str, text: &str) -> Added {
     let asked = Ask::AddDocument { call: call.0, name: name.into(), text: text.into() };
     let (socket, key) = (mac.socket(), mac.settings.key.clone().unwrap());
     let waits = thread::spawn(move || ask(&socket, &key, &asked));
-    let input = mac.calls.recv_timeout(Duration::from_secs(5));
+    let input = mac.calls.recv_timeout(PATIENCE);
     let Ok(Input::Document { name, text, hidden, written, answer, .. }) = input else { panic!("nothing came") };
     answer.send(Ok(())).unwrap();
     (name, text, hidden, written, waits.join().unwrap().unwrap().remove(0))

@@ -71,6 +71,11 @@ pub enum TextModel {
 }
 
 impl TextModel {
+    /// The owner's own coding agent, which can read files.
+    pub fn is_harness(&self) -> bool {
+        matches!(self, Self::ClaudeCode | Self::Codex)
+    }
+
     /// Whether the text goes to a service. Then private details are hidden first.
     pub fn is_elsewhere(&self) -> bool {
         !matches!(self, Self::Local(_))
@@ -83,12 +88,16 @@ pub struct Question {
     /// The JSON schema of the answer. `None` when the answer is Markdown.
     pub schema: Option<Value>,
     pub max_tokens: u32,
+    /// A folder that the model may read for this, when it is a Harness.
+    pub project: Option<PathBuf>,
 }
 
 pub struct Answer {
     pub text: String,
     /// The model reached the longest answer that it was allowed to give.
     pub is_cut_off: bool,
+    /// It was made without the folder, because that couldn't be read.
+    pub misses_project: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +168,8 @@ pub enum Wish {
     OpenAt(CallId, steno_core::transcript::TurnId),
     Close(CallId),
     Title(CallId, String),
+    /// Lets the documents of this Call read a folder, or takes that back.
+    SetProject(CallId, Option<PathBuf>),
     Name(CallId, steno_core::transcript::SpeakerId, String),
     /// Says that the first Speaker is the same person as the second.
     Join(CallId, steno_core::transcript::SpeakerId, steno_core::transcript::SpeakerId),

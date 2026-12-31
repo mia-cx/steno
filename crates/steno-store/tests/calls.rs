@@ -337,6 +337,24 @@ fn names_and_people_change_the_same_with_and_without_a_store() {
 }
 
 #[test]
+fn a_call_keeps_the_folder_for_its_drafts() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = open(&folder);
+    let call = store.start_call("Plan", day(0)).unwrap();
+    assert_eq!(store.call(call).unwrap().project, None);
+    let project = folder.path().join("mijn café");
+    store.set_project(call, Some(&project)).unwrap();
+    drop(store);
+    let mut store = open(&folder);
+    assert_eq!(store.call(call).unwrap().project, Some(project));
+    store.set_project(call, None).unwrap();
+    assert_eq!(store.call(call).unwrap().project, None);
+    store.stop_call(call, day(0)).unwrap();
+    store.delete_call(call).unwrap();
+    assert!(matches!(store.set_project(call, None), Err(Error::NotFound)));
+}
+
+#[test]
 fn search_finds_dictations_and_turns_by_words() {
     let folder = tempfile::tempdir().unwrap();
     let mut store = open(&folder);

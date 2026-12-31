@@ -783,6 +783,7 @@ impl Live {
             text,
             schema: request.schema.clone(),
             max_tokens: request.max_tokens,
+            project: None,
         };
         self.noting = Some((ask, request, way_back));
         desk.parts.ask(self.tag(ask), &model, question);

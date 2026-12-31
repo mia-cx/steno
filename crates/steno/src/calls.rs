@@ -23,7 +23,7 @@ mod tests;
 
 pub use gate::Gate;
 pub use images::Images;
-pub use page::{Change, Page, Paper, Sheet, Work, Written};
+pub use page::{Change, Page, Paper, Project, Sheet, Work, Written};
 pub use papers::{Drawn, NotDrawn, free_name};
 pub use parts::{Answer, Failure, Now, Parts, Pressure, Question, Settings, TextModel, Update, Wish};
 
@@ -480,6 +480,7 @@ impl<P: Parts> Calls<P> {
             Wish::DraftAgain(call, name) => self.papers.again(call, &name, &mut self.desk),
             Wish::DeleteDraft(call, name) => self.papers.delete(call, &name, &mut self.desk),
             Wish::KeepDraft(call, paper) => self.papers.bring_back(call, *paper, &mut self.desk),
+            Wish::SetProject(call, project) => self.papers.use_project(call, project, &mut self.desk),
             wish => {
                 let is_live = |call| self.live.as_ref().is_some_and(|live| live.id == call);
                 if let Some(call) = self.desk.edit(wish) {
@@ -828,7 +829,7 @@ fn restore_in(value: &mut serde_json::Value, put_back: &mut impl FnMut(&str) -> 
 
 /// A Call as the store has it.
 pub fn load(store: &Store, call: CallId) -> steno_store::Result<Page> {
-    let Call { id, title, started_at, sources, misses_words, wants_notes, state, .. } = store.call(call)?;
+    let Call { id, title, started_at, sources, misses_words, wants_notes, state, project, .. } = store.call(call)?;
     let transcripts = sources.iter().map(|source| Ok((source.id, store.transcript(call, source.id)?)));
     let transcripts: BTreeMap<_, _> = transcripts.collect::<steno_store::Result<_>>()?;
     let (mut papers, mut unread) = (Vec::new(), Vec::new());
@@ -860,6 +861,7 @@ pub fn load(store: &Store, call: CallId) -> steno_store::Result<Page> {
         wants_notes: wants_notes && matches!(state, CallState::Complete(_)),
         people: Vec::new(),
         opens_at: None,
+        project: project.map(Project::at),
         sources,
     };
     let people: Vec<SpeakerId> = page.turns().iter().map(|turn| turn.speaker).collect();

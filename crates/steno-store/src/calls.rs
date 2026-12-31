@@ -1,6 +1,11 @@
 //! Calls, with their Sources, Speakers and turns.
 
-use std::{collections::BTreeMap, ops::Range, time::SystemTime};
+use std::{
+    collections::BTreeMap,
+    ops::Range,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use jiff::{Timestamp, tz::TimeZone};
 use rusqlite::{Row, params};
@@ -27,6 +32,8 @@ pub struct Call {
     pub misses_words: bool,
     /// Its Notes aren't done, also when everything else is.
     pub wants_notes: bool,
+    /// The folder that its drafts may read.
+    pub project: Option<PathBuf>,
     pub sources: Vec<Source>,
 }
 
@@ -196,6 +203,12 @@ impl Store {
         found(self.db.execute("UPDATE calls SET title = ?2 WHERE id = ?1", params![call.0, title])?)
     }
 
+    /// Keeps which folder its drafts may read. A path that is no text can't be kept.
+    pub fn set_project(&self, call: CallId, project: Option<&Path>) -> Result<()> {
+        let project = project.and_then(Path::to_str);
+        found(self.db.execute("UPDATE calls SET project = ?2 WHERE id = ?1", params![call.0, project])?)
+    }
+
     /// Keeps that the Notes are done.
     pub fn set_has_notes(&self, call: CallId) -> Result<()> {
         found(self.db.execute("UPDATE calls SET wants_notes = 0 WHERE id = ?1", [call.0])?)
@@ -217,7 +230,7 @@ impl Store {
 
     fn calls_where(&self, condition: &str) -> Result<Vec<Call>> {
         let mut calls = self.db.prepare(&format!(
-            "SELECT id, title, started_at, stopped_at, is_complete, muted_by, misses_words, wants_notes
+            "SELECT id, title, started_at, stopped_at, is_complete, muted_by, misses_words, wants_notes, project
                 FROM calls
                 WHERE {condition} ORDER BY started_at DESC, id DESC"
         ))?;
@@ -251,6 +264,7 @@ impl Store {
                 },
                 misses_words: row.get(6)?,
                 wants_notes: row.get(7)?,
+                project: row.get::<_, Option<String>>(8)?.map(PathBuf::from),
                 sources: sources.collect::<rusqlite::Result<_>>()?,
             })
         })?;

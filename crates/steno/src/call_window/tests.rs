@@ -360,6 +360,34 @@ fn with_a_draft(cx: &mut TestAppContext) -> Screen {
 }
 
 #[gpui_kit::test]
+fn a_folder_for_drafts_is_picked_and_taken_away_again(cx: &mut TestAppContext) {
+    let shown = screen("call-done", cx);
+    shown.tab_to("New", cx);
+    shown.press("enter", cx);
+    shown.step(cx, |window, cx| window.input("a list for Robin", cx));
+    let says = |text: &str, cx: &mut TestAppContext| {
+        let all = shown.elements(cx);
+        all.iter().any(|it| it.label().is_some_and(|label| label.contains(text)))
+    };
+    shown.tab_to("Choose Folder…", cx);
+    shown.press("enter", cx);
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files);
+        Some(vec!["/Users/mara/garden-site".into()])
+    });
+    cx.run_until_parked();
+    assert_eq!(shown.page(cx).project, Some(crate::calls::Project::at("/Users/mara/garden-site".into())));
+    assert!(says("Stop letting drafts read garden-site", cx));
+    shown.tab_to("Stop letting drafts read garden-site", cx);
+    shown.press("enter", cx);
+    assert_eq!(shown.page(cx).project, None);
+    // What the owner typed before that is still there.
+    shown.tab_to("Draft", cx);
+    shown.press("enter", cx);
+    assert!(shown.has("a list for Robin", cx));
+}
+
+#[gpui_kit::test]
 fn a_whiteboard_is_asked_for_in_the_same_line(cx: &mut TestAppContext) {
     let shown = screen("call-done", cx);
     shown.tab_to("New", cx);
