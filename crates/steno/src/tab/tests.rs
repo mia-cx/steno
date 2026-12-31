@@ -39,7 +39,6 @@ fn only_what_was_surely_written_is_learned() {
         (Insertion::Refused(Refusal::KeysHeld), false, true),
     ] {
         let mut desk = Desk::new();
-        desk.set(Action::Set(Switch::LearnTyping, true));
         desk.types("This is a");
         desk.fake().result = result;
         desk.press(Take::Word);
@@ -401,7 +400,6 @@ fn a_key_behind_something_that_hangs_waits_only_for_a_moment() {
 #[test]
 fn a_field_that_turns_into_one_for_a_password_is_left() {
     let mut desk = Desk::new();
-    desk.set(Action::Set(Switch::LearnTyping, true));
     desk.types("This is a");
     assert!(desk.fake().shown.is_some());
     let asked = desk.fake().asked.len();
@@ -420,7 +418,7 @@ fn a_field_that_turns_into_one_for_a_password_is_left() {
 #[test]
 fn a_change_of_the_settings_ends_everything_that_is_open() {
     let changes = [
-        Action::Set(Switch::LearnTyping, true),
+        Action::Set(Switch::LearnTyping, false),
         Action::Set(Switch::Read(Read::Place), false),
         Action::SetApp("com.apple.mail".into(), AppSwitch::Suggest, false),
         Action::Set(Switch::Mode(Mode::Tab), false),
@@ -497,7 +495,6 @@ fn a_question_dies_when_a_password_field_gets_the_cursor() {
 #[test]
 fn an_app_that_is_turned_off_leaves_nothing_behind() {
     let mut desk = Desk::new();
-    desk.set(Action::Set(Switch::LearnTyping, true));
     desk.types("This is mine");
     desk.set(Action::SetApp("com.apple.Notes".into(), AppSwitch::Suggest, false));
     desk.wait(5_000);
@@ -521,7 +518,6 @@ fn other_apps_follow_the_switch_for_all_of_them() {
 
 /// Writes enough to be an example and to show a style, and starts in the next field.
 fn after_writing(desk: &mut Desk) {
-    desk.set(Action::Set(Switch::LearnTyping, true));
     for number in 0..10 {
         desk.goes_to(Paper { id: format!("paper {number}"), ..Paper::default() });
         desk.types(&format!("we meet at the greenhouse on day {number}"));
@@ -601,6 +597,7 @@ fn tab_learns_from_what_the_owner_allows() {
 #[test]
 fn an_accepted_text_is_kept_when_it_stays_and_with_one_line_before_it() {
     let line = |desk: &mut Desk| {
+        desk.set(Action::Set(Switch::LearnTyping, false));
         desk.types("somebody else's line\nThis is a");
         desk.press(Take::Word);
     };
@@ -640,7 +637,6 @@ fn an_accepted_text_is_kept_when_it_stays_and_with_one_line_before_it() {
 #[test]
 fn an_undone_suggestion_isnt_kept_as_typed() {
     let mut desk = Desk::new();
-    desk.set(Action::Set(Switch::LearnTyping, true));
     desk.types("This is a");
     desk.press(Take::Word);
     desk.goes_to(Paper { id: "1".into(), before: "This is a".into(), ..away() });

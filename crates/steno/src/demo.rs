@@ -107,6 +107,7 @@ pub fn state() -> State {
         CleanUp,
         RemindInCall,
         LearnSuggestions,
+        LearnTyping,
         OtherApps(AppSwitch::Suggest),
         OtherApps(AppSwitch::CleanUp),
         Read(Context::Place),
