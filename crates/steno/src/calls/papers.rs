@@ -85,6 +85,7 @@ impl Kept {
             steps: 0,
             written: self.written,
             own: self.own,
+            misses_project: false,
         })
     }
 }
@@ -113,6 +114,7 @@ impl Papers {
             steps: 0,
             written: None,
             own: BTreeMap::new(),
+            misses_project: false,
         };
         desk.save_paper(call, paper);
         self.waiting.push_back((call, name));
@@ -321,6 +323,9 @@ impl Papers {
             let project = Project { is_missing: answer.misses_project, ..project };
             desk.change(call, Change::Project(Some(project)));
         }
+        if reads_project {
+            paper.misses_project = answer.misses_project;
+        }
         if let Err(error) = paper.sheet.take(&request, &answer.text, answer.is_cut_off) {
             desk.log.write(&format!("an answer for a document is of no use: {error}"));
         }
@@ -352,7 +357,16 @@ pub fn add_written<P: Parts>(
     let sheet = Sheet::Document(draft);
     desk.save_paper(
         call,
-        Paper { name, sheet, hidden, work: Work::Done, steps: 0, written: Some(written), own: BTreeMap::new() },
+        Paper {
+            name,
+            sheet,
+            hidden,
+            work: Work::Done,
+            steps: 0,
+            written: Some(written),
+            own: BTreeMap::new(),
+            misses_project: false,
+        },
     );
     Ok(())
 }

@@ -2320,15 +2320,22 @@ fn a_folder_that_is_gone_is_said_and_one_that_is_taken_away_is_not_read_any_more
     room.wish(Wish::Open(call));
     room.talk("", "we meet on friday ... ... ...", "");
     room.wish(Wish::SetProject(call, Some("/Users/mara/garden-site".into())));
-    let is_missing = |room: &Room| room.seen.as_ref().unwrap().project.as_ref().unwrap().is_missing;
+    let missing = |room: &Room| {
+        let page = room.seen.as_ref().unwrap();
+        let papers: Vec<_> = page.papers.iter().map(|paper| paper.misses_project).collect();
+        (page.project.as_ref().unwrap().is_missing, papers)
+    };
+    // Each draft says it about itself, and the folder says how the last try went.
+    room.wish(Wish::Draft(call, "a list".into()));
+    assert_eq!(missing(&room), (false, vec![false]));
     room.fake().misses_project = true;
     room.wish(Wish::Draft(call, "a mail to Sam".into()));
-    let text = room.seen.as_ref().unwrap().papers[0].sheet.text();
-    assert!(is_missing(&room) && text.contains("friday"), "the draft is there all the same: {text}");
-    // It is back, and then it isn't said any more.
+    assert_eq!(missing(&room), (true, vec![false, true]));
+    let text = room.seen.as_ref().unwrap().papers[1].sheet.text();
+    assert!(text.contains("friday"), "the draft is there all the same: {text}");
     room.fake().misses_project = false;
     room.wish(Wish::Draft(call, "a spec".into()));
-    assert!(!is_missing(&room));
+    assert_eq!(missing(&room), (false, vec![false, true, false]));
 
     // A model is still reading when the owner takes the folder away.
     room.fake().thinks = false;
@@ -2340,7 +2347,7 @@ fn a_folder_that_is_gone_is_said_and_one_that_is_taken_away_is_not_read_any_more
         "it begins again without"
     );
     room.think();
-    assert!(room.seen.as_ref().unwrap().papers[2].sheet.text().contains("friday"));
+    assert!(room.seen.as_ref().unwrap().papers[3].sheet.text().contains("friday"));
     room.restart();
     assert_eq!(room.page(call).project, None);
 }

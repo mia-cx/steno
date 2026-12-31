@@ -42,7 +42,7 @@ pub struct Page {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Project {
     pub path: PathBuf,
-    /// The last document was made without it, because it isn't there or nobody may read it.
+    /// The last question had to do without it, because it isn't there or nobody may read it.
     pub is_missing: bool,
 }
 
@@ -68,6 +68,8 @@ pub struct Paper {
     /// What agents wrote on a board: for each thing their own words, and the same with the real details. They get their own back
     /// for as long as nobody changed that, as with a document.
     pub own: BTreeMap<String, [String; 2]>,
+    /// It was last made without the folder of the Call, because that couldn't be read. Only the open window needs that.
+    pub misses_project: bool,
 }
 
 /// While the owner writes in a document or on a board, nobody else touches that or sees what isn't done. It begins when the

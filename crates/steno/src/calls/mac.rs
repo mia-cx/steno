@@ -358,11 +358,13 @@ async fn ask_harness(
         }
         None => "Answer with nothing but the document itself.".into(),
     };
-    let tools = if project.is_some() {
-        "The folder that you are in has the files of the project that this is about. You can use them as well. Read only what \
-         the document needs, and write no files."
-    } else {
-        "Use no tools and write no files."
+    let tools = match &project {
+        Some(project) => format!(
+            "The folder {} has the files of the project that this is about. You can use them as well. Read only what the document \
+             needs, and write no files.",
+            project.display()
+        ),
+        None => "Use no tools and write no files.".into(),
     };
     let prompt = format!("{system}\n\n{tools} {how}\n\n{text}");
     let task = Task { prompt, project: project.unwrap_or(empty), drafts, model: None, conversation: None };

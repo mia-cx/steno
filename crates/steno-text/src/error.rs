@@ -34,6 +34,8 @@ pub enum Error {
     WrongDownload,
     #[error("the project and the drafts folder can't be inside each other")]
     NestedFolders,
+    #[error("the agent could do more than Steno allows, so it got nothing")]
+    TooFree,
     #[error("stopped")]
     Stopped,
     #[error("T3 Code didn't say that the work ended, so it may still run there")]

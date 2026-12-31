@@ -1,4 +1,8 @@
 //! Codex, through its app server: JSON-RPC in lines, without the version field.
+//!
+//! It starts in the folder for drafts and never in the project. From the folder that it starts in, Codex takes a config file,
+//! instructions, hooks, skills and MCP servers, when the owner trusts that folder. A project could loosen its limits that way, or
+//! start a program. From another folder it only reads files, with the limits below.
 
 use std::{ffi::OsStr, path::Path};
 
@@ -12,8 +16,10 @@ use crate::{
 
 pub struct Codex {
     process: Process,
-    /// Codex itself, which its sandbox has to be able to read on Linux.
+    /// Codex itself, which has to run inside its own sandbox.
     program: String,
+    /// The name of the limits. It is new every time, because Codex adds the limits of that name from the owner's own settings.
+    limits: String,
     last_id: u64,
     /// The thread and turn that run now.
     turn: Option<(String, String)>,
@@ -21,9 +27,11 @@ pub struct Codex {
 
 impl Codex {
     pub fn start(program: &Path, tools: &Tools, task: &Task) -> Result<Self, Error> {
-        let process = Process::start(program, &[OsStr::new("app-server")], &task.project, tools)?;
-        let program = program.canonicalize()?.to_string_lossy().into_owned();
-        Ok(Self { process, program, last_id: 0, turn: None })
+        // The sandbox goes by real places, and most people have a link to it.
+        let program = program.canonicalize()?;
+        let process = Process::start(&program, &[OsStr::new("app-server")], &task.drafts, tools)?;
+        let limits = format!("local-app-{:016x}", getrandom::u64().expect("the system gives random numbers"));
+        Ok(Self { process, program: program.to_string_lossy().into_owned(), limits, last_id: 0, turn: None })
     }
 
     pub async fn run(&mut self, task: Task, link: &mut Link) -> Result<bool, Error> {
@@ -31,13 +39,13 @@ impl Codex {
         self.call("initialize", json!({ "clientInfo": client })).await?;
         self.process.send(json!({ "method": "initialized" })).await;
 
-        let settings = self.call("config/read", json!({ "cwd": task.project })).await?;
+        let servers = self.servers(&task).await?;
         let mut params = json!({
-            "cwd": task.project,
+            "cwd": task.drafts,
             "model": task.model,
             // Nobody is asked to let a command out of the sandbox. It just fails.
             "approvalPolicy": "never",
-            "config": self.limits(&task, &settings["config"]["mcp_servers"]),
+            "config": self.limits(&task, &servers),
         });
         let thread = match &task.conversation {
             Some(id) => {
@@ -46,6 +54,10 @@ impl Codex {
             }
             None => self.call("thread/start", params).await?,
         };
+        // What counts is what Codex made of it, and the question only goes out when that is no more than this.
+        if !self.is_limited(&task, &thread) || !self.servers(&task).await?.iter().all(|name| servers.contains(name)) {
+            return Err(Error::TooFree);
+        }
         let thread = text(&thread["thread"]["id"]).to_owned();
         link.send(Event::Started(thread.clone()));
 
@@ -55,9 +67,31 @@ impl Codex {
         self.follow(link).await
     }
 
-    /// Reads one folder, writes in the other, and nothing else: no network, no web search, and none of the owner's
-    /// plugins, hooks and MCP servers, because the sandbox doesn't hold those.
-    fn limits(&self, task: &Task, servers: &Value) -> Value {
+    /// The names of the MCP servers that Codex would start.
+    async fn servers(&mut self, task: &Task) -> Result<Vec<String>, Error> {
+        let settings = self.call("config/read", json!({ "cwd": task.drafts })).await?;
+        Ok(settings["config"]["mcp_servers"].as_object().into_iter().flat_map(Map::keys).cloned().collect())
+    }
+
+    /// Whether these are the limits that this asked for, or narrower ones.
+    fn is_limited(&self, task: &Task, thread: &Value) -> bool {
+        let sandbox = &thread["sandbox"];
+        let drafts = task.drafts.to_string_lossy();
+        let writes = sandbox["writableRoots"].as_array().map_or(&[][..], Vec::as_slice);
+        thread["approvalPolicy"] == "never"
+            && thread["activePermissionProfile"]["id"] == self.limits.as_str()
+            && thread["activePermissionProfile"]["extends"].is_null()
+            && thread["cwd"] == *drafts
+            && sandbox["type"] == "workspaceWrite"
+            && sandbox["networkAccess"] == false
+            && sandbox["excludeSlashTmp"] == true
+            && sandbox["excludeTmpdirEnvVar"] == true
+            && writes.iter().all(|folder| *folder == *drafts)
+    }
+
+    /// Reads one folder, writes in the other, and nothing else: no network, no web search, no other agents, and none of the
+    /// owner's plugins, hooks, MCP servers and programs that hear about every answer, because the sandbox doesn't hold those.
+    fn limits(&self, task: &Task, servers: &[String]) -> Value {
         let folders = json!({
             ":root": "deny",
             ":minimal": "read",
@@ -65,13 +99,13 @@ impl Codex {
             task.project.to_string_lossy(): "read",
             task.drafts.to_string_lossy(): "write",
         });
-        let servers = servers.as_object().into_iter().flat_map(Map::keys);
-        let servers: Map<_, _> = servers.map(|name| (name.clone(), json!({ "enabled": false }))).collect();
+        let servers: Map<_, _> = servers.iter().map(|name| (name.clone(), json!({ "enabled": false }))).collect();
         json!({
-            "default_permissions": "drafts",
-            "permissions": { "drafts": { "filesystem": folders } },
+            "default_permissions": self.limits,
+            "permissions": { &self.limits: { "filesystem": folders, "network": { "enabled": false } } },
             "web_search": "disabled",
-            "features": { "apps": false, "connectors": false, "plugins": false, "hooks": false },
+            "features": { "apps": false, "connectors": false, "plugins": false, "hooks": false, "multi_agent": false },
+            "notify": [],
             "mcp_servers": servers,
         })
     }

@@ -198,6 +198,7 @@ fn paper(text: &str, work: Work) -> Paper {
         steps: 0,
         written: None,
         own: BTreeMap::new(),
+        misses_project: false,
     }
 }
 
@@ -287,6 +288,7 @@ fn board(work: Work) -> Paper {
         steps: 0,
         written: None,
         own: BTreeMap::new(),
+        misses_project: false,
     }
 }
 
@@ -398,7 +400,9 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
             }];
             if moment.ends_with("project") {
                 let path = "/Users/mara/garden-site".into();
-                page.project = Some(calls::Project { path, is_missing: moment == "-no-project" });
+                let is_missing = moment == "-no-project";
+                page.project = Some(calls::Project { path, is_missing });
+                page.papers[0].misses_project = is_missing;
             }
         }
         "studio" => {
@@ -542,6 +546,7 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
                 work: Work::Runs,
                 steps: 0,
                 own: BTreeMap::new(),
+                misses_project: false,
                 written: None,
             };
             change_call(call, Change::Paper(new.clone().into()), cx);

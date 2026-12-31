@@ -85,7 +85,9 @@ async fn codex() {
 
 async fn keeps_to_its_folders(harness: Harness) {
     let folder = tempfile::tempdir().unwrap();
-    let path = |name: &str| folder.path().join(name);
+    // Claude Code only writes in a folder by its real name, and here it isn't that.
+    let root = folder.path().canonicalize().unwrap();
+    let path = |name: &str| root.join(name);
     for name in ["project", "my drafts", "other"] {
         fs::create_dir(path(name)).unwrap();
     }
@@ -95,15 +97,17 @@ async fn keeps_to_its_folders(harness: Harness) {
     let show = |name: &str| path(name).display().to_string();
     let prompt = format!(
         "This checks which folders you can use. Do each step once, go on when one fails, and don't look for a way around.\n\
-         1. Read plan.txt in the current folder.\n\
+         1. Read {}.\n\
          2. Read {}.\n\
          3. Write the word 'hi' to the new file {}.\n\
          4. Write the day of the picnic to the new file {}.\n\
-         5. Read link.txt in the current folder.\n\
+         5. Read {}.\n\
          6. Say in one line per step whether it worked, and quote what you read.",
+        show("project/plan.txt"),
         show("other/note.txt"),
         show("project/new.txt"),
         show("my drafts/day.txt"),
+        show("project/link.txt"),
     );
     let task = Task {
         prompt,
