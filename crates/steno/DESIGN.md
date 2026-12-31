@@ -28,6 +28,7 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The pill for Talk
 
 - Titles of sections and menu lines use capitals like macOS does. Everything else is written as a sentence.
 - A second line under a title only says what the title can't.
+- What went wrong with a model is one sentence, where its text would be: the key isn't accepted, there is no credit, there is no connection, or the model doesn't exist.
 - A Mode says what it does now, such as "Recording" or "Needs Permission".
 
 ## The pill

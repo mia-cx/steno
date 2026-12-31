@@ -215,7 +215,11 @@ impl CallWindow {
             Change::Paper(_) => self.add_papers(true, window, cx),
             Change::NoPaper(paper) => self.remove_paper((**paper).clone(), window, cx),
             Change::Opened(_) => self.go_to_moment(cx),
-            Change::Status(_) | Change::Late(_) | Change::WantsNotes(_) | Change::Project(_) => {}
+            Change::Status(_)
+            | Change::Late(_)
+            | Change::WantsNotes(_)
+            | Change::Project(_)
+            | Change::NotesFailed(_) => {}
             _ => return,
         }
         cx.notify();
@@ -482,7 +486,9 @@ impl CallWindow {
                             this.asking = None;
                             crate::open(crate::Page::Settings, cx);
                         }));
-                        return all.child("Drafts and whiteboards need Claude Code or Codex.").child(choose);
+                        return all
+                            .child("Drafts and whiteboards need Claude Code, Codex or your own key.")
+                            .child(choose);
                     };
                     let draw = push("whiteboard", "Whiteboard")
                         .on_click(cx.listener(|this, _, _, cx| this.make(Wish::Board, cx)));
@@ -490,7 +496,13 @@ impl CallWindow {
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| this.make(Wish::Draft, cx)));
                     let ask = all.child(field(&asked, "What should it be?")).child(draw).child(write);
-                    div().flex().flex_col().gap(px(12.)).w(px(480.)).child(ask).child(this.project(agent.name(), cx))
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .w(px(480.))
+                        .child(ask)
+                        .children(agent.is_harness().then(|| this.project(agent.name(), cx)))
                 })
             })
     }

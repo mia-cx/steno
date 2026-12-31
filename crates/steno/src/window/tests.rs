@@ -4,7 +4,7 @@ use crate::{
     Running, demo, look,
     made_up::{Hands, has_focus, is_control},
     search::Search,
-    state::{Action, Entry, Kind, OldWriting, Pairs, Shown, State, Steno, Switch},
+    state::{Action, Entry, Kind, OldWriting, Pairs, Service, Shown, State, Steno, Switch},
 };
 use gpui_kit::{App, AppContext, Entity, Role, TestAppContext, WindowOptions, open_window, px, test::TestWindowExt};
 use std::{
@@ -270,6 +270,58 @@ fn a_letter_in_a_search_through_a_year(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     println!("{} results: {times:.1?}", cx.read(|cx| shown.main.read(cx).found.len()));
+}
+
+#[gpui_kit::test]
+fn a_cloud_model_is_added_chosen_and_removed(cx: &mut TestAppContext) {
+    const KEY: &str = "sk-made-up-0123";
+    let shown = screen(demo::state(), cx);
+    shown.tab_to("Settings", cx);
+    shown.press("enter", cx);
+    let has = |label: &str, cx: &mut TestAppContext| shown.elements(cx).iter().any(|it| it.label() == Some(label));
+    assert!(!has("Make Notes with: A Model on This Mac", cx), "there is nothing to choose yet");
+    shown.tab_to("Other Address", cx);
+    shown.press("enter", cx);
+    // A key never goes over a line where somebody can listen, nor into the address, which is kept and shown.
+    for (address, is_saved) in [
+        ("http://example.com/v1", false),
+        ("https://me:key@example.com/v1", false),
+        ("https://example.com/v1?key=key", false),
+        ("https://example.com/v1/", true),
+    ] {
+        for (field, text) in [("Address", address), ("Name of the model", "big"), ("Key", KEY)] {
+            shown.tab_to(field, cx);
+            shown.press("cmd-a", cx);
+            shown.step(cx, |window, cx| window.input(text, cx));
+        }
+        shown.press("enter", cx);
+        assert_eq!(shown.state(cx).cloud.is_some(), is_saved, "{address}");
+    }
+    let cloud = shown.state(cx).cloud.unwrap();
+    assert_eq!(
+        (cloud.address.as_deref(), cloud.name().as_str()),
+        (Some("https://example.com/v1"), "big at example.com")
+    );
+    // Nobody can read the key here any more, also not when the fields come back.
+    let holds_key = |cx: &TestAppContext| {
+        cx.read(|cx| shown.main.read(cx).cloud.fields().iter().any(|field| field.read(cx).value().contains(KEY)))
+    };
+    assert!(!holds_key(cx) && !format!("{:?}", shown.elements(cx)).contains(KEY));
+
+    // Drafts and Notes can have it now, and only when the owner says so.
+    assert_eq!((shown.state(cx).drafts, shown.state(cx).has_cloud_notes), (Some(Service::ClaudeCode), false));
+    assert!(has("Make Notes with: A Model on This Mac", cx));
+    cx.update(|cx| {
+        let steno = shown.main.read(cx).steno.clone();
+        steno.send(Action::SetDrafts(Some(Service::Cloud)), cx);
+        steno.send(Action::SetCloudNotes(true), cx);
+    });
+    assert!(has("Write drafts with: big at example.com", cx) && has("Make Notes with: big at example.com", cx));
+    shown.tab_to("Remove the cloud model and its key", cx);
+    shown.press("enter", cx);
+    let state = shown.state(cx);
+    assert_eq!((state.cloud, state.drafts, state.has_cloud_notes), (None, None, false));
+    assert!(has("Write drafts with: Nothing", cx) && !holds_key(cx));
 }
 
 #[gpui_kit::test]

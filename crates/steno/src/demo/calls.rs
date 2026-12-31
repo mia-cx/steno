@@ -2,7 +2,7 @@
 //!
 //! `--demo call` is a Call that runs. These show it at other moments: `call-start`, `call-muted`, `call-lost`,
 //! `call-forbidden`, `call-full`, `call-small`, `call-ending`, `call-tidying`, `call-done`, `call-unfinished`, `call-draft`, `call-writing`,
-//! `call-failed`, `call-project`, `call-no-project`, `call-board`, `call-studio`, `call-drawing` and `call-no-model`. `call-long` has two hours, and more words every moment.
+//! `call-failed`, `call-no-key`, `call-project`, `call-no-project`, `call-board`, `call-studio`, `call-drawing` and `call-no-model`. `call-long` has two hours, and more words every moment.
 use crate::{
     calls::{self, Change, Page, Paper, Sheet, Wish, Work},
     change_call,
@@ -135,6 +135,7 @@ fn empty(id: CallId, title: &str, took: u64) -> Page {
         wants_notes: false,
         people: Vec::new(),
         opens_at: None,
+        notes_failed: None,
         project: None,
     }
 }
@@ -391,12 +392,13 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
             page.status = Some(Status { trouble, ..status(Phase::Complete) });
         }
         "done" => page = garden(CallId(1), "Garden plans"),
+        "no-key" => page.notes_failed = Some(calls::Failure::SignIn),
         "draft" | "writing" | "failed" | "project" | "no-project" => {
             page = garden(CallId(1), "Garden plans");
             page.papers = vec![match moment {
                 "-draft" | "-project" | "-no-project" => paper(MAIL, Work::Done),
                 "-writing" => paper("", Work::Runs),
-                _ => paper("", Work::Failed),
+                _ => paper("", Work::Failed(calls::Failure::SignIn)),
             }];
             if moment.ends_with("project") {
                 let path = "/Users/mara/garden-site".into();

@@ -3,7 +3,7 @@ use super::Main;
 use crate::{
     agents::command,
     look::{app_icon, choice, field, push, symbol, toggle},
-    state::{Action, AppRule, AppSwitch, Mode, ModelTrouble, Server, Service, Switch, TalkKey},
+    state::{Action, AppRule, AppSwitch, Cloud, Mode, ModelTrouble, Server, Service, Switch, TalkKey},
 };
 use gpui_kit::{
     component::{Sizable, clipboard::Clipboard},
@@ -38,10 +38,12 @@ impl Main {
         let (has_call, has_tab) = (!state.later.contains(&Mode::Call), !state.later.contains(&Mode::Tab));
         if has_call {
             let remind = self.switch("Remind me to tell people about the recording", "", Switch::RemindInCall, cx);
-            sections.push(look.section("Call", [remind, self.sentence(), self.drafts(cx), self.call_folder(cx)]));
+            let rows = [remind, self.sentence(), self.drafts(cx)].into_iter().chain(self.notes(cx));
+            sections.push(look.section("Call", rows.chain([self.call_folder(cx)])));
         }
         if has_call || has_tab {
-            sections.push(look.section("Text Models", [self.server(cx)]));
+            let cloud = has_call.then(|| self.cloud(cx));
+            sections.push(look.section("Text Models", [self.server(cx)].into_iter().chain(cloud)));
         }
         if has_call {
             sections.push(look.section("Agents", self.agents(cx)));
@@ -95,11 +97,28 @@ impl Main {
     }
 
     fn drafts(&self, cx: &App) -> AnyElement {
-        let name = |service: Option<Service>| service.map_or("Nothing", Service::name);
-        let options = [None, Some(Service::ClaudeCode), Some(Service::Codex)]
-            .map(|service| (name(service).to_string(), Action::SetDrafts(service)));
-        let choice = choice("Write drafts with", name(self.state(cx).drafts), &self.steno, options.into());
+        let state = self.state(cx);
+        let cloud = state.cloud.as_ref().map(Cloud::name);
+        let name = |service: Option<Service>| match service {
+            None => "Nothing".to_owned(),
+            Some(Service::Cloud) => cloud.clone().unwrap_or_default(),
+            Some(service) => service.name().to_owned(),
+        };
+        let mut options = vec![None, Some(Service::ClaudeCode), Some(Service::Codex)];
+        options.extend(cloud.is_some().then_some(Some(Service::Cloud)));
+        let options = options.into_iter().map(|service| (name(service), Action::SetDrafts(service))).collect();
+        let choice = choice("Write drafts with", name(state.drafts), &self.steno, options);
         self.look.row("Write drafts with", "", [choice]).into_any_element()
+    }
+
+    /// Only when there is something to choose.
+    fn notes(&self, cx: &App) -> Option<AnyElement> {
+        let state = self.state(cx);
+        let cloud = state.cloud.as_ref()?.name();
+        let name = |is_cloud: bool| if is_cloud { cloud.clone() } else { "A Model on This Mac".to_owned() };
+        let options = [false, true].map(|is_cloud| (name(is_cloud), Action::SetCloudNotes(is_cloud)));
+        let choice = choice("Make Notes with", name(state.has_cloud_notes), &self.steno, options.into());
+        Some(self.look.row("Make Notes with", "", [choice]).into_any_element())
     }
 
     fn call_folder(&self, cx: &mut Context<Self>) -> AnyElement {

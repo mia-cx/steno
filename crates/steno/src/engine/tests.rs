@@ -4,8 +4,10 @@
 mod real;
 
 use super::{noticing, *};
-use crate::made_up::{Disk, Keys, SECOND, hear, say, text};
-use crate::state::TalkKey;
+use crate::{
+    made_up::{Disk, Keys, SECOND, hear, say, text},
+    state::{Cloud, TalkKey},
+};
 use std::{fs, path::PathBuf};
 use steno_core::talk::Bar;
 use steno_mac::microphone::Chunk;
@@ -1655,6 +1657,66 @@ fn what_tab_learned_goes_after_its_days_or_at_once() {
     assert_eq!((desk.state().learned, desk.state().trouble), (3, None));
     desk.send(Input::Tab(tab::Update::NotDeleted(steno_store::Error::DiskFull)));
     assert!(desk.state().trouble.is_some());
+}
+
+/// The key of the owner's cloud model is in the password store and nowhere else.
+#[test]
+fn a_key_is_only_in_the_password_store() {
+    const KEY: &str = "sk-made-up-0123456789";
+    let cloud = || Cloud { address: None, model: "claude-opus-5-6".into() };
+    let mut desk = Desk::new();
+    let told = |desk: &Desk| {
+        let mut settings = desk.world().calls.iter().filter_map(|input| match input {
+            calls::Input::Settings(new) => Some((new.notes.clone(), new.drafts.clone())),
+            _ => None,
+        });
+        settings.next_back()
+    };
+    let set = Action::SetCloud(Some((cloud(), Secret(KEY.into()))));
+    assert!(!format!("{set:?}").contains(KEY), "{set:?}");
+    desk.act(set);
+    // Nothing goes there by itself.
+    assert_eq!(told(&desk).and_then(|(_, drafts)| drafts), None);
+    assert!(!desk.state().has_cloud_notes);
+    desk.act(Action::SetDrafts(Some(Service::Cloud)));
+    desk.act(Action::SetCloudNotes(true));
+    let model = calls::TextModel::Cloud(cloud(), Secret(KEY.into()));
+    assert_eq!(told(&desk), Some((Some(model.clone()), Some(model.clone()))));
+    assert!(!format!("{model:?}").contains(KEY));
+
+    // It is there again after a new start, and in no setting, no export and no log.
+    desk.restart();
+    desk.act(Action::Set(Switch::Hide(Detail::Names), true));
+    assert_eq!(told(&desk), Some((Some(model.clone()), Some(model))));
+    let store = Store::open(&desk.store, &*desk.keys).unwrap();
+    let saved = store.setting::<serde_json::Value>("app").unwrap().unwrap().to_string();
+    assert!(saved.contains("claude-opus-5-6") && !saved.contains(KEY), "{saved}");
+    let holds = |folder: &std::path::Path| {
+        let files = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.is_file());
+        files.filter(|path| String::from_utf8_lossy(&fs::read(path).unwrap()).contains(KEY)).count()
+    };
+    let folder = desk.folder.path();
+    assert_eq!((holds(&folder.join("keys")), holds(folder), holds(&desk.store)), (1, 0, 0));
+
+    // Taking it away ends its use at once, and the Notes are made on this Mac again.
+    desk.act(Action::SetCloud(None));
+    let state = desk.state();
+    assert_eq!((&state.cloud, state.drafts, state.has_cloud_notes), (&None, None, false));
+    let (notes, drafts) = told(&desk).unwrap();
+    assert!(!matches!(notes, Some(calls::TextModel::Cloud(..))) && drafts.is_none());
+    assert_eq!(holds(&desk.folder.path().join("keys")), 0);
+}
+
+#[test]
+fn a_key_that_the_password_store_refuses_is_not_used() {
+    let mut desk = Desk::new();
+    let cloud = Cloud { address: Some("https://example.com/v1".into()), model: "big".into() };
+    desk.keys.lock(true);
+    desk.act(Action::SetCloud(Some((cloud.clone(), Secret("sk".into())))));
+    assert!(desk.state().cloud.is_none() && desk.state().is_key_refused);
+    desk.keys.lock(false);
+    desk.act(Action::SetCloud(Some((cloud.clone(), Secret("sk".into())))));
+    assert!(desk.state().cloud == Some(cloud) && !desk.state().is_key_refused);
 }
 
 #[test]

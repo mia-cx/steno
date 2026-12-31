@@ -1165,11 +1165,12 @@ impl Render for BoardPane {
         if self.bounds.size.width <= px(0.) {
             return all;
         }
-        let failed = self.paper(cx).is_some_and(|paper| paper.work == Work::Failed).then(|| {
+        let failed = self.paper(cx).and_then(|paper| if let Work::Failed(why) = paper.work { Some(why) } else { None });
+        let failed = failed.map(|why| {
             let again = push("again", "Try Again").on_click(cx.listener(|this, _, _, cx| {
                 this.wish(Wish::DraftAgain, cx);
             }));
-            let row = look.row("It couldn't be drawn", "", [again.into_any_element()]);
+            let row = look.row("It couldn't be drawn", why.why(), [again.into_any_element()]);
             div().absolute().top_0().left_0().w_full().px(px(20.)).py(px(10.)).bg(look.window).child(row)
         });
         let trouble = [

@@ -1,6 +1,9 @@
 //! Drives whole Calls with made-up people and models, and with a real store.
 use super::{made_up::*, *};
-use crate::{made_up::Disk, state::State};
+use crate::{
+    made_up::Disk,
+    state::{Cloud, Secret, State},
+};
 use core::prelude::v1::test;
 use serde_json::json;
 use std::fs;
@@ -1386,7 +1389,7 @@ fn notes_that_cant_be_made_are_said_and_the_call_is_done() {
     let call = room.last().id;
     room.wish(Wish::Open(call));
     room.talk("we meet on friday ... ... ...", "", "");
-    room.fake().fails = true;
+    room.fake().fails = Some(Failure::Other);
     room.wish(Wish::Stop);
     room.wait(seconds(10));
     let status = room.seen.as_ref().unwrap().status.clone().expect("something to say");
@@ -2391,6 +2394,110 @@ fn a_folder_that_is_gone_is_said_and_one_that_is_taken_away_is_not_read_any_more
     assert!(room.seen.as_ref().unwrap().papers.iter().all(|paper| !paper.misses_project));
     room.restart();
     assert_eq!(room.page(call).project, None);
+}
+
+/// The owner's own model at a service.
+fn cloud() -> TextModel {
+    let cloud = Cloud { address: Some("https://example.com/v1".into()), model: "big".into() };
+    TextModel::Cloud(cloud, Secret("sk-made-up".into()))
+}
+
+#[test]
+fn a_cloud_model_gets_stand_ins_for_the_notes_a_document_and_a_whiteboard() {
+    let mut room = Room::new();
+    (room.settings.notes, room.settings.drafts) = (Some(cloud()), Some(cloud()));
+    room.settings.hides = vec![steno_redact::Kind::Name];
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Name(call, SpeakerId { source: SourceId(1), number: 0 }, "Pieter Jansen".into()));
+    room.fake().asked.clear();
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    room.wish(Wish::Board(call, "who does what".into()));
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let asked = room.fake().asked.clone();
+    // Sam is somebody too.
+    let [document, board] = ["a mail to [person 2]", "who does what"];
+    let is_notes = |text: &&String| !text.contains(document) && !text.contains(board);
+    let hides = |text: &&String| text.contains("[person 1]");
+    for (what, all) in [
+        (document, asked.iter().filter(|text| text.contains(document)).collect::<Vec<_>>()),
+        (board, asked.iter().filter(|text| text.contains(board)).collect()),
+        ("the Notes", asked.iter().filter(is_notes).collect()),
+    ] {
+        assert!(all.iter().any(&hides), "{what}: {asked:#?}");
+    }
+    assert!(asked.iter().all(|text| !text.contains("Pieter") && !text.contains("Sam")), "{asked:#?}");
+    assert!(room.fake().models.iter().all(|model| *model == cloud()));
+    let page = room.page(call);
+    assert!(
+        page.papers[0].sheet.text().contains("Pieter Jansen")
+            && on_board(&Page { papers: vec![page.papers[1].clone()], ..page.clone() })
+                .contains(&"Pieter Jansen".into())
+    );
+}
+
+/// The owner takes the key away while a model still works on the Notes and on a document.
+#[test]
+fn a_cloud_model_without_its_key_is_not_used_any_more() {
+    let mut room = Room::new();
+    let here = room.settings.notes.clone();
+    (room.settings.notes, room.settings.drafts) = (Some(cloud()), Some(cloud()));
+    room.restart();
+    room.fake().thinks = false;
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert_eq!((room.fake().waiting.len(), room.fake().models.clone()), (2, vec![cloud(), cloud()]));
+
+    (room.settings.notes, room.settings.drafts) = (here.clone(), None);
+    let settings = room.settings.clone();
+    room.send(Input::Settings(Box::new(settings)));
+    // Both were stopped. The Notes go on with the model on this Mac, and the document waits for the owner.
+    assert_eq!((room.fake().waiting.len(), room.fake().models.last()), (1, here.as_ref()));
+    room.think();
+    room.fake().thinks = true;
+    room.wait(seconds(10));
+    assert_eq!(room.fake().models.iter().filter(|model| **model == cloud()).count(), 2);
+    assert_eq!(room.page(call).notes.lines().len(), 1);
+}
+
+#[test]
+fn every_failure_of_a_cloud_model_is_one_sentence_and_the_call_goes_on() {
+    let mut sentences = std::collections::BTreeSet::new();
+    for why in [Failure::SignIn, Failure::Limit, Failure::NoConnection, Failure::NoModel] {
+        let mut room = Room::new();
+        (room.settings.notes, room.settings.drafts) = (Some(cloud()), Some(cloud()));
+        room.restart();
+        room.fake().fails = Some(why);
+        room.wish(teams());
+        let call = room.last().id;
+        room.wish(Wish::Open(call));
+        room.wish(Wish::Draft(call, "a mail to Sam".into()));
+        room.talk("", "we meet on friday ... ... ...", "");
+        room.wish(Wish::Draft(call, "a spec".into()));
+        let page = room.seen.clone().unwrap();
+        assert_eq!(page.papers[1].work, Work::Failed(why));
+        assert_eq!(page.status.as_ref().unwrap().phase, Phase::Recording);
+        room.talk("", "and then lunch ... ... ...", "");
+        assert!(words(&room.said(call)).contains(&"lunch"));
+        room.wish(Wish::Stop);
+        room.wait(seconds(120));
+        assert_eq!(room.seen.as_ref().unwrap().notes_failed, Some(why));
+        // It works again, and nobody hears about it any more.
+        room.fake().fails = None;
+        room.wish(Wish::DraftAgain(call, "a spec.md".into()));
+        assert_eq!(room.seen.as_ref().unwrap().papers[1].work, Work::Done);
+        sentences.insert(why.why());
+    }
+    assert!(sentences.len() == 4 && !sentences.contains(""), "{sentences:?}");
 }
 
 /// How long the thread of the Calls is busy with one letter on a board with three photos. It also handles the sound of the Call.

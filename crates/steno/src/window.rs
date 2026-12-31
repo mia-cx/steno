@@ -21,6 +21,7 @@ use std::{
     sync::Arc,
 };
 
+mod cloud;
 mod home;
 mod models;
 mod privacy;
@@ -100,6 +101,7 @@ pub struct Main {
     /// The model in use when this list opened. It stays on top, so rows never move under the pointer.
     first_model: Option<String>,
     server: Entity<InputState>,
+    cloud: cloud::Form,
     about_me: Entity<TextareaState>,
     sentence: Entity<InputState>,
     tabs: [FocusHandle; Page::ALL.len()],
@@ -170,6 +172,13 @@ impl Main {
                 }
             }),
         ];
+        let cloud = cloud::Form::new(window, cx);
+        for field in cloud.fields() {
+            changes.push(cx.subscribe_in(field, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.save_cloud(window, cx),
+                _ => cx.notify(),
+            }));
+        }
         for (list, form) in &pairs {
             let list = *list;
             for field in [&form.from, &form.to] {
@@ -197,6 +206,7 @@ impl Main {
             job: Job::TalkSpeech,
             first_model: None,
             server,
+            cloud,
             about_me,
             sentence,
             tabs: Page::ALL.map(|_| cx.focus_handle().tab_stop(true)),

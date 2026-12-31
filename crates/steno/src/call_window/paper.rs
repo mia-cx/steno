@@ -215,12 +215,13 @@ impl Render for PaperPane {
             return all.px(px(8.)).pb(px(8.)).child(editor).into_any_element();
         }
         let Some(paper) = self.paper(cx) else { return all.into_any_element() };
-        let failed = (paper.work == Work::Failed).then(|| {
+        let failed = if let Work::Failed(why) = paper.work { Some(why) } else { None };
+        let failed = failed.map(|why| {
             let again = Wish::DraftAgain(self.page.read(cx).id, self.name.clone());
             let steno = self.steno.clone();
             let again =
                 push("again", "Try Again").on_click(move |_, _, cx| steno.send(Action::Call(again.clone()), cx));
-            Look::of(cx).row("It couldn't be written", "", [again.into_any_element()])
+            Look::of(cx).row("It couldn't be written", why.why(), [again.into_any_element()])
         });
         let no_project = paper
             .misses_project

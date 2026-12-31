@@ -12,7 +12,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use steno_core::SAMPLE_RATE;
-use steno_store::{Error, KeyStore};
+use steno_store::{Error, KeyStore, SecretStore};
 use tempfile::TempDir;
 
 pub const SECOND: usize = SAMPLE_RATE as usize;
@@ -82,8 +82,17 @@ impl KeyStore for Keys {
     }
 
     fn write(&self, name: &str, key: &[u8]) -> steno_store::Result<()> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(Error::KeyLocked("locked".into()));
+        }
         fs::create_dir_all(&self.0)?;
         Ok(fs::write(self.0.join(name), key)?)
+    }
+}
+
+impl SecretStore for Keys {
+    fn delete(&self, name: &str) -> steno_store::Result<()> {
+        Ok(fs::remove_file(self.0.join(name))?)
     }
 }
 

@@ -46,8 +46,10 @@ pub struct Fake {
     pub misses_project: bool,
     /// The folders that were in the questions.
     pub projects: Vec<Option<PathBuf>>,
-    /// It answers that it can't.
-    pub fails: bool,
+    /// It answers that it can't, and why.
+    pub fails: Option<Failure>,
+    /// Who was asked, for each question.
+    pub models: Vec<TextModel>,
     /// Questions that got no answer yet.
     pub waiting: Vec<(u64, Question)>,
     /// A stream that has to finish gives nothing any more.
@@ -237,11 +239,12 @@ impl Parts for Fake {
         self.answers.push_back(Input::Cleaned { ask, answer: Some(piece.replace("uh ", "")) });
     }
 
-    fn ask(&mut self, ask: u64, _: &TextModel, question: Question) {
+    fn ask(&mut self, ask: u64, model: &TextModel, question: Question) {
+        self.models.push(model.clone());
         self.asked.push(question.text.clone());
         self.projects.push(question.project.clone());
-        if self.fails {
-            self.answers.push_back(Input::Answered { ask, answer: Err(Failure::Other) });
+        if let Some(why) = self.fails {
+            self.answers.push_back(Input::Answered { ask, answer: Err(why) });
         } else if self.thinks {
             self.think(ask, &question);
         } else {
@@ -382,7 +385,8 @@ impl Room {
             thinks: true,
             misses_project: false,
             projects: Vec::new(),
-            fails: false,
+            fails: None,
+            models: Vec::new(),
             waiting: Vec::new(),
             is_stuck: false,
             is_broken: false,

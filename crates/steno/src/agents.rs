@@ -202,6 +202,7 @@ pub fn command(service: Service, key: &str) -> String {
             "claude mcp remove -s user steno >/dev/null 2>&1; claude mcp add -s user steno -e {KEY}={key} -- '{program}'"
         ),
         Service::Codex => format!("codex mcp add steno --env {KEY}={key} -- '{program}'"),
+        Service::Cloud => unreachable!("only an agent can come in"),
     }
 }
 
