@@ -58,7 +58,7 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 - The panes are the transcript and the Notes, and every draft and whiteboard gets one beside the Notes. They can be dragged by their title. The View menu does the same for the keyboard. None of them closes, because nothing would bring it back.
 - A draft shows as finished text. Edit shows its Markdown, Escape is Done, and PDF saves it for paper once it is written.
 - Delete takes a draft away with its pane. Undo floats over the window for half a minute.
-- New asks in one line what it should be, for a draft and for a whiteboard.
+- New asks in one line what it should be, for a draft and for a whiteboard. Under it is the folder that drafts of this Call may read, with who gets the files.
 - A whiteboard feels like Excalidraw: the same letters and numbers for the tools, scroll to move, pinch or ⌘ and scroll to zoom, Space to pull it. It opens at a size that can be read, from the top left corner, and Show All shrinks it until everything is in sight.
 - The tools are in one bar at the bottom. Right above it is a second one with all that can be chosen for what is selected, or for what the tool draws next: color, fill, line, order, and align from two things on. Nothing opens a menu, and nothing stands at the selection, because there is always something beside it.
 - What was chosen last is also what the next thing gets. After a shape the hand selects again, and only the pen, the eraser and the hand stay.

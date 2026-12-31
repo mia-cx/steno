@@ -26,7 +26,8 @@ enum Tool {
 /// One message to a [`Harness`].
 pub struct Task {
     pub prompt: String,
-    /// The folder it reads. Continuing a conversation needs the same one again.
+    /// The folder it reads. The prompt has to name it by its real place, because a tool can start in the other one. Continuing a conversation needs
+    /// the same two again.
     pub project: PathBuf,
     /// The only folder it writes in. Neither folder may be inside the other, because then the project is writable too.
     /// That is [`Error::NestedFolders`], and the tool doesn't start.

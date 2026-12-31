@@ -1,6 +1,6 @@
 //! A Call as its window shows it. The Engine and the window each have one, and both change it with the same [`Change`]s.
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::SystemTime};
+use std::{collections::BTreeMap, path::PathBuf, time::SystemTime};
 use steno_board::Step;
 use steno_core::{
     call::Status,
@@ -22,6 +22,8 @@ pub struct Page {
     pub gaps: Vec<Gap>,
     pub notes: Notes,
     pub papers: Vec<Paper>,
+    /// The folder that its documents may be made with.
+    pub project: Option<Project>,
     /// The names of those that can't be read. What the store has of them stays as it is.
     pub unread: Vec<String>,
     /// `None` when there is nothing left to do.
@@ -34,6 +36,20 @@ pub struct Page {
     pub people: Vec<SpeakerId>,
     /// The moment that the owner opens it at.
     pub opens_at: Option<TurnId>,
+}
+
+/// A folder with files that the owner picked for a Call. Only their own Claude Code or Codex reads it, for a document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    pub path: PathBuf,
+    /// The last question had to do without it, because it isn't there or nobody may read it.
+    pub is_missing: bool,
+}
+
+impl Project {
+    pub fn at(path: PathBuf) -> Self {
+        Self { path, is_missing: false }
+    }
 }
 
 /// An Artifact: a document or a whiteboard that the owner asked for.
@@ -52,6 +68,8 @@ pub struct Paper {
     /// What agents wrote on a board: for each thing their own words, and the same with the real details. They get their own back
     /// for as long as nobody changed that, as with a document.
     pub own: BTreeMap<String, [String; 2]>,
+    /// It was last made without the folder of the Call, because that couldn't be read. Only the open window needs that.
+    pub misses_project: bool,
 }
 
 /// While the owner writes in a document or on a board, nobody else touches that or sees what isn't done. It begins when the
@@ -172,6 +190,7 @@ pub enum Change {
     /// An agent did this on the board with this name, and the owner can take it back.
     Drawn(String, Box<Step>),
     Title(String),
+    Project(Option<Project>),
     Status(Option<Status>),
     Late(bool),
     WantsNotes(bool),
@@ -204,6 +223,7 @@ impl Page {
             // The board itself comes right after it.
             Change::Drawn(..) => {}
             Change::Title(title) => self.title = title,
+            Change::Project(project) => self.project = project,
             Change::Status(status) => self.status = status,
             Change::Late(is_late) => self.is_late = is_late,
             Change::WantsNotes(wants_notes) => self.wants_notes = wants_notes,
