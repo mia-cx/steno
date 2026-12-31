@@ -28,13 +28,56 @@ impl WordLists {
         self.spell_terms(&swap(&self.corrections, text))
     }
 
+    /// Applies the corrections to text that is only suggested, right behind `before`. What stands there already stays as it
+    /// is, so a suggestion ends where it can't be right any more. More can still come when it isn't `finished`, and then it
+    /// ends before anything that can turn into words to correct, because what shows never changes.
+    pub fn correct_ahead(&self, before: &str, text: &str, finished: bool) -> String {
+        let pairs = longest_first(&self.corrections);
+        let Some(longest) = pairs.first() else { return text.into() };
+        let context =
+            before.char_indices().rev().nth(longest.from.chars().count()).map_or(before, |(at, _)| &before[at..]);
+        // The words to correct can begin in what stands there.
+        let whole = [context, text].concat();
+        let (mut result, mut at) = (String::new(), 0);
+        let mut is_in_word = false;
+        while let Some(next) = whole[at..].chars().next() {
+            let rest = &whole[at..];
+            // The part of it that is in the field already.
+            let typed = &context[at.min(context.len())..];
+            let can_come = |pair: &&&Pair| !finished && strip(&pair.from, rest).is_some();
+            let mut found = pairs.iter().filter(|_| !is_in_word);
+            let found = found.find_map(|pair| match after_phrase(rest, &pair.from) {
+                _ if can_come(&pair) => Some(None),
+                Some(after) if rest.len() - after.len() > typed.len() => Some(Some((pair, after))),
+                _ => None,
+            });
+            let after = match found {
+                Some(None) => return result,
+                Some(Some((pair, after))) => {
+                    let Some(right) = strip(&pair.to, typed) else { return result };
+                    result += right;
+                    after
+                }
+                None => {
+                    if typed.is_empty() {
+                        result.push(next);
+                    }
+                    &rest[next.len_utf8()..]
+                }
+            };
+            is_in_word = rest[..rest.len() - after.len()].ends_with(char::is_alphanumeric);
+            at = whole.len() - after.len();
+        }
+        result
+    }
+
     /// Writes out the text replacements. Do this last, and only with text that the owner dictated.
     pub fn expand(&self, text: &str) -> String {
         swap(&self.replacements, text)
     }
 
     /// Everything that has to be spelled as the owner wrote it.
-    pub(crate) fn terms(&self) -> impl Iterator<Item = &str> {
+    pub fn terms(&self) -> impl Iterator<Item = &str> {
         self.dictionary.iter().chain(self.corrections.iter().map(|pair| &pair.to)).map(String::as_str)
     }
 
@@ -103,10 +146,15 @@ fn closing(word: &str) -> &str {
     word.rfind(char::is_alphanumeric).map_or("", |last| word[last..].trim_start_matches(char::is_alphanumeric))
 }
 
-/// Changes whole words only, whatever their capitals. Longer phrases go first, and nothing is changed twice.
-fn swap(pairs: &[Pair], text: &str) -> String {
+fn longest_first(pairs: &[Pair]) -> Vec<&Pair> {
     let mut pairs: Vec<&Pair> = pairs.iter().filter(|pair| !pair.from.is_empty()).collect();
     pairs.sort_by_key(|pair| std::cmp::Reverse(pair.from.chars().count()));
+    pairs
+}
+
+/// Changes whole words only, whatever their capitals. Longer phrases go first, and nothing is changed twice.
+fn swap(pairs: &[Pair], text: &str) -> String {
+    let pairs = longest_first(pairs);
     let mut result = String::with_capacity(text.len());
     let mut rest = text;
     let mut is_in_word = false;
@@ -127,12 +175,12 @@ fn swap(pairs: &[Pair], text: &str) -> String {
 
 /// What follows when `text` starts with this phrase, and the phrase doesn't stop halfway through a word.
 fn after_phrase<'a>(text: &'a str, phrase: &str) -> Option<&'a str> {
+    strip(text, phrase).filter(|rest| !rest.starts_with(char::is_alphanumeric))
+}
+
+/// What follows when `text` starts with these letters, whatever their capitals.
+fn strip<'a>(text: &'a str, start: &str) -> Option<&'a str> {
     let mut rest = text.chars();
-    for expected in phrase.chars() {
-        if !rest.next()?.to_lowercase().eq(expected.to_lowercase()) {
-            return None;
-        }
-    }
-    let rest = rest.as_str();
-    (!rest.starts_with(char::is_alphanumeric)).then_some(rest)
+    let is_same = |expected: char| rest.next().is_some_and(|next| next.to_lowercase().eq(expected.to_lowercase()));
+    start.chars().all(is_same).then_some(rest.as_str())
 }

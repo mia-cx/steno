@@ -12,6 +12,7 @@ mod tests;
 mod world;
 
 pub use log::Log;
+pub use saved::word_lists;
 pub use world::{Chore, Folders, Update, World};
 
 use crate::{

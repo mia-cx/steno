@@ -1,4 +1,5 @@
 //! Everything outside the Engine of Tab: the field with the cursor, the grey text, the model and the owner's keys.
+use crate::engine::word_lists;
 use crate::models::Job;
 use crate::state::{AppRule, AppSwitch, Context, Mode, Now, State, Switch};
 use std::{
@@ -6,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
+use steno_core::word_lists::WordLists;
 use steno_mac::{Around, Destination, Take, Taken};
 use steno_store::Error;
 use steno_tab::{Focus, PromptSettings, Time};
@@ -127,6 +129,8 @@ pub struct Settings {
     pub learns_suggestions: bool,
     pub learns_typing: bool,
     pub removed_words: BTreeMap<String, f64>,
+    /// Without the text replacements, because those are for speaking.
+    pub lists: WordLists,
 }
 
 impl Settings {
@@ -153,6 +157,7 @@ impl Settings {
             learns_suggestions: state.is_on(Switch::LearnSuggestions),
             learns_typing: state.is_on(Switch::LearnTyping),
             removed_words: state.removed_words.clone(),
+            lists: WordLists { replacements: Vec::new(), ..word_lists(state) },
         }
     }
 }

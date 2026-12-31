@@ -1,5 +1,6 @@
 //! Following a field: when to ask, what to show, and what to learn.
 
+use steno_core::word_lists::Pair;
 use steno_tab::{By, Ending, Episode, Field, Focus, How, Key, Kind, Learned, Passage, Place, Question, Step, Tab};
 
 fn focus_in(id: &str, kind: Kind, before: &str, after: &str) -> Focus {
@@ -775,4 +776,25 @@ fn without_keys_text_that_came_while_reads_failed_is_not_recorded() {
     let question = tab.read(focus("miahunter2"), 0.8).ask.unwrap();
     assert_eq!(tab.leave().learned, []);
     assert!(!tab.wants(question.id));
+}
+
+#[test]
+fn the_owners_names_and_corrections_count_in_every_suggestion() {
+    let mut tab = Tab::default();
+    tab.lists.dictionary = vec!["Daedalus".into()];
+    tab.lists.corrections = vec![Pair { from: "text aisle".into(), to: "Textile".into() }];
+    assert_eq!(tab.read(focus("we go to daed"), 0.0).ask, None);
+    assert_eq!(tab.suggestion(), Some("alus"));
+
+    let question = tab.read(focus("we use "), 1.0).ask.unwrap();
+    tab.answer(question.id, "text", false, 1.1);
+    assert_eq!(tab.suggestion(), None, "it can still turn into something else");
+    tab.answer(question.id, "text aisle here", true, 1.2);
+    assert_eq!(tab.suggestion(), Some("Textile here"));
+
+    // The owner wrote it wrong before. Then the word model has nothing to say, and the model may try.
+    let wrong = Passage { how: How::Typed, before: "a ".into(), text: "teh".into(), place: focus("").place, at: 0.0 };
+    (0..2).for_each(|_| tab.words.learn(&wrong));
+    tab.lists.corrections = vec![Pair { from: "teh".into(), to: "the".into() }];
+    assert!(tab.read(focus("this is te"), 2.0).ask.is_some());
 }
