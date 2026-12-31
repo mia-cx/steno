@@ -992,10 +992,14 @@ impl<W: World> Engine<W> {
                 };
                 if let Err(error) = kept {
                     self.folders.log.write(&format!("the password store refused a change of a key: {error}"));
-                    if key.is_some() {
-                        self.state.is_key_refused = true;
-                        return;
+                    self.state.is_key_refused = true;
+                    if key.is_none() {
+                        // It stays in Settings, so the owner can try again, but nothing uses it any more.
+                        self.cloud_key = Secret::default();
+                        self.state.leave_cloud();
+                        self.save();
                     }
+                    return;
                 }
                 self.cloud_key = key.unwrap_or_default();
             }

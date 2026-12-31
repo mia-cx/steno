@@ -92,6 +92,9 @@ impl KeyStore for Keys {
 
 impl SecretStore for Keys {
     fn delete(&self, name: &str) -> steno_store::Result<()> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(Error::KeyLocked("locked".into()));
+        }
         Ok(fs::remove_file(self.0.join(name))?)
     }
 }

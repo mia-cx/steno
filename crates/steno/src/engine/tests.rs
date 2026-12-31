@@ -1716,7 +1716,21 @@ fn a_key_that_the_password_store_refuses_is_not_used() {
     assert!(desk.state().cloud.is_none() && desk.state().is_key_refused);
     desk.keys.lock(false);
     desk.act(Action::SetCloud(Some((cloud.clone(), Secret("sk".into())))));
-    assert!(desk.state().cloud == Some(cloud) && !desk.state().is_key_refused);
+    assert!(desk.state().cloud == Some(cloud.clone()) && !desk.state().is_key_refused);
+
+    // One that it doesn't give up isn't used either, and the owner can try again, also after a new start.
+    desk.act(Action::SetDrafts(Some(Service::Cloud)));
+    desk.act(Action::SetCloudNotes(true));
+    desk.keys.lock(true);
+    desk.act(Action::SetCloud(None));
+    let state = desk.state();
+    assert_eq!((&state.cloud, state.is_key_refused), (&Some(cloud.clone()), true));
+    assert_eq!((state.drafts, state.has_cloud_notes), (None, false));
+    desk.keys.lock(false);
+    desk.restart();
+    assert_eq!((&desk.state().cloud, desk.state().drafts), (&Some(cloud), None));
+    desk.act(Action::SetCloud(None));
+    assert!(desk.state().cloud.is_none() && !desk.state().is_key_refused);
 }
 
 #[test]

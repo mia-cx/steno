@@ -46,7 +46,9 @@ impl Main {
         if let Some(cloud) = &self.state(cx).cloud {
             let remove = push("no cloud", "Remove").accessibility_label("Remove the cloud model and its key");
             let remove = remove.on_click(self.sends(Action::SetCloud(None))).into_any_element();
-            return look.row(cloud.name(), "Its key is in the Keychain", [remove]).into_any_element();
+            let is_refused = self.state(cx).is_key_refused;
+            let detail = if is_refused { "The Keychain didn't delete its key" } else { "Its key is in the Keychain" };
+            return look.row(cloud.name(), detail, [remove]).into_any_element();
         }
         let form = &self.cloud;
         let open = |id: &'static str, label: &'static str, is_anthropic: bool| {

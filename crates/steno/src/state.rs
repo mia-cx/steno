@@ -81,7 +81,7 @@ pub struct State {
     pub cloud: Option<Cloud>,
     /// It makes the Notes, and not the model on this Mac.
     pub has_cloud_notes: bool,
-    /// The password store didn't take the last key.
+    /// The password store didn't take the last key, or didn't give it up.
     pub is_key_refused: bool,
     pub keep: BTreeMap<Kept, u16>,
     pub stored_bytes: u64,
@@ -515,6 +515,12 @@ impl State {
         self.lacks_permission() || self.modes.get(&Mode::Talk) == Some(&Now::NoModel)
     }
 
+    /// Nothing goes to the cloud model any more, and nobody else takes its place by itself.
+    pub fn leave_cloud(&mut self) {
+        self.drafts.take_if(|service| *service == Service::Cloud);
+        self.has_cloud_notes = false;
+    }
+
     /// What macOS does when the owner only wants to talk.
     pub fn in_the_way(&self) -> Option<GlobeUse> {
         self.globe_use.filter(|_| self.talk_key == TalkKey::Globe && self.is_on(Switch::Mode(Mode::Talk)))
@@ -588,10 +594,8 @@ impl State {
             Action::SetCloud(cloud) => {
                 self.cloud = cloud.map(|(cloud, _)| cloud);
                 self.is_key_refused = false;
-                // Nothing goes to one that isn't there, and nobody else takes its place by itself.
                 if self.cloud.is_none() {
-                    self.drafts.take_if(|service| *service == Service::Cloud);
-                    self.has_cloud_notes = false;
+                    self.leave_cloud();
                 }
             }
             Action::SetCloudNotes(is_on) => self.has_cloud_notes = is_on,
