@@ -19,6 +19,8 @@ Claire made these so the build could go on. Each one is easy to change. Say whic
 10. **Artifacts** start with Markdown documents. Whiteboards are kept in Excalidraw's file format, which its Obsidian plugin opens too.
 11. **Dictating during a Call:** Steno can't see yet whether you are muted in Teams. Until it can, what you dictate stays out of the Call, even when you are not muted.
 
+16. **T3 Code:** a draft opens there with the text filled in, and you send it. Steno doesn't start threads by itself, because you would have to approve that again every 30 days.
+
 ## Tab
 
 12. **What Tab learns:** the words you type and accept, with at most 200 characters before them from the same line. Two switches in Privacy turn that off. A word that you delete from the list there comes back only when you write it again, twice.
