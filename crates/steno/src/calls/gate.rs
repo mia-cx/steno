@@ -218,6 +218,10 @@ impl Gate {
     /// Talk records from now on, or since the key went down, or it stopped that.
     pub fn dictates(&self, dictates: bool) {
         self.change(|inside, now| {
+            if !dictates && !inside.now().dictates {
+                // The press was for another key. As an end, this would cut off what the next one dictates before it.
+                return;
+            }
             // The key can have gone down before Talk heard that the last dictation is over.
             let is_dictation = |(_, change): &&(u64, Change)| matches!(change, Change::Dictates(_));
             let last = inside.changes.iter().rfind(is_dictation).map_or(0, |(at, _)| *at);
@@ -515,6 +519,21 @@ mod tests {
             assert_eq!(unknown_from, None, "{order}");
             assert!((0..45).all(|moment| !dictates(moment)), "{order}");
         }
+        // A dictation right after it is private from its own press on, though Talk gets to all of it later.
+        let next: Acts = &[
+            (20, &Gate::key_down),
+            (22, starts),
+            (23, &Gate::key_is_known),
+            (25, &Gate::key_combined),
+            (30, &Gate::key_down),
+            (35, stops),
+            (40, starts),
+            (41, &Gate::key_is_known),
+            (50, &Gate::key_up),
+            (51, stops),
+        ];
+        let (dictates, _) = after(next, 60);
+        assert!(!dictates(29) && (30..51).all(&dictates) && !dictates(51));
         // During hands-free it changes nothing about the dictation.
         let hands_free: Acts = &[
             (20, &Gate::key_down),
