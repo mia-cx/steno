@@ -97,15 +97,19 @@ def main():
             except OSError:
                 time.sleep(0.2)
         print("both cut the text into the same pieces:", all(call("tokenize", {"content": p})["tokens"] == c for p, c in zip(prompts, cut)))
-        theirs = {on: [say(tokens, count, on, False) for tokens, count in zip(cut, counts)] for on in [0, 1]}
         # The server keeps what it has read and written. Does it still tell the two apart when the same texts come again?
         # llama.cpp 10090 doesn't, and b13805 does.
-        for order, name in [([1, 1], "with it"), ([0, 1], "without it")]:
+        again = {}
+        for order, name in [([0, 1], "without it"), ([1, 1], "with it")]:
             for on in order:
-                again = [first(say(tokens, count, on, True)) for tokens, count in zip(cut, counts)]
-            fresh = [first(answer) for answer in theirs[1]]
-            changed = np.mean([a["id"] != b["id"] for a, b in zip(again, fresh)])
-            off = [abs(np.exp(a["logprob"]) - np.exp(b["logprob"])) for a, b in zip(again, fresh) if a["id"] == b["id"]]
+                answers = [first(say(tokens, count, on, True)) for tokens, count in zip(cut, counts)]
+            again[name] = answers
+        # Only now without its memory, because these answers would hide a mix-up.
+        theirs = {on: [say(tokens, count, on, False) for tokens, count in zip(cut, counts)] for on in [0, 1]}
+        fresh = [first(answer) for answer in theirs[1]]
+        for name, answers in again.items():
+            changed = np.mean([a["id"] != b["id"] for a, b in zip(answers, fresh)])
+            off = [abs(np.exp(a["logprob"]) - np.exp(b["logprob"])) for a, b in zip(answers, fresh) if a["id"] == b["id"]]
             print(f"all texts {name}, then all with it: {changed:.0%} another next piece, odds move by {np.mean(off):.4f}")
     finally:
         server.kill()
