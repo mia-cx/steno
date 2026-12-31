@@ -1,15 +1,16 @@
 //! What the owner set, as the store keeps it.
 use crate::{
     models::{self, Job},
-    state::{AppRule, AppSwitch, Cloud, Context, Detail, Kept, Mode, Pairs, Server, Service, State, Switch, TalkKey},
+    state::{AppRule, AppSwitch, Cloud, Context, Detail, Kept, Mode, Pairs, Server, Service, State, Switch},
 };
 use gpui_kit::base::dock::PanelState;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
 };
 use steno_core::word_lists::{Pair, WordLists};
+use steno_mac::HoldKey;
 use steno_store::{Keep, Result, Store};
 
 /// Everything except the word lists and how long things stay, which the store has a place for.
@@ -28,7 +29,9 @@ struct Saved {
     drafts: Option<Service>,
     cloud: Option<Cloud>,
     has_cloud_notes: bool,
-    talk_key: TalkKey,
+    /// Has another name than in the first versions, because those can't read what is in here now.
+    #[serde(alias = "talk_key", serialize_with = "write_key", deserialize_with = "read_key")]
+    hold_to_talk: HoldKey,
     agent_key: Option<String>,
     removed_words: BTreeMap<String, f64>,
     /// Whether this was saved by a version that has Calls. An older one has them neither on nor off.
@@ -43,6 +46,15 @@ struct Saved {
 fn known<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<BTreeSet<Switch>, D::Error> {
     let all = Vec::<serde_json::Value>::deserialize(from)?;
     Ok(all.into_iter().filter_map(|switch| serde_json::from_value(switch).ok()).collect())
+}
+
+fn write_key<S: Serializer>(key: &HoldKey, to: S) -> std::result::Result<S::Ok, S::Error> {
+    to.collect_str(key)
+}
+
+/// A key that this version doesn't know becomes the usual one, for the same reason.
+fn read_key<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<HoldKey, D::Error> {
+    Ok(String::deserialize(from)?.parse().unwrap_or_default())
 }
 
 impl Default for Saved {
@@ -71,7 +83,7 @@ impl Default for Saved {
             drafts: None,
             cloud: None,
             has_cloud_notes: false,
-            talk_key: TalkKey::default(),
+            hold_to_talk: HoldKey::default(),
             agent_key: None,
             removed_words: BTreeMap::new(),
             knows_calls: false,
@@ -88,7 +100,7 @@ pub fn load(state: &mut State, store: Option<&Store>) -> Result<()> {
     (state.on, state.apps, state.chosen) = (saved.on, saved.apps, saved.chosen);
     (state.server, state.about_me, state.call_folder) = (saved.server, saved.about_me, saved.call_folder);
     (state.call_panes, state.drafts, state.sentence) = (saved.call_panes, saved.drafts, saved.sentence);
-    (state.agent_key, state.talk_key) = (saved.agent_key, saved.talk_key);
+    (state.agent_key, state.talk_key) = (saved.agent_key, saved.hold_to_talk);
     (state.cloud, state.has_cloud_notes) = (saved.cloud, saved.has_cloud_notes);
     state.removed_words = saved.removed_words;
     if !saved.knows_calls {
@@ -133,7 +145,7 @@ pub fn save(state: &State, store: &Store) -> Result<()> {
         drafts: state.drafts,
         cloud: state.cloud.clone(),
         has_cloud_notes: state.has_cloud_notes,
-        talk_key: state.talk_key,
+        hold_to_talk: state.talk_key,
         agent_key: state.agent_key.clone(),
         removed_words: state.removed_words.clone(),
         knows_calls: true,
@@ -183,6 +195,7 @@ mod tests {
     fn settings_of_an_older_or_a_newer_version_still_open() {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::open(&folder.path().join("store"), &Keys::new(folder.path().join("keys"))).unwrap();
+        let option_space: HoldKey = "alt+Space".parse().unwrap();
         let newer = OLDER.replace(r#""CleanUp","#, r#""CleanUp",{"Mode":"Dance"},"Sing","#);
         for saved in [OLDER, &newer] {
             store.set_setting(NAME, &serde_json::from_str::<serde_json::Value>(saved).unwrap()).unwrap();
@@ -194,14 +207,37 @@ mod tests {
             );
             assert!(!state.app("com.apple.mail").unwrap().set[&AppSwitch::Suggest]);
             assert_eq!((state.about_me.as_str(), state.keep[&Kept::Writing]), ("I grow dahlias.", 7));
-            assert_eq!(state.talk_key, TalkKey::Globe);
+            assert_eq!(state.talk_key, HoldKey::GLOBE);
             assert_eq!(store.keep().unwrap().learned, Some(7), "whoever clears the store goes by this");
             // From now on the store has the days, also when they change.
             state.keep.insert(Kept::Writing, 30);
-            state.talk_key = TalkKey::OptionSpace;
+            state.talk_key = option_space;
             save(&state, &store).unwrap();
             load(&mut state, Some(&store)).unwrap();
-            assert_eq!((state.keep[&Kept::Writing], state.talk_key), (30, TalkKey::OptionSpace));
+            assert_eq!((state.keep[&Kept::Writing], state.talk_key), (30, option_space));
+        }
+    }
+
+    #[test]
+    fn the_key_to_talk_of_an_older_version_stays_and_that_one_can_still_open_the_new_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("store"), &Keys::new(folder.path().join("keys"))).unwrap();
+        let mut state = new_installation(16);
+        let known = [
+            (r#""talk_key":"Globe""#, "Globe"),
+            (r#""talk_key":"OptionSpace""#, "alt+Space"),
+            (r#""hold_to_talk":"right-meta""#, "right-meta"),
+            (r#""hold_to_talk":"pedal-1""#, "Globe"),
+        ];
+        for (saved, key) in known {
+            let saved = OLDER.replacen('{', &format!("{{{saved},"), 1);
+            store.set_setting(NAME, &serde_json::from_str::<serde_json::Value>(&saved).unwrap()).unwrap();
+            load(&mut state, Some(&store)).unwrap();
+            assert_eq!(state.talk_key, key.parse().unwrap(), "{saved}");
+            save(&state, &store).unwrap();
+            let kept = store.setting::<serde_json::Value>(NAME).unwrap().unwrap();
+            // Under the old name, the first versions would open nothing at all because of it.
+            assert_eq!((kept["hold_to_talk"].as_str(), kept.get("talk_key")), (Some(key), None));
         }
     }
 

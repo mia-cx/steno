@@ -70,7 +70,7 @@ fn main() {
             }
         }
     };
-    let shortcuts = Shortcuts::new(on_press, mtm).expect("shortcuts");
+    let shortcuts = Shortcuts::new(on_press, mtm);
     shortcuts.turn_on("alt+space".parse().expect("a shortcut")).expect("no other app has Option+Space");
     println!("Hold Option+Space in any app.\n");
     app.run();

@@ -13,7 +13,6 @@
 //!
 //! The last part crosses into another process, which needs the owner's permission. Without it, that part is skipped.
 use dispatch2::{MainThreadBound, run_on_main};
-use global_hotkey::hotkey::HotKey;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::ProtocolObject,
 };
@@ -770,6 +769,18 @@ fn rest() {
     let is_command = flags.contains(NSEventModifierFlags::Command) && !flags.contains(NSEventModifierFlags::Option);
     check("the paste keys read as Command+V on this layout", letters.as_deref() == Some("v") && is_command, letters);
 
+    // Where Q is on an American keyboard, and three more. Nothing changes which layout is in use.
+    let printed = |layout: &str| {
+        let layout = format!("com.apple.keylayout.{layout}");
+        [12, 18, 41, 27].map(|key| steno_mac::printed(key, Some(&layout), mtm).unwrap_or_default()).join(" ")
+    };
+    let names = ["US", "French", "German", "Dvorak"].map(printed);
+    let is_right = names == ["Q 1 ; -", "A & M )", "Q 1 Ö ß", "' 1 S ["];
+    check("a key has the name that is printed on it", is_right, names);
+    let names = [Some("Right ⌘"), Some("⌥Space")];
+    let known = ["right-meta", "alt+Space"].map(|key| key.parse::<steno_mac::HoldKey>().ok().map(|key| key.name()));
+    check("a key to hold has a name on the layout in use", known.each_ref().map(Option::as_deref) == names, known);
+
     // Notices about our own field.
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = calls.clone();
@@ -1089,7 +1100,7 @@ unsafe extern "C" {
 fn report_key(id: u32, press: Press) {
     let code = |name: &[u8; 4]| u32::from_be_bytes(*name);
     let kind = if press == Press::Down { 5 } else { 6 };
-    let key = HotKeyId { signature: code(b"htrs"), id };
+    let key = HotKeyId { signature: code(b"sten"), id };
     let mut event = std::ptr::null_mut();
     // SAFETY: the parameter is this structure, and the event is released after its last use.
     unsafe {
@@ -1102,13 +1113,14 @@ fn report_key(id: u32, press: Press) {
 
 fn shortcuts(mtm: MainThreadMarker) {
     // Nobody presses this one.
-    const KEYS: &str = "alt+control+shift+super+F19";
+    const KEYS: &str = "control+alt+shift+meta+F19";
     let presses = Arc::new(Mutex::new(Vec::new()));
     let seen = presses.clone();
     let note = move |shortcut, press| seen.lock().unwrap().push((shortcut, press, Instant::now()));
-    let shortcuts = Shortcuts::new(note, mtm).expect("shortcuts");
+    let shortcuts = Shortcuts::new(note, mtm);
     let shortcut: Shortcut = KEYS.parse().expect("a shortcut");
-    let id = KEYS.parse::<HotKey>().expect("a shortcut").id();
+    // The number of F19, and the four modifiers as Carbon has them.
+    let id = 80 | 0x1b00;
     let is_on = shortcuts.turn_on(shortcut);
     check("a shortcut turns on without a permission", is_on.is_ok(), is_on);
     check("a shortcut survives being written down", shortcut.to_string().parse() == Ok(shortcut), shortcut);

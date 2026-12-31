@@ -12,7 +12,7 @@ use std::{
     },
     thread,
 };
-use steno_mac::Globe;
+use steno_mac::HoldKey;
 use steno_store::{CallId, Sure};
 
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
@@ -295,7 +295,7 @@ const LATEST: u64 = 60_000_000_000;
 
 /// For how long another key can still change what a press meant, in nanoseconds. Steno needs a moment to notice one that
 /// came at the very end.
-const OPEN: u64 = Globe::RIGHT_AFTER.as_nanos() as u64 + 100_000_000;
+const OPEN: u64 = HoldKey::RIGHT_AFTER.as_nanos() as u64 + 100_000_000;
 
 impl Inside {
     /// The first press that Talk hasn't got to yet.
