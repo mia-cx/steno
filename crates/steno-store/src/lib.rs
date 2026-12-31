@@ -52,10 +52,10 @@ pub use dictations::{Dictation, DictationId, LearnedId};
 use folder::RecordingLock;
 pub use folder::Sure;
 pub use keep::Keep;
-pub use key::KeyStore;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use key::PasswordStore;
 use key::{Id, Key};
+pub use key::{KeyStore, SecretStore};
 pub use memos::{Delivery, Destination, Memo, StartedMemo};
 pub use notes::{Artifact, NoteLine, NotesText};
 pub use recording::{Audio, Listener, Piece, Recorder};
