@@ -1935,12 +1935,14 @@ fn a_dictation_during_a_call_stays_out_of_it() {
     room.talk("address ...", "", "");
     let muted_by = |room: &Room| room.seen.as_ref().unwrap().status.as_ref().unwrap().muted_by;
     assert_eq!(muted_by(&room), Some(MutedBy::Dictation));
+    room.gate().key_up();
     room.gate().dictates(false);
     room.talk("at ten ...", "", "");
     assert_eq!(muted_by(&room), None);
     // This key ended up as nothing.
     room.gate().key_down();
     room.talk("with the", "", "");
+    room.gate().key_up();
     room.gate().key_is_known();
     room.talk("team ...", "", "");
     room.wish(Wish::Stop);
@@ -1949,6 +1951,40 @@ fn a_dictation_during_a_call_stays_out_of_it() {
     assert_eq!(kept, ["we", "meet", "at", "ten", "with", "the", "team"]);
     assert!(words(&room.said(call)).contains(&"friday") && !words(&room.said(call)).contains(&"address"));
     assert_eq!(room.page(call).gaps, []);
+}
+
+#[test]
+fn a_press_for_another_key_leaves_the_owner_in_the_call() {
+    // As if nobody pressed anything.
+    let kept = |presses: bool| {
+        let mut room = Room::new();
+        room.wish(teams());
+        let call = room.last().id;
+        room.talk("we meet", "", "");
+        for words in ["on friday", "at ten", "with the"] {
+            if presses {
+                // Talk records at once, and then the arrow comes.
+                room.gate().key_down();
+                room.gate().dictates(true);
+                room.gate().key_is_known();
+            }
+            room.talk(words, "", "");
+            if presses {
+                room.gate().key_combined();
+                room.gate().dictates(false);
+            }
+        }
+        room.talk("team ...", "", "");
+        room.wish(Wish::Stop);
+        room.wait(seconds(10));
+        assert_eq!(room.page(call).gaps, []);
+        let (sound, count) = room.sound(call, 0);
+        (count, sound, words(&room.said(call)).join(" "))
+    };
+    let (quiet, pressed) = (kept(false), kept(true));
+    assert!(quiet.0 > 0 && pressed.0 == quiet.0, "{} of {} samples", pressed.0, quiet.0);
+    assert!(pressed.1 == quiet.1, "the same samples in the same places");
+    assert_eq!(pressed.2, "we meet on friday at ten with the team");
 }
 
 #[test]

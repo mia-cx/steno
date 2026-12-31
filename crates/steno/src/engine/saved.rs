@@ -1,7 +1,7 @@
 //! What the owner set, as the store keeps it.
 use crate::{
     models::{self, Job},
-    state::{AppRule, AppSwitch, Context, Detail, Kept, Mode, Pairs, Server, Service, State, Switch},
+    state::{AppRule, AppSwitch, Context, Detail, Kept, Mode, Pairs, Server, Service, State, Switch, TalkKey},
 };
 use gpui_kit::base::dock::PanelState;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -26,6 +26,7 @@ struct Saved {
     call_panes: Option<PanelState>,
     sentence: Option<String>,
     drafts: Option<Service>,
+    talk_key: TalkKey,
     agent_key: Option<String>,
     /// Whether this was saved by a version that has Calls. An older one has them neither on nor off.
     #[serde(default)]
@@ -65,6 +66,7 @@ impl Default for Saved {
             call_panes: None,
             sentence: None,
             drafts: None,
+            talk_key: TalkKey::default(),
             agent_key: None,
             knows_calls: false,
             keep_writing: None,
@@ -80,7 +82,7 @@ pub fn load(state: &mut State, store: Option<&Store>) -> Result<()> {
     (state.on, state.apps, state.chosen) = (saved.on, saved.apps, saved.chosen);
     (state.server, state.about_me, state.call_folder) = (saved.server, saved.about_me, saved.call_folder);
     (state.call_panes, state.drafts, state.sentence) = (saved.call_panes, saved.drafts, saved.sentence);
-    state.agent_key = saved.agent_key;
+    (state.agent_key, state.talk_key) = (saved.agent_key, saved.talk_key);
     if !saved.knows_calls {
         state.on.insert(Switch::Mode(Mode::Call));
         let is_for_calls = |job: &Job| matches!(job, Job::CallLive | Job::CallVoices | Job::CallNotes);
@@ -121,6 +123,7 @@ pub fn save(state: &State, store: &Store) -> Result<()> {
         call_panes: state.call_panes.clone(),
         sentence: state.sentence.clone(),
         drafts: state.drafts,
+        talk_key: state.talk_key,
         agent_key: state.agent_key.clone(),
         knows_calls: true,
         keep_writing: None,
@@ -180,12 +183,14 @@ mod tests {
             );
             assert!(!state.app("com.apple.mail").unwrap().set[&AppSwitch::Suggest]);
             assert_eq!((state.about_me.as_str(), state.keep[&Kept::Writing]), ("I grow dahlias.", 7));
+            assert_eq!(state.talk_key, TalkKey::Globe);
             assert_eq!(store.keep().unwrap().learned, Some(7), "whoever clears the store goes by this");
             // From now on the store has the days, also when they change.
             state.keep.insert(Kept::Writing, 30);
+            state.talk_key = TalkKey::OptionSpace;
             save(&state, &store).unwrap();
             load(&mut state, Some(&store)).unwrap();
-            assert_eq!(state.keep[&Kept::Writing], 30);
+            assert_eq!((state.keep[&Kept::Writing], state.talk_key), (30, TalkKey::OptionSpace));
         }
     }
 

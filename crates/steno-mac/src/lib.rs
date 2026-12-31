@@ -11,6 +11,7 @@ pub mod call;
 mod clipboard;
 mod field;
 mod ghost;
+mod globe;
 mod insert;
 mod keys;
 pub mod microphone;
@@ -29,6 +30,7 @@ pub use field::Hands;
 #[doc(hidden)]
 pub use field::stretch;
 pub use field::{App, Around, Caret, Destination, Refusal, Role, WebCursor, Writing};
+pub use globe::{Globe, GlobePress, GlobeUse};
 pub use insert::{Insertion, Permit, Trace};
 #[doc(hidden)]
 pub use keys::paste_events;

@@ -210,9 +210,72 @@ fn a_tap_does_nothing_and_two_go_on_until_the_next_press() {
     world.talk(5.);
     assert!(world.written().is_empty());
     world.press();
-    assert_eq!(world.written(), ["hands free"]);
     world.release();
+    assert_eq!(world.written(), ["hands free"]);
     assert!(!world.talk.is_busy());
+}
+
+#[test]
+fn a_press_with_another_key_is_never_a_dictation() {
+    // Before and after the bar showed, and as the second press of two.
+    for (taps, held) in [(0, 0.1), (0, 0.9), (1, 0.1), (1, 0.9)] {
+        let mut world = World::says("secret");
+        for _ in 0..taps {
+            world.press();
+            world.wait(100);
+            world.release();
+            world.wait(100);
+        }
+        world.press();
+        world.talk(held);
+        world.send(Event::Combined);
+        assert!(world.did(&Action::Delete { id: 1 }) && !world.talk.is_busy(), "{taps} {held}");
+        assert_eq!((world.bar(), world.saved().len(), world.written().len()), (None, 0, 0), "{taps} {held}");
+        assert_eq!(world.done.last(), Some(&Action::Escape(false)));
+    }
+}
+
+#[test]
+fn another_key_takes_away_what_the_press_complained_about() {
+    let mut world = World::new();
+    world.press();
+    world.send(Event::NoSound(Notice::NoMicrophonePermission));
+    assert_eq!(world.bar(), Some(&Bar::Notice(Notice::NoMicrophonePermission)));
+    world.send(Event::Combined);
+    assert_eq!(world.bar(), None);
+}
+
+#[test]
+fn hands_free_goes_on_when_the_press_was_for_another_key() {
+    let mut world = World::says("hands free");
+    for _ in 0..2 {
+        world.press();
+        world.wait(100);
+        world.release();
+    }
+    world.talk(2.);
+    world.press();
+    world.send(Event::Combined);
+    world.talk(2.);
+    assert!(world.written().is_empty() && world.talk.is_busy());
+    world.press();
+    world.release();
+    assert_eq!(world.written(), ["hands free"]);
+}
+
+#[test]
+fn another_key_leaves_the_text_before_it_alone() {
+    let mut world = World::says("first");
+    world.cleaner = None;
+    world.dictate(2.);
+    world.press();
+    world.send(Event::Combined);
+    // Escape already took the one that was spoken.
+    world.press();
+    world.send(Event::Escaped);
+    world.send(Event::Combined);
+    world.send(Event::Cleaned { ask: 1, answer: Some("first".into()) });
+    assert_eq!(world.written(), ["first"]);
 }
 
 #[test]

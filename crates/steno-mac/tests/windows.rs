@@ -18,7 +18,8 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::ProtocolObject,
 };
 use objc2_app_kit::*;
-use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
+use objc2_core_foundation::{CFBoolean, CFRunLoop, CFString, CFType, kCFRunLoopDefaultMode};
+use objc2_core_graphics::CGSessionCopyCurrentDictionary;
 use objc2_foundation::{
     NSArray, NSAttributedString, NSData, NSNotFound, NSObject, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
     NSString, ns_string,
@@ -443,6 +444,14 @@ fn describe(name: &str) -> String {
         }
     }
     lines.join("\n")
+}
+
+fn is_locked() -> bool {
+    let session = CGSessionCopyCurrentDictionary().expect("somebody is logged in");
+    // SAFETY: the dictionary has texts as keys, and its values are Core Foundation's.
+    let session = unsafe { session.cast_unchecked::<CFString, CFType>() };
+    let is_locked = session.get(&CFString::from_static_str("CGSSessionScreenIsLocked"));
+    is_locked.and_then(|value| value.downcast::<CFBoolean>().ok()).is_some_and(|value| value.as_bool())
 }
 
 fn this_program() -> Command {
@@ -1604,6 +1613,11 @@ fn main() {
             part => panic!("no part is called {part}"),
         },
         _ => {}
+    }
+    if is_locked() {
+        // Nobody can type then, so macOS says that no field has the cursor.
+        eprintln!("The screen is locked, and these checks need it open. Unlock this Mac and run them again.");
+        std::process::exit(1);
     }
     let wanted = |part: &&str| arguments.is_empty() || arguments.iter().any(|argument| argument == part);
     let parts: Vec<_> = ["engine-1", "engine-2", "rest", "crossing", "tab", "pdf"].into_iter().filter(wanted).collect();

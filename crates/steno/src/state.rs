@@ -18,6 +18,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 pub use steno_core::talk::{Bar, Notice, Why};
+use steno_mac::GlobeUse;
 use steno_store::CallId;
 
 #[derive(Clone, Default)]
@@ -49,8 +50,11 @@ pub struct State {
     pub model_trouble: Option<ModelTrouble>,
     pub trouble: Option<Trouble>,
     pub export: Option<Export>,
-    /// Another app has Option+Space.
+    pub talk_key: TalkKey,
+    /// Another app has Option+Space, and it is the key to talk.
     pub is_shortcut_taken: bool,
+    /// What macOS does at a press of 🌐, besides Steno.
+    pub globe_use: Option<GlobeUse>,
     pub server: Server,
     /// How the owner describes themself to Tab.
     pub about_me: String,
@@ -95,6 +99,24 @@ pub struct CallApp {
     pub name: String,
     /// It plays sound and uses the microphone.
     pub is_in_call: bool,
+}
+
+/// What the owner holds to talk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TalkKey {
+    #[default]
+    Globe,
+    /// For keyboards whose Fn never reaches the Mac.
+    OptionSpace,
+}
+
+impl TalkKey {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Globe => "🌐",
+            Self::OptionSpace => "⌥Space",
+        }
+    }
 }
 
 /// The owner's own coding agent, which Steno can ask for a text.
@@ -301,6 +323,7 @@ pub enum Action {
     /// Empty brings Steno's own words back.
     SetSentence(String),
     SetDrafts(Option<Service>),
+    SetTalkKey(TalkKey),
     /// No agent with the old key gets in any more.
     ReplaceAgentKey,
     AddWord(String),
@@ -416,6 +439,11 @@ impl State {
         self.lacks_permission() || self.modes.get(&Mode::Talk) == Some(&Now::NoModel)
     }
 
+    /// What macOS does when the owner only wants to talk.
+    pub fn in_the_way(&self) -> Option<GlobeUse> {
+        self.globe_use.filter(|_| self.talk_key == TalkKey::Globe && self.is_on(Switch::Mode(Mode::Talk)))
+    }
+
     pub fn may_work(&self, mode: Mode) -> bool {
         !self.mode_lacks_permission(mode)
     }
@@ -448,7 +476,10 @@ impl State {
             (Mode::Tab, Now::NoModel) if self.downloading.contains_key(&Package::Tab) => "Downloading Model",
             (Mode::Tab, Now::NoModel) => "Needs a Model",
             (_, Now::NoModel) => "Needs Speech Model",
-            (Mode::Talk, Now::Ready) => "Ready, Hold ⌥Space",
+            (Mode::Talk, Now::Ready) => match self.talk_key {
+                TalkKey::Globe => "Ready, Hold 🌐",
+                TalkKey::OptionSpace => "Ready, Hold ⌥Space",
+            },
             (Mode::Talk, Now::Busy) => "Listening",
             (Mode::Call, _) => "Not Recording",
             (Mode::Tab, Now::StenoTab) => "Quit StenoTab First",
@@ -478,6 +509,7 @@ impl State {
             Action::SetSentence(text) => self.sentence = Some(text).filter(|text| !text.is_empty()),
             Action::KeepPanes(panes) => self.call_panes = Some(panes),
             Action::SetDrafts(service) => self.drafts = service,
+            Action::SetTalkKey(key) => self.talk_key = key,
             Action::AddWord(word) => drop(self.dictionary.insert(word)),
             Action::DeleteWord(word) => {
                 self.dictionary.remove(&word);
@@ -641,8 +673,23 @@ mod tests {
     }
 
     #[test]
+    fn macos_is_in_the_way_only_when_the_owner_talks_with_the_globe_key() {
+        let mut state = demo::state();
+        assert_eq!(state.in_the_way(), None);
+        state.globe_use = Some(GlobeUse::Emoji);
+        assert_eq!(state.in_the_way(), Some(GlobeUse::Emoji));
+        state.apply(Action::SetTalkKey(TalkKey::OptionSpace));
+        assert_eq!(state.in_the_way(), None);
+        state.apply(Action::SetTalkKey(TalkKey::Globe));
+        state.apply(Action::Set(Switch::Mode(Mode::Talk), false));
+        assert_eq!(state.in_the_way(), None);
+    }
+
+    #[test]
     fn a_mode_says_what_is_true() {
         let mut state = demo::state();
+        assert_eq!(state.status(Mode::Talk), "Ready, Hold 🌐");
+        state.apply(Action::SetTalkKey(TalkKey::OptionSpace));
         assert_eq!(state.status(Mode::Talk), "Ready, Hold ⌥Space");
         assert_eq!(state.status(Mode::Call), "Not Recording");
         state.call = Some(demo::call_now());

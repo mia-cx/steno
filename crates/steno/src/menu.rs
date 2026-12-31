@@ -231,7 +231,7 @@ mod tests {
     fn every_line_says_what_is_true_now() {
         let mut state = demo::state();
         let start = [
-            "Talk: Ready, Hold ⌥Space",
+            "Talk: Ready, Hold 🌐",
             "Call: Not Recording",
             "Tab: Ready",
             "Start Call with Teams",

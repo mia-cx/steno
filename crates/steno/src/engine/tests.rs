@@ -5,10 +5,13 @@ mod real;
 
 use super::{noticing, *};
 use crate::made_up::{Disk, Keys, SECOND, hear, say, text};
+use crate::state::TalkKey;
 use std::{fs, path::PathBuf};
 use steno_core::talk::Bar;
 use steno_mac::microphone::Chunk;
 use tempfile::TempDir;
+
+const GLOBE: Option<TalkKey> = Some(TalkKey::Globe);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
@@ -72,7 +75,8 @@ struct Fake {
     stenotab_reads: Vec<u64>,
     state: State,
     bars: Vec<Option<Bar>>,
-    keys: (bool, bool),
+    /// The key to talk, and whether Escape is Steno's.
+    keys: (Option<TalkKey>, bool),
 }
 
 impl Fake {
@@ -288,7 +292,8 @@ impl World for Fake {
             Update::State(state) => self.state = *state,
             Update::Bar(bar, _) => self.bars.push(bar),
             Update::Level(level) => assert!((0. ..=1.).contains(&level)),
-            Update::Keys { talk, escape } => self.keys = (talk, escape),
+            Update::TalkKey(key) => self.keys.0 = key,
+            Update::Escape(is_on) => self.keys.1 = is_on,
             Update::Unsaved(call) => self.asks = Some(call),
             Update::Call(..) | Update::NoCall(_) | Update::Left => {}
         }
@@ -372,7 +377,7 @@ impl Desk {
             stenotab_reads: Vec::new(),
             state: State::default(),
             bars: Vec::new(),
-            keys: (false, false),
+            keys: (None, false),
         };
         let folders = Folders {
             store: self.store.clone(),
@@ -507,14 +512,14 @@ fn holding_the_key_writes_the_cleaned_text() {
     desk.act(Action::SavePair(Pairs::Replacements, None, "my address".into(), "Voorbeeldstraat 12".into()));
     desk.press();
     desk.talk("uh we meet ... on friday with the text aisle team");
-    assert!(desk.world().keys == (true, true) && desk.world().written.is_empty());
+    assert!(desk.world().keys == (GLOBE, true) && desk.world().written.is_empty());
     assert!(matches!(desk.bar(), Some(Bar::Listening { words, .. }) if words.starts_with("uh we meet ON FRIDAY")));
     desk.talk("at my address");
     desk.release();
 
     let whole = "we meet on friday with the Textile team at Voorbeeldstraat 12";
     assert_eq!(desk.world().written, [whole]);
-    assert_eq!((desk.bar(), desk.world().keys), (Some(&Bar::Done), (true, false)));
+    assert_eq!((desk.bar(), desk.world().keys), (Some(&Bar::Done), (GLOBE, false)));
     assert_eq!(desk.world().terms, ["Textile", "Textile"]);
     assert_eq!(desk.home(), [(whole, true)]);
     let stored = desk.stored();
@@ -562,7 +567,31 @@ fn escape_leaves_nothing_behind() {
     desk.release();
     desk.wait(5_000);
     assert_eq!((desk.world().written.len(), desk.stored().len(), desk.home().len()), (0, 0, 0));
-    assert_eq!((desk.bar(), desk.world().keys, desk.world().recording), (None, (true, false), None));
+    assert_eq!((desk.bar(), desk.world().keys, desk.world().recording), (None, (GLOBE, false), None));
+}
+
+#[test]
+fn a_press_for_another_key_leaves_nothing_behind() {
+    let mut desk = Desk::new();
+    desk.press();
+    desk.talk("we");
+    desk.send(Input::Combined);
+    desk.wait(5_000);
+    assert_eq!((desk.world().written.len(), desk.stored().len(), desk.home().len()), (0, 0, 0));
+    assert_eq!((desk.bar(), desk.world().keys, desk.world().recording), (None, (GLOBE, false), None));
+}
+
+#[test]
+fn another_key_to_talk_works_at_once_and_after_a_restart() {
+    let mut desk = Desk::new();
+    desk.press();
+    desk.talk("we meet on friday");
+    desk.act(Action::SetTalkKey(TalkKey::OptionSpace));
+    assert_eq!(desk.world().keys, (Some(TalkKey::OptionSpace), true), "Escape still throws this one away");
+    desk.release();
+    assert_eq!(desk.world().written, ["we meet on friday"]);
+    desk.restart();
+    assert_eq!(desk.world().keys, (Some(TalkKey::OptionSpace), false));
 }
 
 #[test]
@@ -804,7 +833,7 @@ fn without_a_microphone_the_bar_says_so_and_nothing_stays() {
         desk.wait(500);
         desk.release();
         assert_eq!(desk.bar(), Some(&Bar::Notice(notice)));
-        assert_eq!((desk.world().keys, desk.stored().len()), ((true, false), 0));
+        assert_eq!((desk.world().keys, desk.stored().len()), ((GLOBE, false), 0));
         assert!(desk.world().live.is_empty(), "live words still wait for sound");
         desk.wait(10_000);
         desk.dictate("we meet");
@@ -898,7 +927,7 @@ fn the_model_leaves_memory_when_nobody_talks() {
     desk.dictate("we meet");
     assert!(desk.world().is_loaded && desk.world().written == ["we meet"]);
     desk.act(Action::Set(Switch::Mode(Mode::Talk), false));
-    assert_eq!((desk.world().is_loaded, desk.world().keys), (false, (false, false)));
+    assert_eq!((desk.world().is_loaded, desk.world().keys), (false, (None, false)));
 }
 
 #[test]
@@ -1062,10 +1091,10 @@ fn escape_right_before_the_text_goes_out_leaves_nothing() {
     let mut desk = Desk::new();
     desk.play().writes = None;
     desk.dictate("we meet");
-    assert_eq!((desk.home().len(), desk.world().keys), (1, (true, true)));
+    assert_eq!((desk.home().len(), desk.world().keys), (1, (GLOBE, true)));
     desk.play().is_slow = true;
     desk.send(Input::Escape);
-    assert_eq!((desk.home().len(), desk.bar(), desk.world().keys), (0, None, (true, false)));
+    assert_eq!((desk.home().len(), desk.bar(), desk.world().keys), (0, None, (GLOBE, false)));
     assert!(desk.world().waiting.is_none(), "it can still be written");
     desk.restart();
     assert_eq!((desk.home().len(), desk.stored().len()), (0, 0));

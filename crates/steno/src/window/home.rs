@@ -29,7 +29,8 @@ impl Main {
         let state = self.state(cx);
         let trouble = state.trouble.map(|trouble| self.trouble(trouble));
         if state.history.is_empty() {
-            let nothing = self.nothing("waveform", "Nothing Said Yet", "Hold ⌥Space in any app and talk.");
+            let hold = format!("Hold {} in any app and talk.", state.talk_key.name());
+            let nothing = self.nothing("waveform", "Nothing Said Yet", hold);
             return self.sections(trouble.into_iter().chain(self.call(cx)).chain([nothing]).collect());
         }
         let today = ZonedDateTime::now().date();
@@ -234,7 +235,7 @@ impl Main {
     }
 
     /// What a page shows when it has nothing.
-    pub(super) fn nothing(&self, icon: &'static str, title: &'static str, detail: &'static str) -> Div {
+    pub(super) fn nothing(&self, icon: &'static str, title: &'static str, detail: impl Into<SharedString>) -> Div {
         div()
             .flex()
             .flex_col()

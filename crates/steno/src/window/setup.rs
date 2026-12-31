@@ -10,7 +10,9 @@ use gpui_kit::{
     *,
 };
 use std::path::PathBuf;
-use steno_mac::permissions::Pane;
+use steno_mac::{GlobeUse, permissions::Pane};
+
+const KEYBOARD: &str = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension";
 
 impl Permission {
     fn title(self) -> &'static str {
@@ -36,7 +38,7 @@ impl Permission {
             Self::Apps => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
             Self::Microphone => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
             Self::AppSound => "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
-            Self::QuietMac => "x-apple.systempreferences:com.apple.Keyboard-Settings.extension",
+            Self::QuietMac => KEYBOARD,
         }
     }
 }
@@ -58,9 +60,10 @@ impl Main {
             Package::Tab => has(Mode::Tab),
             _ => has(Mode::Call),
         });
+        let permissions = needed.map(|one| self.permission(one, cx));
         let mut sections = vec![
             self.look.section("Models", packages.map(|package| self.package(package, state))),
-            self.look.section("Permissions", needed.map(|one| self.permission(one, cx))),
+            self.look.section("Permissions", permissions.chain(state.in_the_way().map(|does| self.globe(does)))),
         ];
         if !state.granted.contains(&Apps) {
             sections.push(self.look.section("Let Steno Write in Other Apps", self.steps()));
@@ -176,6 +179,27 @@ impl Main {
             )
             .children(ask)
             .child(open)
+            .into_any_element()
+    }
+
+    /// macOS does something of its own with the key to talk. Only the owner changes that.
+    fn globe(&self, does: GlobeUse) -> AnyElement {
+        let look = self.look;
+        let does = match does {
+            GlobeUse::InputSource => "It changes the input source",
+            GlobeUse::Emoji => "It opens Emoji & Symbols",
+            GlobeUse::Dictation => "Pressing it twice starts Dictation",
+        };
+        let title = "macOS uses 🌐 too";
+        let detail = format!("{does}. Choose Do Nothing next to “Press 🌐 key to”.");
+        let open = push(title, "Open Settings").accessibility_label(format!("Open Settings: {title}"));
+        let open = open.on_click(|_, _, cx| cx.open_url(KEYBOARD)).into_any_element();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .child(symbol("exclamationmark.circle.fill", 18., look.secondary))
+            .child(look.row(title, detail, [open]).flex_1())
             .into_any_element()
     }
 

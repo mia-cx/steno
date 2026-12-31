@@ -13,6 +13,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use steno_core::call::Phase;
+use steno_mac::GlobeUse;
 use steno_store::CallId;
 
 pub fn state() -> State {
@@ -169,6 +170,7 @@ pub fn call_now() -> crate::calls::Now {
 pub fn first_start() -> State {
     let mut state = new_installation(24);
     state.downloading.insert(Package::Speech, 0.4);
+    state.globe_use = Some(GlobeUse::InputSource);
     state.old_writing = Some(OldWriting::Waits(1_204));
     state
 }
