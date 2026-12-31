@@ -22,10 +22,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use steno_mac::{Around, Destination, Insertion, Take};
-use steno_store::{Error, Store};
+use steno_store::{Error, Store, Written};
 use steno_tab::{
-    Context, Field, How, Learned, MAX_TOKENS, PAUSE, Passage, Place, Question, Step, Style, Tab, clean, describe_voice,
-    prompt, recent,
+    Context, Field, How, Kind, Learned, MAX_TOKENS, PAUSE, Passage, Place, Question, Step, Style, Tab, clean,
+    describe_voice, prompt, recent,
 };
 
 /// The question that only gets the model ready. Its answer goes nowhere.
@@ -67,6 +67,8 @@ pub enum Input<P = Destination> {
     },
     /// What was too old is deleted from the store.
     Cleared,
+    /// What the owner wrote with StenoTab, and the number of the import.
+    BringOver(Vec<Written>, u64),
     /// Deletes everything that it learned.
     Forget,
     Tick,
@@ -307,6 +309,7 @@ impl<P: Parts> Tabs<P> {
             // It looks at every start, and mostly nothing was too old.
             Input::Cleared if self.store.count_learned().is_ok_and(|count| count == self.count) => {}
             Input::Cleared => self.start_over(),
+            Input::BringOver(texts, import) => self.bring_over(texts, import),
             Input::Forget => self.forget(),
             Input::Tick | Input::Quit => {}
         }
@@ -651,6 +654,25 @@ impl<P: Parts> Tabs<P> {
         self.parts.tell(Update::Learned(count));
     }
 
+    /// Keeps all of it or nothing. What is there already doesn't come twice.
+    fn bring_over(&mut self, texts: Vec<Written>, import: u64) {
+        let seconds = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+        let learned = texts.into_iter().filter_map(|text| {
+            let at = text.parts.last()?.at;
+            let kind = kind_in_stenotab(text.kind.as_deref());
+            let place = Place { app: text.app, app_name: None, website: text.website, kind };
+            let parts = text.parts.into_iter().map(|part| (part.before, part.text, seconds(part.at))).collect();
+            let learned = Learned::from_before(text.is_typed, parts, place)?;
+            (!self.allowed(&learned).is_empty()).then_some((at, learned))
+        });
+        let learned: Vec<_> = learned.collect();
+        let result = self.store.add_all_learned(learned);
+        if result.is_ok() {
+            self.remember();
+        }
+        self.parts.tell(Update::BroughtOver(result, import));
+    }
+
     /// Something that it learned is gone from the disk, so nothing of it may stay: not here, not on its way, and not in
     /// the model, which remembers what it read last.
     fn start_over(&mut self) {
@@ -667,6 +689,21 @@ impl<P: Parts> Tabs<P> {
             Err(error) => self.parts.tell(Update::NotDeleted(error)),
         }
         self.start_over();
+    }
+}
+
+/// StenoTab wrote its guess in words. The rest of those only repeats what macOS calls the field.
+fn kind_in_stenotab(kind: Option<&str>) -> Kind {
+    match kind {
+        Some("comment") => Kind::Comment,
+        Some("reply") => Kind::Reply,
+        Some("message") => Kind::Message,
+        Some("search") => Kind::Search,
+        Some("email") => Kind::Email,
+        Some("post") => Kind::Post,
+        Some("document" | "multi-line text area") => Kind::Document,
+        Some("code") => Kind::Code,
+        _ => Kind::Text,
     }
 }
 

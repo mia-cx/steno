@@ -45,6 +45,7 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 - The menu says why nothing comes: no permission, no model, little memory, a Call that needs it, or StenoTab that still runs.
 - What Tab learned is private, so the window only shows how many texts that are, with a button to delete them. That asks first, because it can't be undone.
 - macOS can write grey text of its own at the same place. Setup says whether that is on, and only the owner turns it off.
+- When there is writing from StenoTab, Setup offers to bring it over: one row, one button, and in the same line how far it is or why nothing came. Without it there is no row.
 
 ## The window of a Call
 

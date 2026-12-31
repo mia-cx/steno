@@ -3,10 +3,10 @@ use super::Main;
 use crate::{
     look::{Look, push, symbol},
     models::Package,
-    state::{Action, Mode, Permission, State},
+    state::{Action, Mode, OldWriting, Permission, State},
 };
 use gpui_kit::{
-    component::{Sizable, button::ButtonVariants, clipboard::Clipboard},
+    component::{Disableable, Sizable, button::ButtonVariants, clipboard::Clipboard},
     *,
 };
 use std::path::PathBuf;
@@ -65,7 +65,32 @@ impl Main {
         if !state.granted.contains(&Apps) {
             sections.push(self.look.section("Let Steno Write in Other Apps", self.steps()));
         }
+        if let Some(old) = state.old_writing.filter(|_| has(Mode::Tab)) {
+            sections.push(self.look.section("StenoTab", [self.old_writing(old)]));
+        }
         self.sections(sections)
+    }
+
+    /// It is one click and never comes by itself, because macOS asks for StenoTab's key then.
+    fn old_writing(&self, old: OldWriting) -> AnyElement {
+        let detail = match old {
+            OldWriting::Waits(1) => "1 text that you typed or accepted there".into(),
+            OldWriting::Waits(count) => format!("Up to {count} texts that you typed or accepted there"),
+            OldWriting::Running => "Bringing it over…".into(),
+            OldWriting::Done(0) => "Nothing came over that Tab may learn from".into(),
+            OldWriting::Done(1) => "1 text came over".into(),
+            OldWriting::Done(count) => format!("{count} texts came over"),
+            OldWriting::NoKey => "Steno didn't get StenoTab's key, so nothing came over".into(),
+            OldWriting::Failed => "That didn't work, so nothing came over".into(),
+        };
+        let button = (!matches!(old, OldWriting::Done(_))).then(|| {
+            push("bring over", "Bring Over")
+                .accessibility_label("Bring over your writing from StenoTab")
+                .disabled(old == OldWriting::Running)
+                .on_click(self.sends(Action::BringOver))
+                .into_any_element()
+        });
+        self.look.row("Your writing from StenoTab", detail, button).into_any_element()
     }
 
     fn package(&self, package: Package, state: &State) -> AnyElement {

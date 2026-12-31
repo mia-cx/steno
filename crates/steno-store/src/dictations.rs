@@ -83,14 +83,17 @@ impl Store {
         Ok(LearnedId(self.db.last_insert_rowid()))
     }
 
-    /// Keeps many of them, all or none.
-    pub fn add_all_learned<T: Serialize>(&mut self, all: impl IntoIterator<Item = (SystemTime, T)>) -> Result<()> {
+    /// Keeps many of them, all or none, and says how many are new. The same text from the same moment is there only once.
+    pub fn add_all_learned<T: Serialize>(&mut self, all: impl IntoIterator<Item = (SystemTime, T)>) -> Result<usize> {
         let step = self.db.transaction()?;
+        let mut count = 0;
         for (at, learned) in all {
-            step.prepare_cached("INSERT INTO learned (at, value) VALUES (?1, ?2)")?
-                .execute(params![to_millis(at), serde_json::to_string(&learned)?])?;
+            let sql = "INSERT INTO learned (at, value) SELECT ?1, ?2
+                WHERE NOT EXISTS (SELECT 1 FROM learned WHERE at = ?1 AND value = ?2)";
+            count += step.prepare_cached(sql)?.execute(params![to_millis(at), serde_json::to_string(&learned)?])?;
         }
-        Ok(step.commit()?)
+        step.commit()?;
+        Ok(count)
     }
 
     /// Everything Tab learned from, the oldest first.
@@ -98,10 +101,10 @@ impl Store {
         self.last_learned(usize::MAX)
     }
 
-    /// The last of it, no more than this many, the oldest first.
+    /// The last that was written of it, no more than this many, the oldest first.
     pub fn last_learned<T: DeserializeOwned>(&self, most: usize) -> Result<Vec<(LearnedId, T)>> {
-        let last = "SELECT id, value FROM learned ORDER BY id DESC LIMIT ?1";
-        let mut query = self.db.prepare(&format!("SELECT * FROM ({last}) ORDER BY id"))?;
+        let last = "SELECT id, value, at FROM learned ORDER BY at DESC, id DESC LIMIT ?1";
+        let mut query = self.db.prepare(&format!("SELECT * FROM ({last}) ORDER BY at, id"))?;
         // A number below zero is no limit.
         let mut rows = query.query([i64::try_from(most).unwrap_or(-1)])?;
         let mut learned = Vec::new();

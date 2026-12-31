@@ -49,6 +49,7 @@ impl Default for Saved {
             Switch::CleanUp,
             Switch::RemindInCall,
             Switch::LearnSuggestions,
+            Switch::LearnTyping,
             Switch::OtherApps(AppSwitch::Suggest),
             Switch::OtherApps(AppSwitch::CleanUp),
             Switch::Read(Context::Place),
@@ -186,5 +187,17 @@ mod tests {
             load(&mut state, Some(&store)).unwrap();
             assert_eq!(state.keep[&Kept::Writing], 30);
         }
+    }
+
+    #[test]
+    fn a_new_steno_learns_from_typing_and_whoever_turned_that_off_keeps_it_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("store"), &Keys::new(folder.path().join("keys"))).unwrap();
+        let mut state = new_installation(16);
+        assert!(state.on.contains(&Switch::LearnTyping));
+        state.on.remove(&Switch::LearnTyping);
+        save(&state, &store).unwrap();
+        load(&mut state, Some(&store)).unwrap();
+        assert!(!state.on.contains(&Switch::LearnTyping));
     }
 }
