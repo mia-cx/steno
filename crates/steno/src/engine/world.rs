@@ -83,6 +83,8 @@ pub trait World {
     fn guard(&mut self, is_on: bool);
     /// Where the owner is, as ISO codes.
     fn countries(&self) -> Vec<String>;
+    /// Whether an app takes a draft through a link of T3 Code.
+    fn has_t3_code(&self) -> bool;
 
     fn ask_for(&mut self, permission: Permission);
     fn launch_at_login(&mut self, is_on: bool);

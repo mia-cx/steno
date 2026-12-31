@@ -1,9 +1,10 @@
 //! A document that the owner asked for. A model writes it, and the owner can change every word.
 use super::{Look, pane};
 use crate::{
-    calls::{Change, Page, Paper, Wish, Work},
+    calls::{Change, ForT3Code, Page, Paper, Wish, Work},
     look::{BODY, push, symbol},
     state::{Action, Steno},
+    t3_code,
 };
 use gpui_kit::{
     base::dock::PanelEvent,
@@ -42,6 +43,8 @@ pub struct PaperPane {
     editor: Option<(Entity<TextareaState>, Subscription)>,
     /// The last PDF didn't get to its place.
     has_no_pdf: bool,
+    /// The text was too long for T3 Code's link.
+    is_on_clipboard: bool,
     focus: FocusHandle,
     _changes: [Subscription; 2],
 }
@@ -49,6 +52,11 @@ pub struct PaperPane {
 impl PaperPane {
     pub fn new(steno: Steno, page: Entity<Page>, name: String, cx: &mut Context<Self>) -> Self {
         let changes = cx.subscribe(&page, |this, _, change: &Change, cx| {
+            if let Change::ForT3Code(name, text) = change
+                && *name == this.name
+            {
+                this.open_t3_code(text, cx);
+            }
             if matches!(change, Change::Opened(_)) || matches!(change, Change::Paper(paper) if paper.name == this.name)
             {
                 cx.notify();
@@ -57,7 +65,16 @@ impl PaperPane {
         // Its Engine would wait for the end of the edit for ever.
         let gone = cx.on_release(|this, cx| this.finish(cx));
         let _changes = [changes, gone];
-        Self { steno, page, name, editor: None, has_no_pdf: false, focus: cx.focus_handle(), _changes }
+        Self {
+            steno,
+            page,
+            name,
+            editor: None,
+            has_no_pdf: false,
+            is_on_clipboard: false,
+            focus: cx.focus_handle(),
+            _changes,
+        }
     }
 
     fn paper<'a>(&self, cx: &'a App) -> Option<&'a Paper> {
@@ -124,6 +141,37 @@ impl PaperPane {
             });
         })
         .detach();
+    }
+
+    fn open_t3_code(&mut self, ForT3Code { title, text }: &ForT3Code, cx: &mut Context<Self>) {
+        let whole = t3_code::link(text);
+        self.is_on_clipboard = whole.is_none();
+        cx.notify();
+        // T3 Code opens nothing without a text, so then it gets the title.
+        let Some(link) = whole.or_else(|| t3_code::link(&format!("{title}:"))) else { return };
+        // A script that drives Steno leaves other apps and the clipboard alone.
+        if crate::is_driven() {
+            return;
+        }
+        if self.is_on_clipboard {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        }
+        cx.open_url(&link);
+    }
+
+    /// Its own line at the bottom, because the one with the title has no room for a name that says what it does.
+    fn t3_code(&self, cx: &mut Context<Self>) -> Div {
+        let look = Look::of(cx);
+        let open = push("t3 code", "Open in T3 Code").flex_none();
+        let open = open.on_click(cx.listener(|this, _, _, cx| this.wish(Wish::OpenInT3Code, cx)));
+        let on_clipboard = self.is_on_clipboard.then(|| {
+            let text = "It's too long for a link, so paste it there from the clipboard";
+            // Without this much room beside the button, it goes under that.
+            let shown = div().id("on the clipboard").test_support().flex_1().min_w(px(150.));
+            shown.role(Role::Status).aria_label(text).child(look.caption(text))
+        });
+        let line = div().flex_none().flex().flex_wrap().items_center().gap(px(8.)).px(px(12.)).py(px(8.));
+        line.border_t_1().border_color(look.divider).child(open).children(on_clipboard)
     }
 
     fn controls(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -237,8 +285,14 @@ impl Render for PaperPane {
         let text =
             text.style(TextViewStyle::default().heading_font_size(|level, _| px(if level == 1 { 17. } else { 14. })));
         let page = div().flex().flex_col().gap(px(12.)).px(px(20.)).pt(px(10.)).pb(px(20.)).max_w(px(720.));
-        all.overflow_y_scrollbar()
-            .child(page.children(failed).children(no_project).children(no_pdf).child(text))
+        let sheet = div().id("sheet").flex_1().min_h_0().overflow_y_scrollbar();
+        // A thread gets nothing that isn't done.
+        let is_done = paper.work == Work::Done && !paper.sheet.text().is_empty();
+        let t3_code = (is_done && self.steno.state.read(cx).has_t3_code).then(|| self.t3_code(cx));
+        all.flex()
+            .flex_col()
+            .child(sheet.child(page.children(failed).children(no_project).children(no_pdf).child(text)))
+            .children(t3_code)
             .into_any_element()
     }
 }

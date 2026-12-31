@@ -328,6 +328,8 @@ pub struct Room {
     pub asks: Option<CallId>,
     /// What the window shows of the Call that is open.
     pub seen: Option<Page>,
+    /// What went to T3 Code.
+    pub for_t3_code: Vec<ForT3Code>,
 }
 
 pub fn teams() -> Wish {
@@ -361,6 +363,7 @@ impl Room {
             has_left: false,
             asks: None,
             seen: None,
+            for_t3_code: Vec::new(),
         };
         room.start();
         room
@@ -458,6 +461,7 @@ impl Room {
                     (Update::Page(_, Change::Opened(page)), seen) => *seen = Some(*page),
                     (Update::NotStarted(_), _) => self.has_failed = true,
                     (Update::Unsaved(call), _) => self.asks = Some(call),
+                    (Update::Page(_, Change::ForT3Code(_, text)), _) => self.for_t3_code.push(*text),
                     (Update::Page(call, change), Some(seen)) if seen.id == call => seen.apply(change),
                     _ => {}
                 }

@@ -360,6 +360,53 @@ fn with_a_draft(cx: &mut TestAppContext) -> Screen {
 }
 
 #[gpui_kit::test]
+fn a_draft_opens_in_t3_code_and_only_a_long_one_takes_the_clipboard(cx: &mut TestAppContext) {
+    let mine = || Some(ClipboardItem::new_string("something of the owner".into()));
+    let why = "It's too long for a link, so paste it there from the clipboard";
+    // Its pane comes to the front.
+    let open = |scene: &str, cx: &mut TestAppContext| {
+        let shown = screen(scene, cx);
+        shown.press("ctrl-tab", cx);
+        shown.press("ctrl-tab", cx);
+        shown
+    };
+    for (scene, is_long) in [("call-draft", false), ("call-long-draft", true)] {
+        let shown = open(scene, cx);
+        cx.write_to_clipboard(mine().unwrap());
+        let text = shown.page(cx).papers[0].sheet.text();
+        let before = cx.opened_url();
+        shown.tab_to("Open in T3 Code", cx);
+        assert_eq!(cx.opened_url(), before);
+        shown.press("enter", cx);
+        let link = cx.opened_url().unwrap();
+        assert_eq!(shown.has(why, cx), is_long);
+        if is_long {
+            assert_eq!(link, "t3code://new?prompt=a%20mail%20to%20Sam%3A");
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(text));
+        } else {
+            assert_eq!(Some(link), crate::t3_code::link(&text));
+            assert_eq!(cx.read_from_clipboard(), mine());
+        }
+        // Nobody hands over what isn't done.
+        shown.tab_to("Edit", cx);
+        shown.press("enter", cx);
+        assert!(!shown.has("Open in T3 Code", cx));
+    }
+    for (scene, is_there) in [("call-writing", true), ("call-draft", false), ("call-board", true)] {
+        let shown = open(scene, cx);
+        cx.update(|cx| {
+            let state = cx.global::<Running>().steno.state.clone();
+            state.update(cx, |state, cx| {
+                state.has_t3_code = is_there;
+                cx.notify();
+            });
+        });
+        assert!(shown.has("Delete the draft", cx) || shown.has("Show All", cx), "{scene}");
+        assert!(!shown.has("Open in T3 Code", cx), "{scene}");
+    }
+}
+
+#[gpui_kit::test]
 fn the_notes_say_why_they_stopped(cx: &mut TestAppContext) {
     let shown = screen("call-no-key", cx);
     assert!(shown.has("The key or the sign-in isn't accepted", cx));

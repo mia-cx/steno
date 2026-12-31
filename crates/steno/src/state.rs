@@ -88,6 +88,8 @@ pub struct State {
     pub has_cloud_notes: bool,
     /// The password store didn't take the last key, or didn't give it up.
     pub is_key_refused: bool,
+    /// An app on this Mac takes a draft through a link of T3 Code.
+    pub has_t3_code: bool,
     pub keep: BTreeMap<Kept, u16>,
     pub stored_bytes: u64,
 }

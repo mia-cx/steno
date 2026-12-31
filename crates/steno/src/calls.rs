@@ -23,7 +23,7 @@ mod tests;
 
 pub use gate::Gate;
 pub use images::Images;
-pub use page::{Change, Page, Paper, Project, Sheet, Work, Written};
+pub use page::{Change, ForT3Code, Page, Paper, Project, Sheet, Work, Written};
 pub use papers::{Drawn, NotDrawn, free_name};
 pub use parts::{Answer, Failure, Now, Parts, Pressure, Question, Settings, TextModel, Update, Wish};
 
@@ -485,6 +485,7 @@ impl<P: Parts> Calls<P> {
             Wish::HoldBoard(call, name, ids) => self.papers.hold(call, &name, &ids, &mut self.desk),
             Wish::EditDraft(call, name, text) => self.papers.edit(call, &name, &text, &mut self.desk),
             Wish::DraftAgain(call, name) => self.papers.again(call, &name, &mut self.desk),
+            Wish::OpenInT3Code(call, name) => self.papers.open_in_t3_code(call, &name, &mut self.desk),
             Wish::DeleteDraft(call, name) => self.papers.delete(call, &name, &mut self.desk),
             Wish::KeepDraft(call, paper) => self.papers.bring_back(call, *paper, &mut self.desk),
             Wish::SetProject(call, project) => self.papers.use_project(call, project, &mut self.desk),
@@ -771,9 +772,14 @@ impl<P: Parts> Desk<P> {
         if !model.is_elsewhere() {
             return (text.into(), None);
         }
+        let (text, way_back) = self.hide_from_services(call, text, hidden);
+        (text, Some(way_back))
+    }
+
+    fn hide_from_services(&mut self, call: CallId, text: &str, hidden: &[(Detail, String)]) -> (String, Session) {
         let session = self.sessions.entry(call).or_insert_with(|| self.redactor.session());
         self.pages.get(&call).into_iter().for_each(|page| insist_on_names(session, page));
-        (hide_all(session, text, hidden), Some(session.clone()))
+        (hide_all(session, text, hidden), session.clone())
     }
 }
 

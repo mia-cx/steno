@@ -2440,6 +2440,40 @@ fn a_cloud_model_gets_stand_ins_for_the_notes_a_document_and_a_whiteboard() {
     );
 }
 
+/// A thread there goes to a cloud model, whoever wrote the document.
+#[test]
+fn t3_code_gets_a_document_with_stand_ins_and_never_a_whiteboard() {
+    for hides in [vec![steno_redact::Kind::Name], Vec::new()] {
+        let mut room = Room::new();
+        room.settings.drafts = Some(TextModel::ClaudeCode);
+        room.settings.hides = hides.clone();
+        room.restart();
+        room.wish(teams());
+        let call = room.last().id;
+        room.wish(Wish::Open(call));
+        room.talk("", "we meet on friday ... ... ...", "");
+        room.wish(Wish::Name(call, SpeakerId { source: SourceId(1), number: 0 }, "Pieter Jansen".into()));
+        room.wish(Wish::Draft(call, "a mail to Sam".into()));
+        room.wish(Wish::Board(call, "who does what".into()));
+        room.wish(Wish::Stop);
+        room.wait(seconds(10));
+        let [document, board] = <[_; 2]>::try_from(room.page(call).papers).unwrap();
+        room.wish(Wish::Begin(call, document.name.clone(), String::new()));
+        room.wish(Wish::EditDraft(call, document.name.clone(), "We ask Pieter Jansen, not Sam.".into()));
+        room.wish(Wish::End(call, document.name.clone()));
+        assert!(room.for_t3_code.is_empty(), "nothing goes there by itself");
+
+        room.wish(Wish::OpenInT3Code(call, board.name));
+        room.wish(Wish::OpenInT3Code(call, document.name));
+        let [ForT3Code { title, text }] = &room.for_t3_code[..] else { panic!("{:?}", room.for_t3_code) };
+        if hides.is_empty() {
+            assert_eq!((&title[..], text.trim()), ("a mail to Sam", "We ask Pieter Jansen, not Sam."));
+        } else {
+            assert_eq!((&title[..], text.trim()), ("a mail to [person 2]", "We ask [person 1], not [person 2]."));
+        }
+    }
+}
+
 /// The owner takes the key away while a model still works on the Notes and on a document.
 #[test]
 fn a_cloud_model_without_its_key_is_not_used_any_more() {

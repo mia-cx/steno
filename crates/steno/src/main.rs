@@ -18,6 +18,7 @@ mod models;
 mod picture;
 mod search;
 mod state;
+mod t3_code;
 mod tab;
 mod texts;
 mod window;

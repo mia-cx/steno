@@ -214,6 +214,8 @@ pub enum Wish {
     HoldBoard(CallId, String, Vec<String>),
     /// Lets a model go on with it after a failure.
     DraftAgain(CallId, String),
+    /// Opens T3 Code with the text of this document.
+    OpenInT3Code(CallId, String),
     DeleteDraft(CallId, String),
     /// Undoes that.
     KeepDraft(CallId, Box<Paper>),

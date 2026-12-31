@@ -526,6 +526,10 @@ impl World for Mac {
         }
     }
 
+    fn has_t3_code(&self) -> bool {
+        crate::t3_code::is_there()
+    }
+
     fn countries(&self) -> Vec<String> {
         let languages = NSLocale::preferredLanguages();
         let codes = languages.iter().filter_map(|code| Some(code.to_string().rsplit_once('-')?.1.to_owned()));

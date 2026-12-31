@@ -108,6 +108,10 @@ impl World for Real {
 
     fn guard(&mut self, _: bool) {}
 
+    fn has_t3_code(&self) -> bool {
+        false
+    }
+
     fn countries(&self) -> Vec<String> {
         Vec::new()
     }
