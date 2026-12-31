@@ -8,7 +8,7 @@ Talk, Calls and Tab work on the Mac with made-up sound and fields, and the owner
 
 The parts and the rules between them are in [docs/architecture.md](docs/architecture.md), and each piece of work is an issue labelled `slice`. Product choices that the owner still has to check are in [QUESTIONS.md](QUESTIONS.md).
 
-The drawing board is in the Call window, and the owner's agents can read Calls, add documents and draw over MCP. Next come boards in the owner's own tldraw, which needs their sign-in, and automatic Speaker names, which need real calls. Training Tab on the owner's writing waits for a test of whether it helps ([issue 25](https://github.com/mia-cx/steno/issues/25)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
+The drawing board is in the Call window, and the owner's agents can read Calls, add documents and draw over MCP. Next come boards in the owner's own tldraw, which needs their sign-in, and automatic Speaker names, which need real calls. Four smaller pieces are being built: finding old Calls, a project folder that drafts can read, cloud models with the owner's own key, and bringing over StenoTab's writing history. Training Tab on the owner's writing works on a Mac with 16 GB and helped two of three writers, but only from about 5,000 texts ([study](docs/research/training-on-the-mac.md)). So it comes later, and whether it also comes to the cloud is for the owner to decide ([issue 42](https://github.com/mia-cx/steno/issues/42)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
 
 ## Direction
 
