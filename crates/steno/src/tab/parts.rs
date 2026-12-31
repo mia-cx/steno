@@ -167,7 +167,7 @@ pub enum Update {
     Doing(Now),
     /// How many pieces of writing Tab remembers.
     Learned(usize),
-    /// The words that it learned, the strongest first.
+    /// The words that it learned, first the ones that save the most letters.
     Words(Vec<String>),
     /// Whether macOS keeps the clipboard from Tab.
     ClipboardClosed(bool),

@@ -162,7 +162,8 @@ impl WordModel {
         Some(if is_glued { word.into() } else { format!(" {word}") })
     }
 
-    /// Every word that it would finish, the strongest first.
+    /// Every word that it would finish. The first ones save the most letters, so "the" doesn't stand before the names and the
+    /// long words that are the owner's own.
     pub fn vocabulary(&self) -> Vec<KnownWord> {
         let mut evidence = BTreeMap::<usize, Evidence>::new();
         for written in &self.written {
@@ -177,8 +178,9 @@ impl WordModel {
         };
         let is_sure = |word: &KnownWord| word.evidence >= LEAST_EVIDENCE && !is_punctuation(&word.text);
         let mut words: Vec<_> = evidence.into_iter().map(known).filter(is_sure).collect();
+        let saves = |word: &KnownWord| word.evidence.ln_1p() * word.text.chars().count() as f64;
         words.sort_by(|left, right| {
-            right.evidence.total_cmp(&left.evidence).then(right.last_seen.total_cmp(&left.last_seen))
+            saves(right).total_cmp(&saves(left)).then(right.last_seen.total_cmp(&left.last_seen))
         });
         words
     }

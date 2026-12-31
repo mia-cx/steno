@@ -154,7 +154,7 @@ impl Main {
             .into_any_element()
     }
 
-    /// The strongest first, and the search finds the rest.
+    /// The words that save the most, and the search finds the rest.
     fn learned_words(&self, words: &[String], cx: &Context<Self>) -> AnyElement {
         /// Nobody reads through more than this.
         const MOST: usize = 60;

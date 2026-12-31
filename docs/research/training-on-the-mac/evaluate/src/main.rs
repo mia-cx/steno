@@ -4,11 +4,15 @@
 //! evaluate <gguf> <adapter or -> <texts.json> <how many texts to know> <what Tab uses> <how many texts to write>
 //!
 //! What Tab uses, as letters: `s` the starter examples of the first day, `e` examples and a description from earlier
-//! writing, `w` the word model, and `-` nothing but the text itself. Or the parts of `e` alone: `r` what was written
-//! last, `v` the description, and `m` texts about the same subject by Apple's embeddings, from `meaning.swift` as the
-//! program in `MEANING`. `k` is `m` that chooses after three words and then every eight, so that the prompt stays the same
-//! for longer. `p` adds phrases, with `PHRASE` as `<words before it> <share> <evidence>`. It takes more than one
-//! way, with commas in between, and prints one line of JSON for each.
+//! writing, `w` the word model, and `-` nothing but the text itself. It takes more than one way, with commas in between,
+//! and prints one line of JSON for each. The parts of `e` and what could replace them:
+//!
+//! - `r`: what was written last. `x`: five more of those.
+//! - `v`: the description.
+//! - `m`: texts about the same subject by Apple's embeddings, from `meaning.swift` as the program in `MEANING`. `k` is `m`
+//!   that chooses after three words and then every eight, so that the prompt stays the same for longer.
+//! - `l`: chosen as often as `k`, by the words that both have, where a seldom one counts more. `o`: only by seldom ones.
+//! - `p`: phrases, with `PHRASE` as `<words before it> <share> <evidence>`.
 //!
 //! evaluate header: what stands before the text when Tab uses nothing else. Training needs the same.
 //! evaluate phrases <texts.json> <how many texts to know>: how often a phrase is right, for each certainty, on the texts
@@ -17,7 +21,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, hash_map::DefaultHasher},
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     io::{BufRead, BufReader, Write},
     process::{ChildStdin, ChildStdout, Command, Stdio},
@@ -183,26 +187,54 @@ impl Known {
         }
     }
 
+    /// All texts except these, because nothing has to be in the prompt twice.
+    fn others<'a>(&'a self, vectors: &'a [Vec<f32>], already: &[&Passage]) -> Vec<(&'a Passage, &'a [f32])> {
+        let all = self.passages.iter().zip(vectors.iter().map(Vec::as_slice));
+        all.filter(|(passage, _)| !already.contains(passage)).collect()
+    }
+
+    /// The texts that share the rarest words with this one, without any that are in the prompt already.
+    fn sharing(&self, about: &str, already: &[&Passage], most: f32, weight: fn(f32) -> f32) -> Vec<&Passage> {
+        let mut rare: HashMap<String, f32> =
+            Meaning::words(about).filter_map(|word| self.meaning.0.get(&word).map(|count| (word, *count))).collect();
+        rare.retain(|_, count| *count <= most);
+        let score = |passage: &Passage| -> f32 {
+            let words: HashSet<String> = Meaning::words(&passage.text).collect();
+            rare.iter().filter(|(word, _)| words.contains(*word)).map(|(_, count)| weight(*count)).sum()
+        };
+        let others = self.passages.iter().filter(|passage| !already.contains(passage));
+        let mut scored: Vec<_> = others.map(|passage| (score(passage), passage)).collect();
+        scored.retain(|(score, _)| *score > 0.0);
+        scored.sort_by(|left, right| right.0.total_cmp(&left.0).then(right.1.at.total_cmp(&left.1.at)));
+        scored.into_iter().take(5).map(|(_, passage)| passage).collect()
+    }
+
     fn prompt(&self, before: &str) -> String {
         let place = place();
-        if self.uses.contains(['r', 'v', 'm', 'k']) {
+        if self.uses.contains(['r', 'v', 'm', 'k', 'o', 'l', 'x']) {
             let uses = |part| self.uses.contains(part);
             let settings = PromptSettings {
                 recent: uses('r'),
-                similar: uses('m') || uses('k'),
+                similar: self.uses.contains(['m', 'k', 'o', 'l', 'x']),
                 voice: uses('v'),
                 ..PromptSettings::default()
             };
             let recent = if uses('r') { recent(&self.passages, &place, self.now) } else { Vec::new() };
-            let similar = self.apple.as_ref().map(|(apple, vectors)| {
-                // What is there already doesn't come twice.
-                let others = self.passages.iter().zip(vectors.iter().map(Vec::as_slice));
-                let others = others.filter(|(passage, _)| !recent.contains(passage));
+            let similar = if let Some((apple, vectors)) = &self.apple {
                 let about = if uses('k') { calm(before) } else { before };
-                similar(others, &apple.of(about), &place, self.now)
-            });
+                similar(self.others(vectors, &recent), &apple.of(about), &place, self.now)
+            } else if uses('o') {
+                self.sharing(calm(before), &recent, (self.passages.len() as f32 / 50.0).max(3.0), |count| 1.0 / count)
+            } else if uses('l') {
+                self.sharing(calm(before), &recent, f32::MAX, |count| 1.0 / count.sqrt())
+            } else if uses('x') {
+                let others = self.others(&self.vectors, &recent);
+                steno_tab::recent(others.into_iter().map(|(passage, _)| passage), &place, self.now)
+            } else {
+                Vec::new()
+            };
             let voice = &self.voice;
-            let context = Context { recent, similar: similar.unwrap_or_default(), voice, place, ..Context::default() };
+            let context = Context { recent, similar, voice, place, ..Context::default() };
             return prompt(&settings, &context, before, "");
         }
         if !self.uses.contains('e') {

@@ -77,6 +77,9 @@ fn lists_the_owners_words_with_their_usual_spelling() {
     let words = model.vocabulary();
     assert_eq!(words.len(), 2);
     assert_eq!((words[0].text.as_str(), words[0].evidence, words[0].last_seen), ("StenoTab", 3.5, 200.0));
+
+    (0..9).for_each(|_| model.learn(&passage(How::Typed, "", "the", "chat", 200.0)));
+    assert_eq!(model.vocabulary()[0].text, "StenoTab", "a long word saves more than one that is everywhere");
 }
 
 #[test]

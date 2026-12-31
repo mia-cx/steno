@@ -61,7 +61,7 @@ pub struct State {
     pub about_me: String,
     /// How many pieces of their writing Tab remembers.
     pub learned: usize,
-    /// The words that Tab learned, the strongest first. `None` until the owner wants to see them.
+    /// The words that Tab learned, first the ones that save the most letters. `None` until the owner wants to see them.
     pub learned_words: Option<Arc<Vec<String>>>,
     /// Words that the owner removed from those, and when, in seconds since 1970.
     pub removed_words: BTreeMap<String, f64>,

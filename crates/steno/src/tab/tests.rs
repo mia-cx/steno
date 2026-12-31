@@ -1166,6 +1166,8 @@ fn writing_from_stenotab_also_comes_over_while_stenotab_runs() {
 fn a_word_that_the_owner_removes_is_used_nowhere_until_undo() {
     let mut desk = Desk::new();
     after_writing(&mut desk);
+    // What this test types would teach it other words.
+    desk.set(Action::Set(Switch::LearnTyping, false));
     let words = |desk: &mut Desk| {
         desk.send(Input::ShowWords);
         match desk.fake().updates.last() {
@@ -1191,7 +1193,7 @@ fn a_word_that_the_owner_removes_is_used_nowhere_until_undo() {
     let left = words(&mut desk);
     assert!(!left.contains(&"greenhouse".into()) && left.contains(&"meet".into()), "{left:?}");
     assert_eq!(is_used(&mut desk), (false, false));
-    assert!(desk.learned().len() >= stored, "only the word goes");
+    assert_eq!(desk.learned().len(), stored, "only the word goes");
 
     desk.set(Action::Undo);
     assert!(words(&mut desk).contains(&"greenhouse".into()));
