@@ -32,6 +32,7 @@ mod memos;
 mod notes;
 mod recording;
 mod search;
+mod stenotab;
 
 use std::{
     cell::OnceCell,
@@ -59,6 +60,9 @@ pub use memos::{Delivery, Destination, Memo, StartedMemo};
 pub use notes::{Artifact, NoteLine, NotesText};
 pub use recording::{Audio, Listener, Piece, Recorder};
 pub use search::{Found, Hit, find_words};
+#[cfg(target_os = "macos")]
+pub use stenotab::StenoTabKey;
+pub use stenotab::{Part, StenoTab, Written};
 
 /// Each one runs once, in order. Never change one that has shipped: add the next.
 const MIGRATIONS: [&str; 12] = [
