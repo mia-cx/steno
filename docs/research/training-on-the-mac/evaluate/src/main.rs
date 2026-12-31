@@ -171,10 +171,11 @@ async fn write(
                     let prompt = known.prompt(before);
                     if !answers.contains_key(&prompt) {
                         let answer = go_on(model, prompt.clone(), MAX_TOKENS, enough).await;
-                        waits.push(answer.1);
                         answers.insert(prompt.clone(), answer);
                     }
-                    let raw = &answers[&prompt].0;
+                    // An answer from an earlier way counts with the time that it took there.
+                    let (raw, wait) = &answers[&prompt];
+                    waits.push(*wait);
                     first_word(&tidy(raw)).to_string()
                 };
             }

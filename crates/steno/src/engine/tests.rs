@@ -1758,6 +1758,12 @@ fn the_words_that_tab_learned_show_until_the_owner_hides_or_deletes_them() {
     let [_, without, with] = asks(&desk)[..] else { panic!("{:?}", asks(&desk)) };
     assert_eq!(answer(&mut desk, without, &["Noor"]), list(&["dahlia", "Noor"]));
     assert_eq!(answer(&mut desk, with, &["Noor", "dahlia"]), list(&["Noor", "dahlia"]));
+    // It also makes the list again when the owner turns an app off, and not for what has nothing to do with it.
+    desk.act(Action::SetAboutMe("I grow dahlias.".into()));
+    assert_eq!(asks(&desk).len(), 3);
+    desk.act(Action::Set(Switch::OtherApps(AppSwitch::Suggest), false));
+    let [_, _, _, allowed] = asks(&desk)[..] else { panic!("{:?}", asks(&desk)) };
+    assert_eq!(answer(&mut desk, allowed, &["Noor"]), list(&["Noor"]));
 
     desk.restart();
     assert_eq!(desk.state().removed_words.keys().collect::<Vec<_>>(), ["teh"]);

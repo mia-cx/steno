@@ -1245,7 +1245,9 @@ impl<W: World> Engine<W> {
         let settings = tab::Settings::of(&self.state, &self.folders.models);
         if self.tab_settings.as_ref() != Some(&settings) {
             let old = self.tab_settings.replace(settings.clone());
-            let has_words = old.is_none_or(|old| old.removed_words != settings.removed_words);
+            // An app that is turned off takes its words out of sight too.
+            let of_words = |settings: &tab::Settings| (settings.removed_words.clone(), settings.rules.clone());
+            let has_words = old.is_none_or(|old| of_words(&old) != of_words(&settings));
             self.world.tell_tabs(tab::Input::Settings(Box::new(settings)));
             if has_words && self.state.learned_words.is_some() {
                 self.ask_for_words();
