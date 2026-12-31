@@ -36,8 +36,6 @@ const LONGEST: Duration = Duration::from_secs(60 * 60);
 const IDLE: Duration = Duration::from_secs(5 * 60);
 /// Below this, hearing nothing is no surprise.
 const WORTH_TELLING: Duration = Duration::from_secs(1);
-/// The bar shows the end of what was said, in bytes. It has room for less.
-const SHOWN: usize = 400;
 
 /// Names a dictation. The caller gives it.
 pub type Id = u64;
@@ -52,6 +50,8 @@ pub enum Event<'a> {
     Combined,
     /// The owner throws the dictation away.
     Escaped,
+    /// The owner ends hands-free without the key, and wants the text.
+    Ended,
     /// New sound was recorded.
     Sound {
         id: Id,
@@ -174,17 +174,33 @@ pub enum Notice {
     NothingKept,
 }
 
+/// What somebody said so far. The second part comes right after the first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Said {
+    /// As it will be inserted.
+    pub settled: String,
+    /// Live words, and what the model hasn't cleaned yet.
+    pub loose: String,
+}
+
+impl Said {
+    pub fn is_empty(&self) -> bool {
+        self.settled.is_empty() && self.loose.is_empty()
+    }
+}
+
 /// What the bar shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Bar {
     Listening {
-        words: String,
+        said: Said,
         is_deaf: bool,
+        /// It goes on without the key, so the owner needs another way to end it.
+        is_hands_free: bool,
     },
-    Finishing {
-        words: String,
-    },
-    Done,
+    Finishing(Said),
+    /// This text was inserted.
+    Done(String),
     NotWritten {
         why: Why,
         text: String,
@@ -339,6 +355,12 @@ enum Key {
     Up,
 }
 
+impl Key {
+    fn is_hands_free(self) -> bool {
+        matches!(self, Self::TappedTwice | Self::HandsFree | Self::Ending)
+    }
+}
+
 #[derive(PartialEq)]
 enum Live {
     On,
@@ -370,18 +392,19 @@ impl Dictation {
     }
 
     /// What was said so far, as well as it is known now.
-    fn words(&self) -> String {
+    fn said(&self) -> Said {
         let from = self.drafted.checked_sub(1).map_or(0, |last| self.pieces[last].until);
         let live: String =
             self.live.iter().filter(|token| token.start >= from).map(|token| token.text.as_str()).collect();
-        let words = draft::join(self.draft.raw(), live.trim());
-        let start = words.ceil_char_boundary(words.len().saturating_sub(SHOWN));
-        words[start..].to_owned()
+        Said { settled: self.draft.settled().to_owned(), loose: draft::join(self.draft.loose(), live.trim()) }
     }
 
     fn bar(&self) -> Bar {
-        let words = self.words();
-        if self.key == Key::Up { Bar::Finishing { words } } else { Bar::Listening { words, is_deaf: self.is_deaf } }
+        let said = self.said();
+        if self.key == Key::Up {
+            return Bar::Finishing(said);
+        }
+        Bar::Listening { said, is_deaf: self.is_deaf, is_hands_free: self.key.is_hands_free() }
     }
 
     fn is_drafted(&self) -> bool {
@@ -448,6 +471,11 @@ impl Talk {
             Event::Released => self.released(now, &mut todo),
             Event::Combined => self.combined(now, &mut todo),
             Event::Escaped => self.escaped(now, &mut todo),
+            Event::Ended => {
+                if let Some(dictation) = self.spoken_mut().filter(|dictation| dictation.key.is_hands_free()) {
+                    dictation.let_go(&mut todo);
+                }
+            }
             Event::Writing { id } => {
                 self.writing.iter_mut().filter(|writing| writing.id == id).for_each(|writing| writing.is_out = true);
             }
@@ -470,7 +498,7 @@ impl Talk {
             },
             Event::Written { id, result } => self.written(id, result, now, &mut todo),
             Event::Noticed { from, to } => {
-                if !self.is_busy() && matches!(self.bar, None | Some(Bar::Done)) {
+                if !self.is_busy() && matches!(self.bar, None | Some(Bar::Done(_))) {
                     self.show(Bar::Ask { from, to }, Some(now + Duration::from_secs(15)), &mut todo);
                 }
             }
@@ -679,9 +707,9 @@ impl Talk {
         self.last_used = now;
         match result {
             Ok(()) => {
-                todo.push(Action::Landed { id, text: writing.text });
+                todo.push(Action::Landed { id, text: writing.text.clone() });
                 if self.dictations.is_empty() && !matches!(self.bar, Some(Bar::Notice(_))) {
-                    self.show(Bar::Done, Some(now + Duration::from_millis(1_200)), todo);
+                    self.show(Bar::Done(writing.text), Some(now + Duration::from_millis(1_200)), todo);
                 }
             }
             Err(why) => self.not_written(why, writing.text, now, todo),

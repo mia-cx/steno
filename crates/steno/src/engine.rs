@@ -932,6 +932,8 @@ impl<W: World> Engine<W> {
                 self.tell(Event::Closed, now);
             }
             Action::CloseBar => self.tell(Event::Closed, now),
+            Action::InsertDictation => self.tell(Event::Ended, now),
+            Action::ThrowDictationAway => self.tell(Event::Escaped, now),
             Action::TryAgain => match self.open_store() {
                 Ok(()) => self.state.trouble = None,
                 Err(error) => self.store_failed(&error),

@@ -1,6 +1,7 @@
 //! Steno: a menu bar app with one window and the bar for Talk.
 //!
-//! `--demo` fills it with made-up data, and `--demo <state>` also shows the bar (see `demo::bar`).
+//! `--demo` fills it with made-up data, and `--demo <state>` also shows the pill (see `demo::bar`).
+//! `--demo dictation` plays a whole one.
 //! `--demo first-start` is a new installation, and `--demo call-…` opens the window of a Call (see `demo::calls`).
 mod agents;
 mod bar;
@@ -240,7 +241,10 @@ fn forget_call(call: CallId, cx: &mut App) {
 fn demo(scene: &str, cx: &mut App) -> Steno {
     let state = if scene == "first-start" { demo::first_start() } else { demo::state() };
     let state = cx.new(|_| state);
-    let shown = cx.new(|_| Shown { bar: demo::bar(scene), level: 0.7, written_in: "Mail".into() });
+    let shown = cx.new(|_| Shown { bar: demo::bar(scene), levels: [0.7, 0.5, 0.8, 0.3], written_in: "Mail".into() });
+    if scene == "dictation" {
+        demo::dictate(&shown, cx);
+    }
     let (answers, bar) = (state.clone(), shown.clone());
     let steno = Steno::new(state, shown, move |action, cx| demo::answer(&answers, &bar, action, cx));
     steno.with(calls::Images::default(), Search::made_up(demo::calls::find))
@@ -320,11 +324,12 @@ fn real(again: u32, cx: &mut App) -> Steno {
                     cx.notify();
                 }),
                 Update::Bar(bar, written_in) => for_bar.update(cx, |shown, cx| {
-                    (shown.bar, shown.written_in) = (bar, written_in);
+                    shown.show(bar);
+                    shown.written_in = written_in;
                     cx.notify();
                 }),
                 Update::Level(level) => for_bar.update(cx, |shown, cx| {
-                    shown.level = level;
+                    shown.hear(level);
                     cx.notify();
                 }),
                 Update::Call(call, change) => change_call(call, change, cx),
