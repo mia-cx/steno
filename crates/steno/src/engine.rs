@@ -216,6 +216,8 @@ pub struct Engine<W> {
     call_settings: Option<calls::Settings>,
     /// What the Engine of Tab knows. `None` until that runs.
     tab_settings: Option<tab::Settings>,
+    /// The number of the last question for the words that Tab learned. It also goes up when they may not show any more.
+    word_list: u64,
     /// The number of the import from StenoTab that counts. It goes up when the owner deletes what Tab learned, which ends
     /// the one that runs: macOS can wait for minutes on their answer about the key.
     import: u64,
@@ -313,6 +315,7 @@ impl<W: World> Engine<W> {
             call_settings: None,
             tab_settings: None,
             import: 0,
+            word_list: 0,
             last_old_writing: 0,
             agent_settings: None,
             recording: None,
@@ -979,7 +982,8 @@ impl<W: World> Engine<W> {
                 self.clear_at = now + AGAIN;
                 self.offer_old_writing_again();
             }
-            Action::ShowLearned(true) => self.world.tell_tabs(tab::Input::ShowWords),
+            Action::ShowLearned(true) => self.ask_for_words(),
+            Action::ShowLearned(false) => self.word_list += 1,
             Action::BringOver if self.state.old_writing != Some(OldWriting::Running) => {
                 self.state.old_writing = Some(OldWriting::Running);
                 self.world.read_stenotab(self.import, self.keeps_writing_since());
@@ -1126,6 +1130,7 @@ impl<W: World> Engine<W> {
             let _ = store.set_setting(OLD_WRITING, &0);
         }
         self.import += 1;
+        self.word_list += 1;
         self.state.old_writing = None;
         self.look_for_old_writing();
     }
@@ -1227,6 +1232,11 @@ impl<W: World> Engine<W> {
         }
     }
 
+    fn ask_for_words(&mut self) {
+        self.word_list += 1;
+        self.world.tell_tabs(tab::Input::ShowWords(self.word_list));
+    }
+
     /// Tab hears about the settings only when one of its own changed.
     fn tell_tab_settings(&mut self) {
         if self.tab_settings.is_none() {
@@ -1238,7 +1248,7 @@ impl<W: World> Engine<W> {
             let has_words = old.is_none_or(|old| old.removed_words != settings.removed_words);
             self.world.tell_tabs(tab::Input::Settings(Box::new(settings)));
             if has_words && self.state.learned_words.is_some() {
-                self.world.tell_tabs(tab::Input::ShowWords);
+                self.ask_for_words();
             }
         }
     }
@@ -1254,7 +1264,11 @@ impl<W: World> Engine<W> {
             }
             tab::Update::Doing(now) => drop(self.state.modes.insert(Mode::Tab, now)),
             tab::Update::Learned(count) => self.state.learned = count,
-            tab::Update::Words(words) => self.state.learned_words = Some(Arc::new(words)),
+            // A list from before the owner hid or deleted the words doesn't show any more.
+            tab::Update::Words(number, words) if number == self.word_list => {
+                self.state.learned_words = Some(Arc::new(words));
+            }
+            tab::Update::Words(..) => {}
             tab::Update::ClipboardClosed(is_closed) => self.state.is_clipboard_closed = is_closed,
             tab::Update::BroughtOver(_, import) if import != self.import => {}
             tab::Update::BroughtOver(Ok(count), _) => {

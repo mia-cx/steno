@@ -106,6 +106,13 @@ fn a_removed_word_stays_away_until_somebody_writes_it_again() {
     (0..2).for_each(|_| model.learn(&new));
     assert!(model.vocabulary().iter().any(|word| word.text == "dahlia"));
     assert_eq!(complete(&model, "this dahl").as_deref(), Some("ia"));
+
+    // Half of it was typed, and a suggestion finished it.
+    assert!(model.is_removed(&passage(How::Taken, "a dah", "lia", "chat", 5.0)));
+    // Removed twice, with other capitals. The last time counts, whichever comes first.
+    let removed = BTreeMap::from([("Dahlia".to_owned(), 20.0), ("dahlia".to_owned(), 10.0)]);
+    let again = BTreeMap::from([("Dahlia".to_owned(), 10.0), ("dahlia".to_owned(), 20.0)]);
+    assert!([removed, again].iter().all(|removed| WordModel::without(removed).is_removed(&new)));
 }
 
 #[test]

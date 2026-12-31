@@ -1167,9 +1167,9 @@ fn a_word_that_the_owner_removes_is_used_nowhere_until_undo() {
     // What this test types would teach it other words.
     desk.set(Action::Set(Switch::LearnTyping, false));
     let words = |desk: &mut Desk| {
-        desk.send(Input::ShowWords);
+        desk.send(Input::ShowWords(7));
         match desk.fake().updates.last() {
-            Some(Update::Words(words)) => words.clone(),
+            Some(Update::Words(7, words)) => words.clone(),
             update => panic!("{update:?}"),
         }
     };

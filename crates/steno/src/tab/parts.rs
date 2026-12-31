@@ -166,7 +166,7 @@ pub enum Update {
     /// How many pieces of writing Tab remembers.
     Learned(usize),
     /// The words that it learned, first the ones that save the most letters.
-    Words(Vec<String>),
+    Words(u64, Vec<String>),
     /// Whether macOS keeps the clipboard from Tab.
     ClipboardClosed(bool),
     /// How many texts of StenoTab are new here, and the number of the last one that it had.

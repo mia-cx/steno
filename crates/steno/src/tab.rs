@@ -65,8 +65,8 @@ pub enum Input<P = Destination> {
     Cleared,
     /// What the owner wrote with StenoTab, and the number of the import.
     BringOver(Vec<Written>, u64),
-    /// The owner wants to see the words that it learned.
-    ShowWords,
+    /// The owner wants to see the words that it learned. The answer has the same number.
+    ShowWords(u64),
     /// Deletes everything that it learned.
     Forget,
     Tick,
@@ -304,7 +304,7 @@ impl<P: Parts> Tabs<P> {
             Input::Cleared if self.store.count_learned().is_ok_and(|count| count == self.count) => {}
             Input::Cleared => self.start_over(),
             Input::BringOver(texts, import) => self.bring_over(texts, import),
-            Input::ShowWords => self.show_words(),
+            Input::ShowWords(number) => self.show_words(number),
             Input::Forget => self.forget(),
             Input::Tick | Input::Quit => {}
         }
@@ -655,14 +655,14 @@ impl<P: Parts> Tabs<P> {
     }
 
     /// Reads them from the store, because Tab knows none while it doesn't work.
-    fn show_words(&mut self) {
+    fn show_words(&mut self, number: u64) {
         let all = match self.store.last_learned::<Learned>(MOST) {
             Ok(all) => all,
             Err(error) => return self.log.write(&format!("the words that Tab learned can't be read: {error}")),
         };
         let mut words = WordModel::without(&self.settings.removed_words);
         all.iter().flat_map(|(_, learned)| self.allowed(learned)).for_each(|passage| words.learn(&passage));
-        self.parts.tell(Update::Words(words.vocabulary().into_iter().map(|word| word.text).collect()));
+        self.parts.tell(Update::Words(number, words.vocabulary().into_iter().map(|word| word.text).collect()));
     }
 
     /// Keeps all of it or nothing. What is there already doesn't come twice.

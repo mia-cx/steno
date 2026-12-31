@@ -90,13 +90,20 @@ impl How {
 impl WordModel {
     /// Learns nothing about these words from before the owner removed them. Whoever writes one again teaches it anew.
     pub fn without<'a>(removed: impl IntoIterator<Item = (&'a String, &'a Time)>) -> Self {
-        Self { removed: removed.into_iter().map(|(word, at)| (plain(word), *at)).collect(), ..Self::default() }
+        let mut model = Self::default();
+        for (word, at) in removed {
+            // "Dahlia" and "dahlia" can both be in there, each with its own moment.
+            let last = model.removed.entry(plain(word)).or_insert(*at);
+            *last = last.max(*at);
+        }
+        model
     }
 
     /// Whether the owner removed a word that is in here. Then no model gets to read it either.
     pub fn is_removed(&self, passage: &Passage) -> bool {
-        let is_removed = |text| tokens(text).iter().any(|(_, token)| self.lacks(token, passage.at));
-        !self.removed.is_empty() && (is_removed(&passage.before) || is_removed(&passage.text))
+        // A suggestion can finish a word that was half there.
+        let text = || [passage.before.as_str(), &passage.text].concat();
+        !self.removed.is_empty() && tokens(&text()).iter().any(|(_, token)| self.lacks(token, passage.at))
     }
 
     fn lacks(&self, token: &str, at: Time) -> bool {

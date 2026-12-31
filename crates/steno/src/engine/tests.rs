@@ -1738,26 +1738,42 @@ fn the_words_that_tab_learned_show_until_the_owner_hides_or_deletes_them() {
     let mut desk = Desk::empty();
     desk.get_models();
     desk.start();
-    let asks = |desk: &Desk| desk.world().tabs.iter().filter(|input| matches!(input, tab::Input::ShowWords)).count();
-    let answer = |words: &[&str]| Input::Tab(tab::Update::Words(words.iter().map(|&word| word.into()).collect()));
+    let asks = |desk: &Desk| {
+        let number = |input: &tab::Input| if let tab::Input::ShowWords(number) = input { Some(*number) } else { None };
+        desk.world().tabs.iter().filter_map(number).collect::<Vec<_>>()
+    };
+    let answer = |desk: &mut Desk, number, words: &[&str]| {
+        desk.send(Input::Tab(tab::Update::Words(number, words.iter().map(|&word| word.into()).collect())));
+        desk.state().learned_words.as_deref().cloned()
+    };
+    let list = |words: &[&str]| Some(words.iter().map(|&word| word.to_owned()).collect::<Vec<_>>());
     desk.act(Action::RemoveLearned("teh".into()));
-    assert_eq!(asks(&desk), 0, "nobody looks at them");
+    assert!(asks(&desk).is_empty(), "nobody looks at them");
     desk.act(Action::ShowLearned(true));
-    desk.send(answer(&["dahlia", "Noor"]));
-    assert_eq!(desk.state().learned_words.as_deref(), Some(&vec!["dahlia".to_owned(), "Noor".to_owned()]));
-    // Tab makes the list again without the word, and with it after Undo.
+    let first = asks(&desk)[0];
+    assert_eq!(answer(&mut desk, first, &["dahlia", "Noor"]), list(&["dahlia", "Noor"]));
+    // Tab makes the list again without the word, and with it after Undo. Only the last one counts.
     desk.act(Action::RemoveLearned("dahlia".into()));
     desk.act(Action::Undo);
-    assert_eq!(asks(&desk), 3);
-    desk.act(Action::ShowLearned(false));
-    assert_eq!(desk.state().learned_words, None);
+    let [_, without, with] = asks(&desk)[..] else { panic!("{:?}", asks(&desk)) };
+    assert_eq!(answer(&mut desk, without, &["Noor"]), list(&["dahlia", "Noor"]));
+    assert_eq!(answer(&mut desk, with, &["Noor", "dahlia"]), list(&["Noor", "dahlia"]));
 
     desk.restart();
     assert_eq!(desk.state().removed_words.keys().collect::<Vec<_>>(), ["teh"]);
-    desk.act(Action::ShowLearned(true));
-    desk.send(answer(&["Noor"]));
-    desk.act(Action::ForgetWriting);
-    assert!(desk.state().learned_words.is_none() && desk.state().removed_words.is_empty());
+    // An answer that is still on its way doesn't bring them back.
+    for action in [Action::ShowLearned(false), Action::ForgetWriting, Action::DeleteEverything] {
+        desk.act(Action::ShowLearned(true));
+        let shown = *asks(&desk).last().unwrap();
+        assert_eq!(answer(&mut desk, shown, &["Noor"]), list(&["Noor"]));
+        desk.act(Action::RemoveLearned("Noor".into()));
+        let late = *asks(&desk).last().unwrap();
+        assert!(late > shown);
+        desk.act(action.clone());
+        assert_eq!(desk.state().learned_words, None, "{action:?}");
+        assert_eq!(answer(&mut desk, late, &["Noor"]), None, "{action:?}");
+    }
+    assert!(desk.state().removed_words.is_empty());
 }
 
 #[test]
