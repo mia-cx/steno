@@ -3,8 +3,18 @@
 //! `models.jsonl` holds one model per line, cut from the research on `research/small-models`
 //! (`docs/research/small-models/models.json`). Its first line says how much memory each Mac has free for models.
 //! Models that first need an adapter for a job are left out of that job.
+//!
+//! A model that Steno can run has `files`, the best one first, in the same order as the memory in its jobs. Each has its
+//! address at one fixed version. `scripts/model-files` looks up its size and checksum. A row without files shows, and can't
+//! be used yet.
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 use steno_speech::ModelFile;
 
 /// One kind of model work in a Mode.
@@ -21,6 +31,8 @@ pub enum Job {
 }
 
 #[derive(Deserialize)]
+// The addresses stay where they are in the table.
+#[serde(bound(deserialize = "'de: 'static"))]
 pub struct Model {
     pub name: String,
     /// `None` for the model that is part of macOS.
@@ -35,6 +47,8 @@ pub struct Model {
     /// Memory in GB to learn the owner's style, for models that can.
     training: Option<f32>,
     jobs: BTreeMap<Job, Fit>,
+    #[serde(default)]
+    files: Vec<ModelFile>,
 }
 
 #[derive(Deserialize)]
@@ -57,7 +71,8 @@ struct Macs {
 }
 
 static CATALOG: LazyLock<(Vec<Mac>, Vec<Model>)> = LazyLock::new(|| {
-    let (first, rest) = include_str!("../models.jsonl").split_once('\n').expect("a line about Macs");
+    let table: &'static str = include_str!("../models.jsonl");
+    let (first, rest) = table.split_once('\n').expect("a line about Macs");
     let macs: Macs = serde_json::from_str(first).expect("the line about Macs");
     (macs.macs, rest.lines().map(|line| serde_json::from_str(line).expect("a model")).collect())
 });
@@ -65,77 +80,94 @@ static CATALOG: LazyLock<(Vec<Mac>, Vec<Model>)> = LazyLock::new(|| {
 /// The model that is part of macOS, so it needs no download.
 pub const BUILT_IN: &str = "Apple On-Device";
 
-/// A model that this version of Steno can download and use. The table has many more, and those come later.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Package {
-    /// What Talk and a Call hear with.
-    Speech,
-    /// Tells people in a Call apart.
-    Speakers,
-    /// Makes the Notes of a Call.
-    Notes,
-    /// Suggests how a text goes on.
-    Tab,
+/// A file of a model, to download, use and delete.
+#[derive(Clone, Copy)]
+pub struct Package {
+    model: &'static Model,
+    file: &'static ModelFile,
 }
 
-const MINISTRAL: ModelFile = ModelFile {
-    name: "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
-    url: "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF/resolve/eb599d408350ea2bb60452cb86be7c7b2fc28227/Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
-    bytes: 2_147_023_008,
-    sha256: "9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8",
-};
-
-const QWEN: ModelFile = ModelFile {
-    name: "Qwen3-1.7B-Base.Q4_K_M.gguf",
-    url: "https://huggingface.co/mradermacher/Qwen3-1.7B-Base-GGUF/resolve/7b0494b4ddf6e7aa1ca2da0b2f398be382dd0ea8/Qwen3-1.7B-Base.Q4_K_M.gguf",
-    bytes: 1_107_409_024,
-    sha256: "8b5d946a169e62dd49444be8858c8a7f06067573de990b2bc19380d3a260b5fa",
-};
-
 impl Package {
-    pub const ALL: [Self; 4] = [Self::Speech, Self::Speakers, Self::Notes, Self::Tab];
+    /// Every file that Steno can use, whether it fits this Mac or not.
+    pub fn all() -> impl Iterator<Item = Self> {
+        CATALOG.1.iter().flat_map(|model| model.files.iter().map(move |file| Self { model, file }))
+    }
 
-    pub fn of(model: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|package| package.model() == model)
+    /// The best file of this model for a job on a Mac with this much memory.
+    pub fn of(job: Job, model: &str, memory: u64) -> Option<Self> {
+        rows(job, memory).into_iter().find(|row| row.model.name == model)?.package
     }
 
     pub fn model(self) -> &'static str {
-        match self {
-            Self::Speech => "Nemotron Labs Unified 0.6B",
-            Self::Speakers => "Nemotron 3 Diarization",
-            Self::Notes => "Ministral 3 3B 2512",
-            Self::Tab => "Qwen3 1.7B Base",
-        }
+        &self.model.name
     }
 
-    /// What it is for.
-    pub fn purpose(self) -> &'static str {
-        match self {
-            Self::Speech => "Speech",
-            Self::Speakers => "Tells people in a call apart",
-            Self::Notes => "Notes of a call",
-            Self::Tab => "Suggestions of Tab",
-        }
+    pub fn bytes(self) -> u64 {
+        self.files().map(|file| file.bytes).sum()
     }
 
-    /// How much there is to download.
+    /// How much there is to download, and how much room it takes.
     pub fn size(self) -> String {
-        let bytes: u64 = self.files().iter().map(|file| file.bytes).sum();
-        if bytes > 1_000_000_000 {
-            format!("{:.1} GB", bytes as f64 / 1e9)
-        } else {
-            format!("{} MB", bytes / 1_000_000)
-        }
+        size(self.bytes())
     }
 
-    pub fn files(self) -> &'static [ModelFile] {
-        match self {
-            Self::Speech => &[ModelFile::WORDS, ModelFile::VOICE],
-            Self::Speakers => &[ModelFile::SPEAKERS],
-            Self::Notes => &[MINISTRAL],
-            Self::Tab => &[QWEN],
-        }
+    /// Everything that it needs. A model for speech doesn't say when somebody stops talking, so another small one does.
+    pub fn files(self) -> impl Iterator<Item = &'static ModelFile> {
+        let hears = self.model.jobs.keys().any(|job| job.is_speech());
+        std::iter::once(self.file).chain(hears.then_some(&ModelFile::VOICE))
     }
+
+    pub fn path(self, folder: &Path) -> PathBuf {
+        folder.join(self.file.name())
+    }
+
+    pub fn is_in(self, folder: &Path) -> bool {
+        self.files().all(|file| folder.join(file.name()).exists())
+    }
+}
+
+impl PartialEq for Package {
+    fn eq(&self, other: &Self) -> bool {
+        self.file.url == other.file.url
+    }
+}
+
+impl Eq for Package {}
+
+impl PartialOrd for Package {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Package {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.file.url.cmp(other.file.url)
+    }
+}
+
+impl fmt::Debug for Package {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.file.name())
+    }
+}
+
+pub fn size(bytes: u64) -> String {
+    if bytes > 1_000_000_000 { format!("{:.1} GB", bytes as f64 / 1e9) } else { format!("{} MB", bytes / 1_000_000) }
+}
+
+/// The file that a job uses, or would need first. The model that the owner chose does the job once it is there. Until then
+/// another one goes on that is there, so a choice never stops anything, also not one that this version doesn't know.
+pub fn in_use(job: Job, chosen: Option<&String>, there: &BTreeSet<Package>, memory: u64) -> Option<Package> {
+    if chosen.is_some_and(|chosen| chosen == BUILT_IN) {
+        return None;
+    }
+    // What fits this Mac comes first. Somebody can have another one from an earlier version.
+    let all: Vec<_> = rows(job, memory).into_iter().filter_map(|row| row.package).collect();
+    let is_chosen = |package: &&Package| chosen.is_some_and(|chosen| package.model() == chosen);
+    let mut there = all.iter().filter(|package| there.contains(package));
+    let found = there.clone().find(is_chosen).or_else(|| there.next());
+    found.or_else(|| all.iter().find(is_chosen)).or(all.first()).copied()
 }
 
 /// One model as the page shows it for a job on this Mac.
@@ -147,6 +179,8 @@ pub struct Row {
     pub fits: bool,
     pub learns: bool,
     pub recommended: bool,
+    /// `None` when Steno can't run it yet, and for the model that is part of macOS.
+    pub package: Option<Package>,
 }
 
 impl Job {
@@ -170,6 +204,21 @@ impl Job {
             Self::CallNotes => "Notes",
             Self::Tab => "Suggestions",
         }
+    }
+
+    /// What its model is for, to somebody who has to get one.
+    pub fn purpose(self) -> &'static str {
+        match self {
+            Self::TalkSpeech | Self::CallLive | Self::CallSecondPass => "Speech",
+            Self::TalkCleanup => "Clean-up of what you dictate",
+            Self::CallVoices => "Tells people in a call apart",
+            Self::CallNotes => "Notes of a call",
+            Self::Tab => "Suggestions of Tab",
+        }
+    }
+
+    fn is_speech(self) -> bool {
+        matches!(self, Self::TalkSpeech | Self::CallLive | Self::CallSecondPass)
     }
 
     pub fn score_name(self) -> &'static str {
@@ -204,11 +253,15 @@ pub fn rows(job: Job, memory: u64) -> Vec<Row> {
         .iter()
         .filter_map(|model| {
             let fit = model.jobs.get(&job)?;
-            let best = fit.gb.iter().copied().find(|gb| *gb <= mac.free);
+            let best = fit.gb.iter().position(|gb| *gb <= mac.free);
+            // The last one takes the least.
+            let file = best.unwrap_or(fit.gb.len() - 1);
             let row = Row {
                 model,
                 score: model.score(job),
-                gb: best.unwrap_or_else(|| fit.gb.iter().copied().fold(f32::INFINITY, f32::min)),
+                gb: fit.gb[file],
+                // Nothing else cleans up what somebody dictates yet.
+                package: model.files.get(file).filter(|_| job != Job::TalkCleanup).map(|file| Package { model, file }),
                 fits: best.is_some(),
                 learns: job == Job::Tab && model.training.is_some_and(|gb| gb <= mac.training),
                 recommended: false,
@@ -286,14 +339,54 @@ mod tests {
     }
 
     #[test]
-    fn everything_to_download_is_in_the_table() {
-        let names: Vec<_> = CATALOG.1.iter().map(|model| model.name.as_str()).collect();
-        assert!(names.contains(&BUILT_IN));
-        for package in Package::ALL {
-            assert!(names.contains(&package.model()));
-            assert_eq!(Package::of(package.model()), Some(package));
+    fn every_file_of_the_table_has_one_version_a_size_and_a_checksum() {
+        let mut names = BTreeSet::new();
+        for package in Package::all() {
+            let ModelFile { url, bytes, sha256 } = *package.file;
+            let version = url.split_once("/resolve/").and_then(|(_, rest)| rest.split_once('/')).expect(url).0;
+            assert!(url.starts_with("https://huggingface.co/") && url.ends_with(".gguf"), "{url}");
+            assert!(version.len() == 40 && sha256.len() == 64 && bytes > 0, "{url}");
+            assert!(version.chars().chain(sha256.chars()).all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+            assert!(names.insert(package.file.name()), "two files are called {}", package.file.name());
         }
-        assert_eq!(pick(16)[&Job::CallNotes], Package::Notes.model());
-        assert_eq!(Package::of("Breeze ASR 25"), None);
+        for model in &CATALOG.1 {
+            assert!(model.jobs.values().all(|fit| fit.gb.is_sorted_by(|a, b| a >= b) && !fit.gb.is_empty()));
+            assert!(model.jobs.values().all(|fit| model.files.len() <= fit.gb.len()), "{}", model.name);
+        }
+    }
+
+    /// The files that a version before this table had. Whoever has them doesn't download them again.
+    #[test]
+    fn the_files_of_an_earlier_version_still_count() {
+        for (job, model, file) in [
+            (Job::TalkSpeech, "Nemotron Labs Unified 0.6B", ModelFile::WORDS.name()),
+            (Job::CallLive, "Nemotron Labs Unified 0.6B", ModelFile::WORDS.name()),
+            (Job::CallVoices, "Nemotron 3 Diarization", ModelFile::SPEAKERS.name()),
+            (Job::CallNotes, "Ministral 3 3B 2512", "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf"),
+            (Job::Tab, "Qwen3 1.7B Base", "Qwen3-1.7B-Base.Q4_K_M.gguf"),
+        ] {
+            let package = Package::of(job, model, 16).expect(model);
+            assert_eq!(package.file.name(), file);
+            assert_eq!(in_use(job, None, &[package].into(), 16), Some(package));
+        }
+        let speech = Package::of(Job::TalkSpeech, "Nemotron Labs Unified 0.6B", 16).unwrap();
+        assert_eq!(speech.files().collect::<Vec<_>>(), [&ModelFile::WORDS, &ModelFile::VOICE]);
+        assert!(Package::of(Job::CallVoices, "Nemotron 3 Diarization", 8).unwrap().files().eq([&ModelFile::SPEAKERS]));
+    }
+
+    #[test]
+    fn a_job_uses_what_is_there_until_the_choice_is() {
+        let packages: Vec<_> = rows(Job::Tab, 16).into_iter().filter_map(|row| row.package).collect();
+        let [first, .., last] = packages[..] else { panic!("Tab has a choice") };
+        let name = |package: Package| package.model().to_owned();
+        let used = |chosen: Option<String>, there: &[Package]| {
+            in_use(Job::Tab, chosen.as_ref(), &there.iter().copied().collect(), 16).unwrap()
+        };
+        assert_eq!(used(None, &[]), first);
+        assert_eq!(used(Some(name(last)), &[]), last, "this one comes first then");
+        assert_eq!(used(Some(name(last)), &[first]), first);
+        assert_eq!(used(Some(name(last)), &[first, last]), last);
+        assert_eq!(used(Some("A model of another version".into()), &[last]), last);
+        assert_eq!(used(Some("A model of another version".into()), &[]), first);
     }
 }

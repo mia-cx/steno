@@ -41,20 +41,20 @@ impl Speech {
     }
 
     pub fn load(&self, models: &Path) {
-        self.client.load(models.join(ModelFile::WORDS.name));
+        self.client.load(models.join(ModelFile::WORDS.name()));
     }
 
     pub fn unload(&self, models: &Path) {
-        self.client.unload(models.join(ModelFile::WORDS.name));
+        self.client.unload(models.join(ModelFile::WORDS.name()));
     }
 
     pub fn listen(&mut self, id: Id, models: &Path, from: u64) {
         let settings = Settings {
-            words: models.join(ModelFile::WORDS.name),
+            words: models.join(ModelFile::WORDS.name()),
             delay: Delay::Long,
             language: None,
             terms: Vec::new(),
-            company: Company::Alone { voice: models.join(ModelFile::VOICE.name) },
+            company: Company::Alone { voice: models.join(ModelFile::VOICE.name()) },
         };
         self.live.insert(id, self.client.listen(MICROPHONE, settings, from, from));
     }
@@ -82,7 +82,7 @@ impl Speech {
     }
 
     pub fn transcribe(&mut self, id: Id, piece: usize, models: &Path, terms: Vec<String>, samples: &[f32]) {
-        let model = models.join(ModelFile::WORDS.name);
+        let model = models.join(ModelFile::WORDS.name());
         let job = self.client.transcribe(MICROPHONE, model, None, terms, samples.to_vec());
         self.pieces.insert(job, (id, piece));
     }

@@ -41,12 +41,15 @@ pub struct State {
     pub deleted: Option<Deleted>,
     /// This Mac's memory in GB.
     pub memory: u64,
+    /// The model for each job, by name. See [`State::package`] for the one that does it now.
     pub chosen: BTreeMap<Job, String>,
+    /// Takes over a job once it is there.
+    pub next: BTreeMap<Job, Package>,
     pub downloaded: BTreeSet<Package>,
     /// How far each running download is, from 0 to 1.
     pub downloading: BTreeMap<Package, f32>,
     /// Downloads that stopped by themselves.
-    pub download_failed: BTreeSet<Package>,
+    pub download_failed: BTreeMap<Package, NotThere>,
     /// What keeps the clean-up model from working.
     pub model_trouble: Option<ModelTrouble>,
     pub trouble: Option<Trouble>,
@@ -176,6 +179,14 @@ pub enum Export {
     /// Without this many recordings, because they are damaged.
     Done(usize),
     Failed,
+}
+
+/// Why a model didn't come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotThere {
+    /// This many bytes are free, and that isn't enough.
+    NoRoom(u64),
+    BrokeOff,
 }
 
 /// Why nothing is remembered.
@@ -410,8 +421,12 @@ pub enum Action {
     Undo,
     /// Drops what Undo could still bring back.
     Forget,
+    /// Gets it first when it isn't there. Until then, the job stays with the one it has.
     UseModel(Job, String),
+    /// Takes the ones that suit this Mac.
     PickModels,
+    /// Gives its room back. Only for one that has no job.
+    DeleteModel(Package),
     Download(Package),
     StopDownload(Package),
     SetServer(Server),
@@ -503,6 +518,40 @@ impl State {
         self.sentence.as_deref().unwrap_or_else(|| first_sentence())
     }
 
+    /// The model that does a job now. When there is none yet, it is the one that comes first.
+    pub fn package(&self, job: Job) -> Option<Package> {
+        let first = || models::in_use(job, self.chosen.get(&job), &self.downloaded, self.memory);
+        self.ready(job).or_else(|| self.next.get(&job).copied()).or_else(first)
+    }
+
+    /// The model that does a job now, when it is there.
+    pub fn ready(&self, job: Job) -> Option<Package> {
+        let package = models::in_use(job, self.chosen.get(&job), &self.downloaded, self.memory);
+        package.filter(|package| self.downloaded.contains(package))
+    }
+
+    /// Whether nothing needs this model. A Call that runs stays with the one it began with.
+    pub fn can_delete(&self, package: Package) -> bool {
+        self.downloaded.contains(&package)
+            && !self.in_call()
+            && Job::ALL.iter().all(|job| self.ready(*job) != Some(package))
+    }
+
+    /// A model is there now, so it can begin.
+    pub fn arrived(&mut self, package: Package) {
+        self.downloading.remove(&package);
+        self.downloaded.insert(package);
+        for (job, _) in self.next.extract_if(.., |_, next| *next == package) {
+            self.chosen.insert(job, package.model().into());
+        }
+    }
+
+    /// It doesn't come after all.
+    pub fn broke_off(&mut self, package: Package) {
+        self.downloading.remove(&package);
+        self.next.retain(|_, next| *next != package);
+    }
+
     pub fn is_on(&self, switch: Switch) -> bool {
         self.on.contains(&switch)
     }
@@ -544,6 +593,10 @@ impl State {
         !mode.needs().iter().all(|permission| self.granted.contains(permission))
     }
 
+    pub fn is_coming(&self, job: Job) -> bool {
+        self.package(job).is_some_and(|package| self.downloading.contains_key(&package))
+    }
+
     pub fn in_call(&self) -> bool {
         self.call.is_some()
     }
@@ -565,7 +618,7 @@ impl State {
             _ if self.mode_lacks_permission(mode) => "Needs Permission",
             (_, Now::Loading) => "Loading Model",
             (Mode::Talk, _) if self.is_shortcut_taken => "Another App Uses ⌥Space",
-            (Mode::Tab, Now::NoModel) if self.downloading.contains_key(&Package::Tab) => "Downloading Model",
+            (Mode::Tab, Now::NoModel) if self.is_coming(Job::Tab) => "Downloading Model",
             (Mode::Tab, Now::NoModel) => "Needs a Model",
             (_, Now::NoModel) => "Needs Speech Model",
             (Mode::Talk, Now::Ready) => match self.talk_key {
@@ -651,13 +704,36 @@ impl State {
                 None => {}
             },
             Action::Forget => self.deleted = None,
-            Action::UseModel(job, model) => drop(self.chosen.insert(job, model)),
-            Action::PickModels => self.chosen = models::pick(self.memory),
+            Action::UseModel(job, model) => {
+                self.next.remove(&job);
+                match Package::of(job, &model, self.memory).filter(|package| !self.downloaded.contains(package)) {
+                    Some(package) => {
+                        self.next.insert(job, package);
+                        self.apply(Action::Download(package));
+                    }
+                    None => drop(self.chosen.insert(job, model)),
+                }
+            }
+            Action::PickModels => {
+                for (job, model) in models::pick(self.memory) {
+                    // A job that has no model yet, and none on its way, gets this one when the owner turns it on.
+                    if self.ready(job).is_some() || self.next.contains_key(&job) {
+                        self.apply(Action::UseModel(job, model));
+                    } else {
+                        self.chosen.insert(job, model);
+                    }
+                }
+            }
             Action::Download(package) => {
                 self.download_failed.remove(&package);
-                self.downloading.insert(package, 0.);
+                self.downloading.entry(package).or_insert(0.);
             }
-            Action::StopDownload(package) => drop(self.downloading.remove(&package)),
+            Action::StopDownload(package) => self.broke_off(package),
+            Action::DeleteModel(package) => {
+                if self.can_delete(package) {
+                    self.downloaded.remove(&package);
+                }
+            }
             Action::SetServer(server) => self.server = server,
             Action::SetAboutMe(text) => self.about_me = text,
             Action::SetCallFolder(folder) => self.call_folder = folder,

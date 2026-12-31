@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Looks up the version, the size and the checksum of every file in crates/steno/models.jsonl, on Hugging Face.
+
+    scripts/model-files            fills in what is missing
+    scripts/model-files --check    looks at every file again, and changes nothing
+
+To add a model, give its row "files": [{"url": "https://huggingface.co/<repository>/resolve/main/<file>.gguf"}], with the
+best file first, in the same order as the memory in its jobs. "main" becomes the version of today. It downloads no model,
+and needs no account. A file that asks for one is an error, because then nobody else gets it either.
+"""
+
+import json
+import re
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from functools import cache
+from pathlib import Path
+from urllib.request import urlopen
+
+TABLE = Path(__file__).parent.parent / "crates/steno/models.jsonl"
+ADDRESS = re.compile(r"https://huggingface\.co/([^/]+/[^/]+)/resolve/([^/]+)/(.+)")
+
+
+@cache
+def repository(name, version):
+    with urlopen(f"https://huggingface.co/api/models/{name}/revision/{version}?blobs=true", timeout=30) as answer:
+        return json.load(answer)
+
+
+def look_up(file):
+    name, version, path = ADDRESS.fullmatch(file["url"]).groups()
+    found = repository(name, version)
+    if found["gated"]:
+        raise SystemExit(f"{name} asks for an account")
+    blob = next((one for one in found["siblings"] if one["rfilename"] == path), None)
+    if not blob or "lfs" not in blob:
+        raise SystemExit(f"{path} isn't in {name} at {version}")
+    url = f"https://huggingface.co/{name}/resolve/{found['sha']}/{path}"
+    return {"url": url, "bytes": blob["lfs"]["size"], "sha256": blob["lfs"]["sha256"]}
+
+
+checks = "--check" in sys.argv
+first, *models = map(json.loads, TABLE.read_text().splitlines())
+files = [file for model in models for file in model.get("files", []) if checks or "sha256" not in file]
+with ThreadPoolExecutor(8) as threads:
+    for file, found in zip(files, threads.map(look_up, files)):
+        if checks and file != found:
+            raise SystemExit(f"{file['url']} is {found} now")
+        file.update(found)
+if not checks:
+    TABLE.write_text("".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in [first, *models]))
+print(f"{len(files)} files {'are right' if checks else 'filled in'}")

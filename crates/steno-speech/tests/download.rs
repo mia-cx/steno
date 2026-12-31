@@ -15,7 +15,7 @@ const SHA256: &str = "ca61ce52a25a9f04bf2df801143a4c2d6bfe8a59e3b3ebf17ffa2cbb91
 /// Answers one request per item, and sends at most that many bytes of what was asked for.
 fn serve(limits: &'static [usize]) -> &'static str {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/model", listener.local_addr().unwrap());
+    let url = format!("http://{}/model.gguf", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for limit in limits {
             let (mut socket, _) = listener.accept().unwrap();
@@ -35,7 +35,7 @@ fn serve(limits: &'static [usize]) -> &'static str {
 }
 
 fn file(url: &'static str, sha256: &'static str) -> ModelFile {
-    ModelFile { name: "model.gguf", url, bytes: CONTENT.len() as u64, sha256 }
+    ModelFile { url, bytes: CONTENT.len() as u64, sha256 }
 }
 
 #[test]

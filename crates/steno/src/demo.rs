@@ -3,12 +3,13 @@ pub mod calls;
 
 use crate::{
     engine::new_installation,
-    models::{self, Package},
+    models::{self, Job, Package},
     state::*,
 };
 use gpui_kit::{App, Entity};
 use jiff::{ToSpan, ZonedDateTime, civil::time};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -166,7 +167,7 @@ pub fn state() -> State {
         ].into(),
         deleted: None,
         memory: 16,
-        downloaded: Package::ALL.into(),
+        downloaded: first_packages(&chosen, 16),
         chosen,
         server: Server::Automatic,
         about_me: "I write short messages, in Dutch with friends and in English at work.".into(),
@@ -181,6 +182,11 @@ pub fn state() -> State {
         learned: 214,
         ..State::default()
     }
+}
+
+/// The models that do the jobs which need a download.
+fn first_packages(chosen: &BTreeMap<Job, String>, memory: u64) -> BTreeSet<Package> {
+    Job::ALL.iter().filter_map(|job| models::in_use(*job, chosen.get(job), &BTreeSet::new(), memory)).collect()
 }
 
 /// A Call that has recorded for some minutes.
@@ -198,7 +204,8 @@ pub fn call_now() -> crate::calls::Now {
 /// A new installation, while the speech model comes in.
 pub fn first_start() -> State {
     let mut state = new_installation(24);
-    state.downloading.insert(Package::Speech, 0.4);
+    let speech = state.package(Job::TalkSpeech).expect("a model for Talk");
+    state.downloading.insert(speech, 0.4);
     state.globe_use = Some(GlobeUse::InputSource);
     state.old_writing = Some(OldWriting::Waits(1_204));
     state
@@ -309,7 +316,12 @@ pub fn answer(state: &Entity<State>, shown: &Entity<Shown>, action: Action, cx: 
         })
         .detach();
     }
-    if let Action::Download(package) = action {
+    let package = match action {
+        Action::Download(package) => Some(package),
+        Action::UseModel(job, _) => state.read(cx).next.get(&job).copied(),
+        _ => None,
+    };
+    if let Some(package) = package {
         let state = state.downgrade();
         cx.spawn(async move |cx| {
             loop {
@@ -321,8 +333,7 @@ pub fn answer(state: &Entity<State>, shown: &Entity<Shown>, action: Action, cx: 
                     if *done < 1. {
                         return true;
                     }
-                    state.downloading.remove(&package);
-                    state.downloaded.insert(package);
+                    state.arrived(package);
                     false
                 });
                 if !running.unwrap_or(false) {

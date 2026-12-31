@@ -1,9 +1,9 @@
 //! One table of the supported models, for one job in a Mode at a time.
 use super::Main;
 use crate::{
-    look::{CAPTION, TOP, push, symbol},
-    models::{self, BUILT_IN, Job, Package, Row},
-    state::{Action, Mode, State},
+    look::{CAPTION, Look, TOP, push, symbol},
+    models::{self, BUILT_IN, Job, Package, Row, size},
+    state::{Action, Mode, NotThere, State},
 };
 use gpui_kit::{
     base::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow},
@@ -22,7 +22,7 @@ const MEMORY: f32 = 72.;
 const CONTROL: f32 = 128.;
 
 impl Job {
-    fn mode(self) -> Mode {
+    pub(super) fn mode(self) -> Mode {
         match self {
             Self::TalkSpeech | Self::TalkCleanup => Mode::Talk,
             Self::CallLive | Self::CallSecondPass | Self::CallVoices | Self::CallNotes => Mode::Call,
@@ -138,6 +138,13 @@ impl Main {
         if row.learns {
             about.push("learns your style".into());
         }
+        let state = self.state(cx);
+        if let Some(package) = row.package.filter(|_| usable) {
+            let is_there = state.downloaded.contains(&package);
+            let failed = state.download_failed.get(&package).map(|why| why_not(package, *why));
+            let size = || format!("{} {}", package.size(), if is_there { "on this Mac" } else { "to download" });
+            about.push(failed.unwrap_or_else(size));
+        }
         let name = &row.model.name;
         let page = row.model.url.clone().map(|url| {
             Button::new(SharedString::from(format!("page {name}")))
@@ -180,41 +187,49 @@ impl Main {
             )
             .child(cell(1).w(px(SCORE)).text_right().child(score))
             .child(cell(2).w(px(MEMORY)).text_right().child(memory))
-            .child(cell(3).w(px(CONTROL)).flex().justify_end().child(self.model_control(&row, usable, self.state(cx))))
+            .child(cell(3).w(px(CONTROL)).flex().justify_end().child(self.model_control(&row, usable, state)))
     }
 
+    /// One button that says what a click does, and beside it a way to give the room back.
     fn model_control(&self, row: &Row, usable: bool, state: &State) -> AnyElement {
-        let look = self.look;
+        let (look, job) = (self.look, self.job);
         let name = &row.model.name;
-        let button = |label: &'static str, action| {
-            push(SharedString::from(format!("{label} {name}")), label)
-                .accessibility_label(format!("{label} {name}"))
-                .on_click(self.sends(action))
-                .into_any_element()
+        let is_built_in = name == BUILT_IN;
+        let Some(package) = row.package.filter(|_| !state.later.contains(&job.mode())) else {
+            return match is_built_in {
+                true if state.chosen.get(&job) == Some(name) => in_use(look),
+                true => self.use_model("Use", name),
+                false => look.caption("Comes later").into_any_element(),
+            };
         };
-        let package = Package::of(name);
-        let is_there = package.map_or(name == BUILT_IN, |package| state.downloaded.contains(&package));
-        if state.later.contains(&self.job.mode()) || package.is_none() && !is_there {
-            look.caption("Comes later").into_any_element()
-        } else if let Some((package, done)) = package.and_then(|it| Some((it, *state.downloading.get(&it)?))) {
-            self.downloading(package, done).into_any_element()
-        } else if state.chosen.get(&self.job) == Some(name) && is_there {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .child(symbol("checkmark.circle.fill", 14., look.green))
-                .child("In Use")
-                .into_any_element()
-        } else if !row.model.supported {
-            look.caption("Not supported yet").into_any_element()
-        } else if !usable {
-            look.caption("Too big for this Mac").into_any_element()
-        } else if let Some(package) = package.filter(|_| !is_there) {
-            button("Download", Action::Download(package))
-        } else {
-            button("Use", Action::UseModel(self.job, name.clone()))
+        if let Some(done) = state.downloading.get(&package) {
+            return self.downloading(package, *done).into_any_element();
         }
+        let is_there = state.downloaded.contains(&package);
+        let button = match () {
+            () if state.ready(job) == Some(package) => in_use(look),
+            () if !row.model.supported => look.caption("Not supported yet").into_any_element(),
+            () if !usable => look.caption("Too big for this Mac").into_any_element(),
+            () if is_there => self.use_model("Use", name),
+            () if state.download_failed.contains_key(&package) => self.use_model("Try Again", name),
+            () => self.use_model("Download", name),
+        };
+        let delete = state.can_delete(package).then(|| {
+            Button::new(SharedString::from(format!("delete {name}")))
+                .ghost()
+                .xsmall()
+                .child(symbol("trash", 11., look.secondary))
+                .accessibility_label(format!("Delete {name}"))
+                .on_click(self.sends(Action::DeleteModel(package)))
+        });
+        div().flex().items_center().gap(px(6.)).children(delete).child(button).into_any_element()
+    }
+
+    fn use_model(&self, label: &'static str, name: &str) -> AnyElement {
+        push(SharedString::from(format!("{label} {name}")), label)
+            .accessibility_label(format!("{label} {name}"))
+            .on_click(self.sends(Action::UseModel(self.job, name.into())))
+            .into_any_element()
     }
 
     pub(super) fn downloading(&self, package: Package, done: f32) -> Div {
@@ -239,6 +254,24 @@ impl Main {
                     .accessibility_label(format!("Stop downloading {name}"))
                     .on_click(self.sends(Action::StopDownload(package))),
             )
+    }
+}
+
+fn in_use(look: Look) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .child(symbol("checkmark.circle.fill", 14., look.green))
+        .child("In Use")
+        .into_any_element()
+}
+
+/// Why a model isn't there, and what would help.
+pub(super) fn why_not(package: Package, why: NotThere) -> String {
+    match why {
+        NotThere::NoRoom(free) => format!("needs {}, and {} is free", package.size(), size(free)),
+        NotThere::BrokeOff => "the download stopped".into(),
     }
 }
 

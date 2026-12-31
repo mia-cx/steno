@@ -3,7 +3,7 @@ use super::{Jump, Look, clock, link, pane};
 use crate::{
     calls::{Change, Page, Wish},
     look::{field, push, symbol},
-    models::Package,
+    models::Job,
     state::{Action, Steno},
 };
 use gpui_kit::{
@@ -243,12 +243,13 @@ impl Render for NotesPane {
         // Without this the pane would look broken on a small Mac.
         let comes_later = page.notes.lines().is_empty()
             && page.status.as_ref().is_some_and(|now| now.phase == Phase::Recording && now.room < Room::Everything);
-        let (state, package) = (self.steno.state.read(cx), Package::Notes);
+        let state = self.steno.state.read(cx);
         let failed = page.notes_failed.map(|why| {
             let row = look.row("The Notes stopped", why.why(), []);
             div().id("notes failed").test_support().role(Role::Status).aria_label(why.why()).child(row)
         });
-        let needs_model = (!state.has_cloud_notes && !state.downloaded.contains(&package)).then(|| {
+        let missing = state.package(Job::CallNotes).filter(|package| !state.downloaded.contains(package));
+        let needs_model = missing.filter(|_| !state.has_cloud_notes).map(|package| {
             let control = match state.downloading.get(&package) {
                 Some(done) => look.caption(format!("Downloading, {:.0}%", done * 100.)).into_any_element(),
                 None => {

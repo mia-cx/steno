@@ -3,6 +3,7 @@ use super::{Main, Page};
 use crate::{
     Running, demo, look,
     made_up::{Hands, has_focus, is_control},
+    models::Job,
     search::Search,
     state::{Action, Entry, Kind, OldWriting, Pairs, Service, Shown, State, Steno, Switch},
 };
@@ -371,4 +372,40 @@ fn a_word_that_tab_learned_is_found_removed_and_brought_back_by_keyboard(cx: &mu
     shown.tab_to("Hide the words that Tab learned", cx);
     shown.press("space", cx);
     assert!(!has(&shown, "Delete Noor", cx));
+}
+
+#[gpui_kit::test]
+fn another_model_is_downloaded_used_and_deleted_by_keyboard(cx: &mut TestAppContext) {
+    let shown = screen(demo::state(), cx);
+    shown.step(cx, |window, cx| {
+        shown.main.update(cx, |main, cx| {
+            main.go(Page::Models, window, cx);
+            main.open_job(Job::Tab, cx);
+        })
+    });
+    let has = |shown: &Screen, name: &str, cx: &mut TestAppContext| {
+        shown.elements(cx).iter().any(|element| element.label() == Some(name))
+    };
+    let (old, new) = ("Qwen3 1.7B Base", "Qwen3.5 0.8B Base");
+    let used = |shown: &Screen, cx: &TestAppContext| shown.state(cx).ready(Job::Tab).unwrap().model();
+    shown.tab_to(&format!("Download {new}"), cx);
+    shown.press("space", cx);
+    assert!(has(&shown, &format!("Stop downloading {new}"), cx));
+    assert_eq!(used(&shown, cx), old, "it still does the job");
+    let package = shown.state(cx).next[&Job::Tab];
+    cx.update(|cx| {
+        shown.state.update(cx, |state, cx| {
+            state.arrived(package);
+            cx.notify();
+        })
+    });
+    assert_eq!(used(&shown, cx), new);
+    assert!(!has(&shown, &format!("Delete {new}"), cx), "Tab needs it");
+
+    shown.tab_to(&format!("Use {old}"), cx);
+    shown.press("space", cx);
+    assert_eq!(used(&shown, cx), old);
+    shown.tab_to(&format!("Delete {new}"), cx);
+    shown.press("space", cx);
+    assert!(has(&shown, &format!("Download {new}"), cx));
 }
