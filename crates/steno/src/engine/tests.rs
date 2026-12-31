@@ -513,13 +513,15 @@ fn holding_the_key_writes_the_cleaned_text() {
     desk.press();
     desk.talk("uh we meet ... on friday with the text aisle team");
     assert!(desk.world().keys == (GLOBE, true) && desk.world().written.is_empty());
-    assert!(matches!(desk.bar(), Some(Bar::Listening { words, .. }) if words.starts_with("uh we meet ON FRIDAY")));
+    let Some(Bar::Listening { said, .. }) = desk.bar() else { panic!("{:?}", desk.bar()) };
+    assert_eq!(said.settled, "we meet", "it is cleaned while the owner still talks");
+    assert!(said.loose.starts_with("ON FRIDAY"), "{said:?}");
     desk.talk("at my address");
     desk.release();
 
     let whole = "we meet on friday with the Textile team at Voorbeeldstraat 12";
     assert_eq!(desk.world().written, [whole]);
-    assert_eq!((desk.bar(), desk.world().keys), (Some(&Bar::Done), (GLOBE, false)));
+    assert_eq!((desk.bar(), desk.world().keys), (Some(&Bar::Done(whole.into())), (GLOBE, false)));
     assert_eq!(desk.world().terms, ["Textile", "Textile"]);
     assert_eq!(desk.home(), [(whole, true)]);
     let stored = desk.stored();
@@ -600,7 +602,7 @@ fn a_press_during_the_finish_starts_the_next_one() {
     desk.play().cleaner = Part::Hangs;
     desk.dictate("we meet on friday");
     desk.wait(200);
-    assert!(matches!(desk.bar(), Some(Bar::Finishing { .. })));
+    assert!(matches!(desk.bar(), Some(Bar::Finishing(_))));
     desk.play().cleaner = Part::Works;
     desk.dictate("at ten");
     assert!(desk.world().written.is_empty(), "the first one goes first");
@@ -787,7 +789,7 @@ fn a_full_disk_costs_no_text() {
     disk.make_room();
     desk.wait(61_000);
     desk.dictate("on friday");
-    assert_eq!((desk.bar(), desk.home()[0]), (Some(&Bar::Done), ("on friday", true)));
+    assert_eq!((desk.bar(), desk.home()[0]), (Some(&Bar::Done("on friday".into())), ("on friday", true)));
     desk.restart();
     assert_eq!(desk.home(), [("on friday", true), (whole, true)]);
 }

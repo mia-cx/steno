@@ -1,6 +1,6 @@
 # Design
 
-The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk is new.
+The window and the menu are StenoTab's, rebuilt with GPUI Kit. The pill for Talk is new.
 
 ## Layout
 
@@ -18,11 +18,11 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 - They are Apple's colours. The grey, blue and green are darker in light mode, and the blue on dark is lighter, so text in them has a contrast of at least 4.5.
 - The system font at 13 points, and 11 for a second line. StenoTab used 10, which is hard to read.
 - Icons are Apple's own symbols, as in StenoTab. Controls that GPUI Kit draws itself keep its icons.
-- Buttons and text fields are 24 points high. Corners are 6 points on controls, 8 on sidebar rows and 18 on the bar.
+- Buttons and text fields are 24 points high. Corners are 6 points on controls, 8 on sidebar rows and 18 on the pill.
 
 ## Motion
 
-- Nothing moves for decoration. The meter of the bar follows the voice. With reduced motion, its lines keep their height and change in strength.
+- Nothing moves for decoration. The lines of the pill follow the voice, and it grows when it has something to show. With reduced motion, the lines keep their height and change in strength, and the pill changes its size at once.
 
 ## Text
 
@@ -30,13 +30,19 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 - A second line under a title only says what the title can't.
 - A Mode says what it does now, such as "Recording" or "Needs Permission".
 
-## The bar
+## The pill
 
-- 440 by 60 points in every state, so it never jumps. It shows two lines at most, and the newest words when there are more.
-- Clicks go through it to the app below, except when it offers Copy or asks something.
+- While somebody talks, a small dark pill stands at the bottom of the screen with only lines, 71 by 36 points. It is dark in light mode too, because it floats over any app.
+- The line in the middle shows how loud it is now, and the ones beside it show what was just before. In silence they are almost flat.
+- With the first words, or with something to say, it grows from its middle to 440 by 60 points, in one movement of 0.18 seconds. It has no sizes in between, so it moves once.
+- It shows two lines of text at most, and the newest words when there are more. One line stands in the middle, so it moves up a little when the second one comes.
+- Words that can still change are grey. When a piece of speech is cleaned, its text takes their place in the full color. That is what will be inserted.
+- After the release the whole text stands there for a moment as it was inserted, with a green check mark where the lines were.
+- Hands-free has a cross that throws away, as Escape does, and a check mark that inserts. Clicks go through the pill everywhere but on a button, and it never takes the keyboard.
 - A text that didn't land is a normal end, not an error: grey, with its own words and Copy. It says what the owner can do.
-- What went wrong has a title, and a second line with what helps. The bar goes away by itself, so nothing in it is the only place where something can be found.
+- What went wrong has a title, and a second line with what helps. The pill goes away by itself, so nothing in it is the only place where something can be found.
 - It asks about a correction only when nobody is dictating.
+- VoiceOver says "Listening" and "Inserted in Mail", and never the live words.
 
 ## Tab
 

@@ -176,14 +176,22 @@ pub fn first_start() -> State {
 }
 
 pub fn bar(name: &str) -> Option<Bar> {
-    let words = "Hi Noor, the train gets in at ten past nine, so let's meet at the station. Can you bring the drawings and the long tape measure? I'll take care of the";
+    let listening = |settled: &str, loose: &str, is_hands_free| {
+        let said = Said { settled: settled.into(), loose: loose.into() };
+        Bar::Listening { said, is_deaf: false, is_hands_free }
+    };
+    let settled = "Hi Noor, the train gets in at ten past nine, so let's meet at the station. Can you bring the drawings and the long tape measure?";
+    let loose = "uh I'll take care of the";
     let text = "Remember to ask Sam about the projector cable, and whether the room is free on Thursday.";
     Some(match name {
-        "waiting" => Bar::Listening { words: String::new(), is_deaf: false },
-        "listening" => Bar::Listening { words: words.into(), is_deaf: false },
-        "deaf" => Bar::Listening { words: words.into(), is_deaf: true },
-        "finishing" => Bar::Finishing { words: words.into() },
-        "done" => Bar::Done,
+        "waiting" => listening("", "", false),
+        "hands-free" => listening("", "", true),
+        "first-words" => listening("", "hi noor the train gets", false),
+        "listening" => listening(settled, loose, false),
+        "hands-free-words" => listening(settled, loose, true),
+        "deaf" => Bar::Listening { said: Said::default(), is_deaf: true, is_hands_free: false },
+        "finishing" => Bar::Finishing(Said { settled: settled.into(), loose: format!("{loose} coffee") }),
+        "done" => Bar::Done(format!("{settled} I'll take care of the coffee.")),
         "no-place" => Bar::NotWritten { why: Why::NoField, text: text.into() },
         "unsure" => Bar::NotWritten { why: Why::Unsure, text: text.into() },
         "notice" => Bar::Notice(Notice::NoMicrophonePermission),
@@ -192,12 +200,56 @@ pub fn bar(name: &str) -> Option<Bar> {
     })
 }
 
+/// A whole dictation, as fast as somebody talks: live words, their clean-up, and the text that was inserted.
+pub fn dictate(shown: &Entity<Shown>, cx: &mut App) {
+    let pieces = [
+        ("uh hi noor the train gets in at ten past nine", "Hi Noor, the train gets in at ten past nine."),
+        ("can you um bring the drawings and the tape measure", "Can you bring the drawings and the tape measure?"),
+    ];
+    let shown = shown.clone();
+    cx.spawn(async move |cx| {
+        let mut settled = String::new();
+        let step = |bar: Option<Bar>, level, cx: &mut gpui_kit::AsyncApp| {
+            shown.update(cx, |shown, cx| {
+                shown.show(bar);
+                shown.hear(level);
+                cx.notify();
+            });
+            cx.background_executor().timer(Duration::from_millis(120))
+        };
+        let listening = |settled: &str, loose: &str| {
+            let said = Said { settled: settled.into(), loose: loose.into() };
+            Some(Bar::Listening { said, is_deaf: false, is_hands_free: false })
+        };
+        for level in [0., 0.1, 0.4, 0.7, 0.6, 0.8] {
+            step(listening("", ""), level, cx).await;
+        }
+        for (raw, cleaned) in pieces {
+            let ends = raw.match_indices(' ').map(|(at, _)| at).chain([raw.len()]);
+            for (end, level) in ends.zip([0.7, 0.4, 0.8, 0.6, 0.3].into_iter().cycle()) {
+                step(listening(&settled, &raw[..end]), level, cx).await;
+                step(listening(&settled, &raw[..end]), level * 0.6, cx).await;
+            }
+            for _ in 0..5 {
+                step(listening(&settled, raw), 0., cx).await;
+            }
+            settled = [&settled, cleaned].map(str::trim).join(" ").trim().to_owned();
+            step(listening(&settled, ""), 0., cx).await;
+        }
+        for _ in 0..10 {
+            step(Some(Bar::Done(settled.clone())), 0., cx).await;
+        }
+        step(None, 0., cx).await;
+    })
+    .detach();
+}
+
 /// Answers an action the way the Engine would, without doing anything.
 pub fn answer(state: &Entity<State>, shown: &Entity<Shown>, action: Action, cx: &mut App) {
     if let Action::Call(wish) = action {
         return calls::answer(state, wish, cx);
     }
-    if matches!(action, Action::CloseBar | Action::Correct(_)) {
+    if matches!(action, Action::CloseBar | Action::Correct(_) | Action::InsertDictation | Action::ThrowDictationAway) {
         shown.update(cx, |shown, cx| {
             shown.bar = None;
             cx.notify();

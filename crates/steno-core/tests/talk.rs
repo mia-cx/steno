@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use steno_core::{
-    talk::{Action, Around, Bar, Cutter, Draft, Event, Id, Notice, Press, Talk, Why, changes, fit},
+    talk::{Action, Around, Bar, Cutter, Draft, Event, Id, Notice, Press, Said, Talk, Why, changes, fit},
     transcript::Token,
     word_lists::{Pair, WordLists},
 };
@@ -169,6 +169,67 @@ impl World {
     }
 }
 
+fn listening(settled: &str, loose: &str) -> Bar {
+    let said = Said { settled: settled.into(), loose: loose.into() };
+    Bar::Listening { said, is_deaf: false, is_hands_free: false }
+}
+
+#[test]
+fn the_bar_shows_live_words_until_their_piece_is_cleaned() {
+    let mut world = World::new();
+    world.live = vec![(0.2, "uh we meet at my"), (2., "address"), (3.5, "around ten")];
+    world.finished = vec![(0.2, "uh we meet at my address.")];
+    world.cleaner = None;
+    world.press();
+    world.talk(1.);
+    assert_eq!(world.bar(), Some(&listening("", "uh we meet at my")));
+    world.talk(2.);
+    world.send(Event::LiveAfresh { id: 1, at: 3 * SECOND as u64 });
+    assert_eq!(world.bar(), Some(&listening("", "uh we meet at my address.")), "heard, and not cleaned yet");
+    world.talk(1.);
+    assert_eq!(world.bar(), Some(&listening("", "uh we meet at my address. around ten")));
+    world.send(Event::Cleaned { ask: 1, answer: Some("We meet at my address.".into()) });
+    let clean = "We meet at Voorbeeldstraat 12.";
+    assert_eq!(world.bar(), Some(&listening(clean, "around ten")), "as it will be inserted");
+    world.release();
+    world.send(Event::Cleaned { ask: 2, answer: Some("around ten".into()) });
+    let whole = "We meet at Voorbeeldstraat 12. around ten";
+    assert_eq!((world.written(), world.bar()), (vec![whole], Some(&Bar::Done(whole.into()))));
+}
+
+#[test]
+fn a_long_text_shows_its_end_and_seldom_starts_elsewhere() {
+    let mut draft = Draft::new(WordLists::default(), false);
+    let (mut starts, mut whole) = (std::collections::BTreeSet::new(), String::new());
+    for number in 0..2_000 {
+        let word = format!("w{number}");
+        draft.add(&word);
+        whole = draft.text();
+        let shown = draft.settled();
+        assert!(whole.ends_with(shown) && shown.len() >= whole.len().min(1_900) && shown.len() <= 4_000);
+        starts.insert(shown.split(' ').next().unwrap().to_owned());
+    }
+    assert!(starts.len() <= whole.len() / 2_000 + 1, "{starts:?}");
+}
+
+#[test]
+fn hands_free_can_end_without_the_key() {
+    let mut world = World::says("hands free");
+    world.press();
+    world.send(Event::Ended);
+    world.wait(100);
+    world.release();
+    world.press();
+    world.release();
+    world.talk(2.);
+    assert!(
+        matches!(world.bar(), Some(Bar::Listening { is_hands_free: true, .. })),
+        "Ended says nothing while it is held"
+    );
+    world.send(Event::Ended);
+    assert_eq!(world.written(), ["hands free"]);
+}
+
 #[test]
 fn holding_the_key_records_at_once_and_writes_at_the_release() {
     let mut world = World::says("uh we meet at my address");
@@ -176,7 +237,7 @@ fn holding_the_key_records_at_once_and_writes_at_the_release() {
     let first = [Action::Load, Action::Record { id: 1 }, Action::FindPlace { id: 1 }];
     assert_eq!(world.done[..3], first, "nothing comes before the recording but the model");
     world.talk(2.);
-    assert_eq!(world.bar(), Some(&Bar::Listening { words: "live".into(), is_deaf: false }));
+    assert_eq!(world.bar(), Some(&listening("", "live")));
     world.release();
     assert_eq!(world.written(), ["we meet at Voorbeeldstraat 12"]);
     let raw = "uh we meet at my address".to_owned();
@@ -184,7 +245,7 @@ fn holding_the_key_records_at_once_and_writes_at_the_release() {
     let place = |wanted: &Action| world.done.iter().position(|did| did == wanted).unwrap();
     let write = Action::Write { id: 1, text: "we meet at Voorbeeldstraat 12".into() };
     assert!(place(&saved) < place(&write), "it is kept before it is written");
-    assert_eq!(world.bar(), Some(&Bar::Done));
+    assert_eq!(world.bar(), Some(&Bar::Done("we meet at Voorbeeldstraat 12".into())));
     world.wait(2_000);
     assert_eq!(world.bar(), None);
 }
@@ -390,7 +451,7 @@ fn a_tap_during_the_finish_changes_nothing() {
     world.press();
     world.wait(100);
     world.release();
-    assert!(matches!(world.bar(), Some(Bar::Finishing { .. })));
+    assert!(matches!(world.bar(), Some(Bar::Finishing(_))));
     world.cleaner = Some(|piece| Some(piece.into()));
     world.send(Event::Cleaned { ask: 1, answer: Some("one".into()) });
     world.wait(1_000);
@@ -407,7 +468,7 @@ fn escape_takes_the_newest_one_first() {
     world.talk(1.);
     world.send(Event::Escaped);
     assert!(world.did(&Action::Delete { id: 2 }) && !world.did(&Action::Delete { id: 1 }));
-    assert!(matches!(world.bar(), Some(Bar::Finishing { .. })), "the first one is still on its way");
+    assert!(matches!(world.bar(), Some(Bar::Finishing(_))), "the first one is still on its way");
     world.send(Event::Escaped);
     assert!(world.did(&Action::Delete { id: 1 }) && !world.talk.is_busy());
     assert_eq!(world.bar(), None);

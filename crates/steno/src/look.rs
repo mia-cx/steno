@@ -8,7 +8,7 @@ use gpui_kit::{
         live_region::LiveRegion,
         menu::{DropdownMenu, PopupMenuItem},
         switch::Switch as Toggle,
-        theme::{Theme, ThemeSet},
+        theme::{Theme, ThemeColor, ThemeSet},
     },
     *,
 };
@@ -45,7 +45,17 @@ pub struct Look {
 
 impl Look {
     pub fn of(cx: &App) -> Self {
-        let colors = Theme::global(cx).colors;
+        Self::from(&Theme::global(cx).colors)
+    }
+
+    /// The dark colours, also in light mode.
+    pub fn dark(cx: &App) -> Self {
+        let mut theme = Theme::global(cx).clone();
+        theme.apply_config(&theme.dark_theme.clone());
+        Self::from(&theme.colors)
+    }
+
+    fn from(colors: &ThemeColor) -> Self {
         Self {
             window: colors.background,
             sidebar: colors.sidebar,

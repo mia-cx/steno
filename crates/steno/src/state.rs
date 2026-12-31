@@ -17,7 +17,7 @@ use std::{
     rc::Rc,
     sync::{Arc, LazyLock},
 };
-pub use steno_core::talk::{Bar, Notice, Why};
+pub use steno_core::talk::{Bar, Notice, Said, Why};
 use steno_mac::GlobeUse;
 use steno_store::CallId;
 
@@ -85,10 +85,25 @@ pub struct State {
 #[derive(Default)]
 pub struct Shown {
     pub bar: Option<Bar>,
-    /// How loud it is now, from 0 to 1.
-    pub level: f32,
+    /// How loud it was lately, from 0 to 1. The first one is now.
+    pub levels: [f32; 4],
     /// The app that got the last text.
     pub written_in: String,
+}
+
+impl Shown {
+    pub fn show(&mut self, bar: Option<Bar>) {
+        if bar.is_none() {
+            // The next dictation starts in silence.
+            self.levels = Default::default();
+        }
+        self.bar = bar;
+    }
+
+    pub fn hear(&mut self, level: f32) {
+        self.levels.rotate_right(1);
+        self.levels[0] = level;
+    }
 }
 
 /// An app that a Call can hear.
@@ -358,6 +373,9 @@ pub enum Action {
     DeleteEverything,
     Allow(Permission),
     CloseBar,
+    /// Ends hands-free from the bar, as the key and Escape do.
+    InsertDictation,
+    ThrowDictationAway,
 }
 
 impl Service {
@@ -561,6 +579,8 @@ impl State {
             // Only the Engine can do these.
             Action::Call(_)
             | Action::CloseBar
+            | Action::InsertDictation
+            | Action::ThrowDictationAway
             | Action::Correct(_)
             | Action::Export(..)
             | Action::Allow(_)
