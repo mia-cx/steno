@@ -107,6 +107,7 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 - With "Suggestions I accept", Tab keeps an accepted text once it is certainly in the field and still there five seconds later, or when the owner leaves the field before that. With it go at most 200 characters before it from the same line.
 - With "Everything I type", Tab keeps what the owner typed, with at most 200 characters before it from the same line. It never keeps the rest of the field, because that can be from anybody. In a field with an uncertain write it learns nothing any more.
 - What Tab learned in an app that is turned off now stays in the store, and nothing uses it.
+- A word that the owner removes stays in the stored texts. Tab doesn't suggest it from texts of before that moment, and no model gets those texts as examples. When the owner writes it again, Tab learns it anew.
 - StenoTab's files are only ever copied, and Steno opens the copy, because opening a SQLite database can change it. Counting its texts needs no key. Steno asks for the key only after the owner clicks Bring Over. What comes over is what the owner typed or accepted, under the same limits as what Tab learns itself.
 - A store that exists but whose key is missing or wrong stays untouched. A new key is made only for a new store.
 
