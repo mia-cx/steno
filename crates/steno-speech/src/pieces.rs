@@ -71,13 +71,15 @@ impl Pieces {
 
 /// Where the piece that began at `began` ends, when it has.
 fn ends(sound: &[f32], began: u64, voices: Option<(u64, u64)>, known: u64) -> Option<u64> {
-    let waiting = known.saturating_sub(began);
+    let place = |moment: u64| (moment - began) as usize;
     match voices {
         Some((_, last)) if known >= last + PAUSE => Some(last + EDGE),
-        _ if waiting < LONGEST => None,
-        Some(_) => Some(began + quietest(&sound[..waiting as usize]) as u64),
+        Some((first, _)) if known >= first + LONGEST => {
+            Some(first + quietest(&sound[place(first)..place(known)]) as u64)
+        }
         // So that a crash doesn't bring back all of a long silence.
-        None => Some(known - EDGE),
+        None if known >= began + LONGEST => Some(known - EDGE),
+        _ => None,
     }
 }
 
@@ -95,8 +97,10 @@ mod tests {
         };
         assert_eq!(end(Some((10, 40)), 46), None, "somebody can still go on");
         assert_eq!(end(Some((10, 40)), 47), Some(at(40) + EDGE));
-        assert_eq!(end(Some((10, 149)), 149), None);
-        assert_eq!(end(Some((10, 150)), 150), Some(at(90) + SECOND / 20));
+        assert_eq!(end(Some((10, 159)), 159), None);
+        assert_eq!(end(Some((10, 160)), 160), Some(at(90) + SECOND / 20));
+        // The silence before the first voice doesn't count.
+        assert_eq!((end(Some((60, 180)), 180), end(Some((40, 190)), 190)), (None, Some(at(90) + SECOND / 20)));
         assert_eq!((end(None, 149), end(None, 150)), (None, Some(at(150) - EDGE)));
     }
 }
