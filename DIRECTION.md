@@ -106,7 +106,7 @@ The drawing board is in the Call window, and the owner's agents can read Calls, 
 ### Talk
 
 - One person speaks, and Steno inserts cleaned text in whichever app has the cursor.
-- Holding 🌐 (Fn) starts it, and letting go inserts the text. Option+Space is the other choice, for keyboards whose Fn never reaches the Mac ([issue 108](https://github.com/mia-cx/steno/issues/108)).
+- Holding 🌐 (Fn) starts it, and letting go inserts the text. 🌐 is the default, and the owner can choose any other key, combination or extra mouse button ([issue 128](https://github.com/mia-cx/steno/issues/128)).
 - While the owner talks, a small pill follows their voice, as in Wispr Flow. It grows to show the words live, and each finished piece turns into its cleaned text there ([issue 110](https://github.com/mia-cx/steno/issues/110)).
 - Talk has a dictionary, corrections and text replacements, like Wispr Flow and Hex. The dictionary holds names and terms to recognise. Corrections fix words that Steno keeps getting wrong. Text replacements turn a short phrase into a longer text.
 - Call and Tab also use the dictionary and corrections. Steno asks before it saves a correction it noticed.
