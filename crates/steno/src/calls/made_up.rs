@@ -42,10 +42,14 @@ pub struct Fake {
     pub pressure: Pressure,
     /// The text model answers.
     pub thinks: bool,
+    /// The folder of the Call can't be read.
+    pub misses_project: bool,
+    /// The folders that were in the questions.
+    pub projects: Vec<Option<PathBuf>>,
     /// It answers that it can't.
     pub fails: bool,
     /// Questions that got no answer yet.
-    waiting: Vec<(u64, Question)>,
+    pub waiting: Vec<(u64, Question)>,
     /// A stream that has to finish gives nothing any more.
     pub is_stuck: bool,
     /// Every stream breaks off as soon as it gets sound.
@@ -119,7 +123,11 @@ impl Stream {
 impl Fake {
     fn think(&mut self, ask: u64, question: &Question) {
         let said = self.says.and_then(|says| says(question));
-        let answer = Answer { text: said.unwrap_or_else(|| think(question)), is_cut_off: false };
+        let answer = Answer {
+            text: said.unwrap_or_else(|| think(question)),
+            is_cut_off: false,
+            misses_project: self.misses_project,
+        };
         self.answers.push_back(Input::Answered { ask, answer: Ok(answer) });
     }
 }
@@ -231,6 +239,7 @@ impl Parts for Fake {
 
     fn ask(&mut self, ask: u64, _: &TextModel, question: Question) {
         self.asked.push(question.text.clone());
+        self.projects.push(question.project.clone());
         if self.fails {
             self.answers.push_back(Input::Answered { ask, answer: Err(Failure::Other) });
         } else if self.thinks {
@@ -240,7 +249,9 @@ impl Parts for Fake {
         }
     }
 
-    fn stop(&mut self, _: u64) {}
+    fn stop(&mut self, ask: u64) {
+        self.waiting.retain(|(waits, _)| *waits != ask);
+    }
 
     fn use_servers(&mut self, servers: Vec<String>) {
         self.servers = servers;
@@ -369,6 +380,8 @@ impl Room {
             is_slow: false,
             pressure: Pressure::None,
             thinks: true,
+            misses_project: false,
+            projects: Vec::new(),
             fails: false,
             waiting: Vec::new(),
             is_stuck: false,

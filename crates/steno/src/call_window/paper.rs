@@ -222,6 +222,10 @@ impl Render for PaperPane {
                 push("again", "Try Again").on_click(move |_, _, cx| steno.send(Action::Call(again.clone()), cx));
             Look::of(cx).row("It couldn't be written", "", [again.into_any_element()])
         });
+        // What an agent wrote itself never had the folder.
+        let is_missing = self.page.read(cx).project.as_ref().is_some_and(|project| project.is_missing);
+        let no_project = (is_missing && paper.written.is_none())
+            .then(|| Look::of(cx).row("The project folder can't be read", "This was made without it", []));
         let no_pdf = self.has_no_pdf.then(|| {
             let again = push("pdf again", "Try Again").on_click(cx.listener(|this, _, _, cx| this.save_pdf(cx)));
             Look::of(cx).row("The PDF couldn't be saved", "", [again.into_any_element()])
@@ -233,7 +237,9 @@ impl Render for PaperPane {
         let text =
             text.style(TextViewStyle::default().heading_font_size(|level, _| px(if level == 1 { 17. } else { 14. })));
         let page = div().flex().flex_col().gap(px(12.)).px(px(20.)).pt(px(10.)).pb(px(20.)).max_w(px(720.));
-        all.overflow_y_scrollbar().child(page.children(failed).children(no_pdf).child(text)).into_any_element()
+        all.overflow_y_scrollbar()
+            .child(page.children(failed).children(no_project).children(no_pdf).child(text))
+            .into_any_element()
     }
 }
 

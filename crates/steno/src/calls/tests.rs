@@ -2266,6 +2266,85 @@ fn a_call_opens_at_the_moment_that_a_search_found() {
     assert_eq!(room.seen.as_ref().unwrap().opens_at, None);
 }
 
+/// The folder with files that the owner picked for a Call.
+#[test]
+fn only_a_document_from_a_harness_reads_the_folder_of_its_call() {
+    let folder = || Some(std::path::PathBuf::from("/Users/mara/garden-site"));
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::Codex);
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.wish(Wish::SetProject(call, folder()));
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wait(seconds(60));
+    room.wish(Wish::Board(call, "who does what".into()));
+    assert_eq!(room.fake().projects, [None], "a whiteboard doesn't");
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    assert_eq!(room.fake().projects.last().unwrap(), &folder());
+
+    // It is still there after a new start, belongs to this Call alone, and the last pass has it too.
+    room.restart();
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert_eq!(room.page(call).project, folder().map(Project::at));
+    let fake = room.fake();
+    let asked: Vec<_> = fake.asked.iter().zip(&fake.projects).collect();
+    assert!(asked.iter().any(|(_, project)| project.is_some()) && asked.iter().any(|(_, project)| project.is_none()));
+    for (text, project) in asked {
+        assert_eq!(project.is_some(), text.contains("a mail to Sam"), "the Notes and the whiteboard don't: {text}");
+    }
+    room.wish(teams());
+    let next = room.last().id;
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Draft(next, "a mail to Noor".into()));
+    assert_eq!((room.page(next).project, room.fake().projects.last().unwrap()), (None, &None));
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+
+    // A model that can't read files gets nothing of it.
+    room.settings.drafts = Some(TextModel::Local("notes.gguf".into()));
+    room.restart();
+    room.wish(Wish::Draft(call, "a spec".into()));
+    assert_eq!(room.fake().projects.last().unwrap(), &None);
+}
+
+#[test]
+fn a_folder_that_is_gone_is_said_and_one_that_is_taken_away_is_not_read_any_more() {
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::SetProject(call, Some("/Users/mara/garden-site".into())));
+    let is_missing = |room: &Room| room.seen.as_ref().unwrap().project.as_ref().unwrap().is_missing;
+    room.fake().misses_project = true;
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    let text = room.seen.as_ref().unwrap().papers[0].sheet.text();
+    assert!(is_missing(&room) && text.contains("friday"), "the draft is there all the same: {text}");
+    // It is back, and then it isn't said any more.
+    room.fake().misses_project = false;
+    room.wish(Wish::Draft(call, "a spec".into()));
+    assert!(!is_missing(&room));
+
+    // A model is still reading when the owner takes the folder away.
+    room.fake().thinks = false;
+    room.wish(Wish::Draft(call, "a plan".into()));
+    assert!(matches!(&room.fake().waiting[..], [(_, question)] if question.project.is_some()));
+    room.wish(Wish::SetProject(call, None));
+    assert!(
+        matches!(&room.fake().waiting[..], [(_, question)] if question.project.is_none()),
+        "it begins again without"
+    );
+    room.think();
+    assert!(room.seen.as_ref().unwrap().papers[2].sheet.text().contains("friday"));
+    room.restart();
+    assert_eq!(room.page(call).project, None);
+}
+
 /// How long the thread of the Calls is busy with one letter on a board with three photos. It also handles the sound of the Call.
 /// Run it with `--ignored --nocapture`.
 #[test]

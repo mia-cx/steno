@@ -1,7 +1,10 @@
 //! The documents and whiteboards that the owner asks for, in a Call or afterwards. A model works on one at a time.
-use super::{Answer, Change, Desk, Failure, Paper, Parts, Question, Sheet, Work, Written, restore};
+use super::{Answer, Change, Desk, Failure, Paper, Parts, Project, Question, Sheet, Work, Written, restore};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+};
 use steno_board::{Refused, Step};
 use steno_notes::{Draft, OldWhiteboard, Request, Sketch};
 use steno_redact::{Kind, Session};
@@ -30,6 +33,8 @@ struct Running {
     call: CallId,
     name: String,
     request: Request,
+    /// The model may read the folder of the Call for it.
+    reads_project: bool,
     /// To the private details in this question, whatever the owner sets meanwhile.
     way_back: Option<Session>,
 }
@@ -163,6 +168,20 @@ impl Papers {
         }
     }
 
+    /// Lets the documents of a Call read this folder from now on, or none. A model that reads the one from before stops at once.
+    pub fn use_project<P: Parts>(&mut self, call: CallId, project: Option<PathBuf>, desk: &mut Desk<P>) {
+        if !desk.pages.contains_key(&call) {
+            return;
+        }
+        if let Some(running) = self.running.take_if(|running| running.call == call && running.reads_project) {
+            desk.parts.stop(running.ask);
+            self.waiting.push_front((call, running.name));
+        }
+        let kept = project.clone();
+        desk.keep(call, "project".into(), move |store| store.set_project(call, kept.as_deref()));
+        desk.change(call, Change::Project(project.map(Project::at)));
+    }
+
     pub fn again<P: Parts>(&mut self, call: CallId, name: &str, desk: &mut Desk<P>) {
         if let Some(paper) = desk.paper(call, name) {
             self.wait(call, &paper);
@@ -259,15 +278,23 @@ impl Papers {
                 text,
                 schema: request.schema.clone(),
                 max_tokens: request.max_tokens,
+                // A whiteboard only says what was said, and another model can't read files.
+                project: desk.pages[&call]
+                    .project
+                    .as_ref()
+                    .map(|project| project.path.clone())
+                    .filter(|_| model.is_harness() && paper.sheet.board().is_none()),
             };
+            let reads_project = question.project.is_some();
             desk.change(call, Change::Paper(Box::new(Paper { work: Work::Runs, ..paper })));
             desk.parts.ask(ask, &model, question);
-            self.running = Some(Running { ask, call, name, request, way_back });
+            self.running = Some(Running { ask, call, name, request, reads_project, way_back });
         }
     }
 
     pub fn answered<P: Parts>(&mut self, ask: u64, answer: Result<Answer, Failure>, desk: &mut Desk<P>) {
-        let Some(Running { call, name, request, way_back, .. }) = self.running.take_if(|running| running.ask == ask)
+        let Some(Running { call, name, request, way_back, reads_project, .. }) =
+            self.running.take_if(|running| running.ask == ask)
         else {
             return;
         };
@@ -283,11 +310,17 @@ impl Papers {
                 Answer { text, ..answer }
             }
             // An empty answer makes the next question shorter.
-            Err(Failure::TooLong) => Answer { text: String::new(), is_cut_off: false },
+            Err(Failure::TooLong) => Answer { text: String::new(), is_cut_off: false, misses_project: false },
             Err(Failure::Other) => {
                 return desk.change(call, Change::Paper(Box::new(Paper { work: Work::Failed, ..paper })));
             }
         };
+        if let Some(project) = desk.pages[&call].project.clone().filter(|_| reads_project)
+            && project.is_missing != answer.misses_project
+        {
+            let project = Project { is_missing: answer.misses_project, ..project };
+            desk.change(call, Change::Project(Some(project)));
+        }
         if let Err(error) = paper.sheet.take(&request, &answer.text, answer.is_cut_off) {
             desk.log.write(&format!("an answer for a document is of no use: {error}"));
         }

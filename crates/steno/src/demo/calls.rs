@@ -2,7 +2,7 @@
 //!
 //! `--demo call` is a Call that runs. These show it at other moments: `call-start`, `call-muted`, `call-lost`,
 //! `call-forbidden`, `call-full`, `call-small`, `call-ending`, `call-tidying`, `call-done`, `call-unfinished`, `call-draft`, `call-writing`,
-//! `call-failed`, `call-board`, `call-studio`, `call-drawing` and `call-no-model`. `call-long` has two hours, and more words every moment.
+//! `call-failed`, `call-project`, `call-no-project`, `call-board`, `call-studio`, `call-drawing` and `call-no-model`. `call-long` has two hours, and more words every moment.
 use crate::{
     calls::{self, Change, Page, Paper, Sheet, Wish, Work},
     change_call,
@@ -135,6 +135,7 @@ fn empty(id: CallId, title: &str, took: u64) -> Page {
         wants_notes: false,
         people: Vec::new(),
         opens_at: None,
+        project: None,
     }
 }
 
@@ -388,13 +389,17 @@ pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
             page.status = Some(Status { trouble, ..status(Phase::Complete) });
         }
         "done" => page = garden(CallId(1), "Garden plans"),
-        "draft" | "writing" | "failed" => {
+        "draft" | "writing" | "failed" | "project" | "no-project" => {
             page = garden(CallId(1), "Garden plans");
             page.papers = vec![match moment {
-                "-draft" => paper(MAIL, Work::Done),
+                "-draft" | "-project" | "-no-project" => paper(MAIL, Work::Done),
                 "-writing" => paper("", Work::Runs),
                 _ => paper("", Work::Failed),
             }];
+            if moment.ends_with("project") {
+                let path = "/Users/mara/garden-site".into();
+                page.project = Some(calls::Project { path, is_missing: moment == "-no-project" });
+            }
         }
         "studio" => {
             page = garden(CallId(1), "Garden plans");
@@ -512,6 +517,7 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
         Wish::Open(call) => open_at(call, None, cx),
         Wish::OpenAt(call, turn) => open_at(call, Some(turn), cx),
         Wish::Close(_) => {}
+        Wish::SetProject(call, folder) => change_call(call, Change::Project(folder.map(calls::Project::at)), cx),
         Wish::Title(call, title) => change_call(call, Change::Title(title), cx),
         Wish::Name(call, speaker, name) => {
             let Some(page) = shown(call, cx) else { return };

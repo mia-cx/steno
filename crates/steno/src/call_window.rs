@@ -37,7 +37,7 @@ use gpui_kit::{
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use notes::NotesPane;
 use paper::PaperPane;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use steno_core::{
     SAMPLE_RATE,
     call::{Lost, MutedBy, Phase, Status, Trouble},
@@ -215,7 +215,7 @@ impl CallWindow {
             Change::Paper(_) => self.add_papers(true, window, cx),
             Change::NoPaper(paper) => self.remove_paper((**paper).clone(), window, cx),
             Change::Opened(_) => self.go_to_moment(cx),
-            Change::Status(_) | Change::Late(_) | Change::WantsNotes(_) => {}
+            Change::Status(_) | Change::Late(_) | Change::WantsNotes(_) | Change::Project(_) => {}
             _ => return,
         }
         cx.notify();
@@ -477,21 +477,64 @@ impl CallWindow {
                 view.update(cx, |this, cx| {
                     let Some(asked) = this.asking.clone() else { return div() };
                     let all = div().flex().items_center().gap(px(8.)).text_size(px(look::BODY));
-                    if this.steno.state.read(cx).drafts.is_none() {
+                    let Some(agent) = this.steno.state.read(cx).drafts else {
                         let choose = push("choose", "Choose One").primary().on_click(cx.listener(|this, _, _, cx| {
                             this.asking = None;
                             crate::open(crate::Page::Settings, cx);
                         }));
                         return all.child("Drafts and whiteboards need Claude Code or Codex.").child(choose);
-                    }
+                    };
                     let draw = push("whiteboard", "Whiteboard")
                         .on_click(cx.listener(|this, _, _, cx| this.make(Wish::Board, cx)));
                     let write = push("draft", "Draft")
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| this.make(Wish::Draft, cx)));
-                    all.w(px(460.)).child(field(&asked, "What should it be?")).child(draw).child(write)
+                    let ask = all.child(field(&asked, "What should it be?")).child(draw).child(write);
+                    div().flex().flex_col().gap(px(12.)).w(px(480.)).child(ask).child(this.project(agent.name(), cx))
                 })
             })
+    }
+
+    /// The folder that drafts may read. Nothing can hide what is in its files, so it says who gets them.
+    fn project(&self, agent: &str, cx: &mut Context<Self>) -> Div {
+        let project = self.page.read(cx).project.clone();
+        let choose = push("project", "Choose Folder…").on_click(cx.listener(|this, _, _, cx| this.choose_project(cx)));
+        let detail = format!("{agent} gets its files as they are, private details too");
+        let Some(project) = project else {
+            return Look::of(cx).row("Let drafts read a project folder", detail, [choose.into_any_element()]);
+        };
+        let name = project.path.file_name().unwrap_or(project.path.as_os_str()).to_string_lossy().into_owned();
+        let stop = push("no project", "Stop").accessibility_label(format!("Stop letting drafts read {name}"));
+        let stop = stop.on_click(cx.listener(|this, _, _, cx| this.set_project(None, cx)));
+        let detail = if project.is_missing { "It can't be read, so drafts are made without it".into() } else { detail };
+        Look::of(cx).row(
+            format!("Drafts can read {name}"),
+            detail,
+            [stop.into_any_element(), choose.into_any_element()],
+        )
+    }
+
+    fn set_project(&self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        let wish = Wish::SetProject(self.page.read(cx).id, folder);
+        self.wish(wish, cx);
+        cx.notify();
+    }
+
+    fn choose_project(&mut self, cx: &mut Context<Self>) {
+        let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
+        // The panel of macOS can close this, and what they typed has to be there after it.
+        let (folders, asked) = (cx.prompt_for_paths(options), self.asking.clone());
+        cx.spawn(async move |this, cx| {
+            let folders = folders.await;
+            let _ = this.update(cx, |this, cx| {
+                this.asking = this.asking.take().or(asked);
+                if let Ok(Ok(Some(folders))) = folders {
+                    this.set_project(folders.into_iter().next(), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn make(&mut self, wish: fn(CallId, String) -> Wish, cx: &mut Context<Self>) {
