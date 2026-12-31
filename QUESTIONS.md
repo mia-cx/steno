@@ -4,8 +4,8 @@ Claire made these so the build could go on. Each one is easy to change. Say whic
 
 ## Talk
 
-1. **Key:** hold Option+Space to talk. Pressing it twice quickly starts hands-free, and the next press stops it. A single short tap does nothing. Escape throws it away.
-2. **While you talk:** a small bar at the bottom of the screen shows the sound level and the words so far.
+1. **Key:** hold 🌐 to talk, as you asked. Pressing it twice quickly starts hands-free, and the next press stops it. A single short tap does nothing. Escape throws it away. Option+Space is there for keyboards without 🌐.
+2. **While you talk:** a small pill at the bottom of the screen follows your voice, as in Wispr Flow. It grows to show your words live, in grey, and each piece turns into its cleaned text when it is finished. Hands-free adds a button to stop and one to throw away.
 3. **Clean-up:** on or off, also per app. No writing styles per app yet.
 4. **No text field:** the bar offers Copy, and the text stays in the history with its raw version.
 5. **Noticed corrections:** when you make the same change to a dictated word for the second time, the bar asks whether Steno should always write it that way.
@@ -21,7 +21,7 @@ Claire made these so the build could go on. Each one is easy to change. Say whic
 
 ## Tab
 
-12. **What Tab learns:** the words you accept, with at most 200 characters before them from the same line. Learning from everything you type is off until you turn it on.
+12. **What Tab learns:** the words you type and accept, with at most 200 characters before them from the same line. Two switches in Privacy turn that off.
 13. **Accepted, then deleted:** an accepted suggestion is kept once it stood for 5 seconds. Deleting it from your text later doesn't make Tab forget it, but "Delete" in Privacy does.
 
 ## iPhone
