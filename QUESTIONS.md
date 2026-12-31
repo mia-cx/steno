@@ -5,7 +5,7 @@ Claire made these so the build could go on. Each one is easy to change. Say whic
 ## Talk
 
 1. **Key:** hold 🌐 to talk, as you asked. Pressing it twice quickly starts hands-free, and the next press stops it. A single short tap does nothing. Escape throws it away. Option+Space is there for keyboards without 🌐.
-2. **While you talk:** a small pill at the bottom of the screen follows your voice, as in Wispr Flow. It shows no words. Hands-free adds a button to stop and one to throw away.
+2. **While you talk:** a small pill at the bottom of the screen follows your voice, as in Wispr Flow. It grows to show your words live, in grey, and each piece turns into its cleaned text when it is finished. Hands-free adds a button to stop and one to throw away.
 3. **Clean-up:** on or off, also per app. No writing styles per app yet.
 4. **No text field:** the bar offers Copy, and the text stays in the history with its raw version.
 5. **Noticed corrections:** when you make the same change to a dictated word for the second time, the bar asks whether Steno should always write it that way.
