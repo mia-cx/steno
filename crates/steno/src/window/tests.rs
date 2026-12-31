@@ -1,12 +1,17 @@
 //! Uses the whole window without a mouse, and checks that every control has a name.
 use super::{Main, Page};
 use crate::{
-    demo, look,
+    Running, demo, look,
     made_up::{Hands, has_focus, is_control},
-    state::{Action, Pairs, Shown, State, Steno, Switch},
+    search::Search,
+    state::{Action, Entry, Kind, Pairs, Shown, State, Steno, Switch},
 };
-use gpui_kit::{App, AppContext, Entity, Role, TestAppContext, WindowOptions, open_window, test::TestWindowExt};
-use std::collections::BTreeSet;
+use gpui_kit::{App, AppContext, Entity, Role, TestAppContext, WindowOptions, open_window, px, test::TestWindowExt};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+    time::Instant,
+};
 
 struct Screen {
     hands: Hands,
@@ -24,7 +29,8 @@ fn screen(state: State, cx: &mut TestAppContext) -> Screen {
     let shown = cx.new(|_| Shown::default());
     let bar = shown.clone();
     let steno =
-        Steno::new(state.clone(), shown, move |action: Action, cx: &mut App| demo::answer(&answers, &bar, action, cx));
+        Steno::new(state.clone(), shown, move |action: Action, cx: &mut App| demo::answer(&answers, &bar, action, cx))
+            .with(Default::default(), Search::made_up(demo::calls::find));
     let opened = cx.update(|cx| {
         open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| Main::new(steno, Page::Home, window, cx))
@@ -152,4 +158,116 @@ fn agents_come_in_with_a_command_that_the_owner_copies(cx: &mut TestAppContext) 
     shown.tab_to("Replace Key", cx);
     shown.press("enter", cx);
     assert_ne!(shown.state(cx).agent_key.unwrap(), key);
+}
+
+/// Types in the search field of Home, from the sidebar.
+fn search(shown: &Screen, words: &str, cx: &mut TestAppContext) {
+    shown.tab_to("Search what you said", cx);
+    shown.step(cx, |window, cx| window.input(words, cx));
+    shown.step(cx, |_, _| {});
+}
+
+fn focused(shown: &Screen, cx: &mut TestAppContext) -> String {
+    let all = shown.elements(cx);
+    all.iter().filter(|it| has_focus(it)).find_map(|it| it.label().map(str::to_owned)).unwrap_or_default()
+}
+
+#[gpui_kit::test]
+fn a_search_is_used_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let shown = screen(demo::state(), cx);
+    cx.update(|cx| {
+        let steno = shown.main.read(cx).steno.clone();
+        cx.set_global(Running { steno, window: None, calls: HashMap::new() });
+    });
+    search(&shown, "sun", cx);
+    // From the newest to the oldest: two turns, and a line of the Notes.
+    shown.press("down", cx);
+    let first = focused(&shown, cx);
+    assert!(first.starts_with("Garden plans, ") && first.contains("Speaker 2, Okay, then I'll keep track"), "{first}");
+    ["down", "down"].into_iter().for_each(|key| shown.press(key, cx));
+    assert!(focused(&shown, cx).contains("Notes, Keep track of the sun in the corner"), "{}", focused(&shown, cx));
+    ["up", "up", "up"].into_iter().for_each(|key| shown.press(key, cx));
+    assert_eq!(focused(&shown, cx), "Search what you said");
+    // Enter opens the Call at that moment.
+    ["down", "enter"].into_iter().for_each(|key| shown.press(key, cx));
+    cx.run_until_parked();
+    let selected = cx.update(|cx| {
+        let open = cx.global::<Running>().calls.values().next().expect("the Call is open");
+        let (_, call) = open.window.clone().expect("a window");
+        let transcript = call.read(cx).transcript.clone();
+        transcript.read(cx).selected_text(cx)
+    });
+    assert_eq!(selected, "Okay, then I'll keep track of the sun there every weekend and write it down.");
+}
+
+#[gpui_kit::test]
+fn a_text_that_was_found_opens_and_can_be_copied(cx: &mut TestAppContext) {
+    let shown = screen(demo::state(), cx);
+    search(&shown, "date", cx);
+    shown.press("down", cx);
+    // The words are at the end of a long text, so that is what shows.
+    let row = focused(&shown, cx);
+    assert!(row.contains("TextEdit, …") && row.contains("Only then does she notice the date."), "{row}");
+    shown.press("enter", cx);
+    assert!(focused(&shown, cx).contains("TextEdit, Chapter two starts"), "the whole text");
+    shown.press("tab", cx);
+    assert!(focused(&shown, cx).starts_with("Copy text, "), "{}", focused(&shown, cx));
+    search(&shown, "zebra", cx);
+    assert!(shown.elements(cx).iter().all(|it| !it.label().is_some_and(|label| label.contains("TextEdit"))));
+}
+
+#[gpui_kit::test]
+fn the_page_scrolls_along_with_the_keyboard(cx: &mut TestAppContext) {
+    let shown = screen(demo::state(), cx);
+    search(&shown, "th", cx);
+    let height = shown.step(cx, |window, _| window.viewport_size().height);
+    let count = cx.read(|cx| shown.main.read(cx).found.len());
+    for key in std::iter::repeat_n("down", count).chain(std::iter::repeat_n("up", count - 1)) {
+        shown.press(key, cx);
+        shown.step(cx, |_, _| {});
+        let all = shown.elements(cx);
+        let row = all.iter().find(|it| has_focus(it)).expect("a row").bounds();
+        assert!(row.top() >= px(0.) && row.bottom() <= height, "{row:?} of {count}");
+    }
+    assert!(count > 12, "more than fit: {count}");
+}
+
+#[gpui_kit::test]
+fn an_older_answer_never_replaces_a_newer_one(cx: &mut TestAppContext) {
+    let shown = screen(demo::state(), cx);
+    let count = |cx: &TestAppContext| cx.read(|cx| shown.main.read(cx).found.len());
+    search(&shown, "pond", cx);
+    let ponds = count(cx);
+    assert!(ponds > 0);
+    // Two letters come before the first answer, so only the second one counts.
+    shown.hands.0.update(cx, |_, window, cx| window.input("x", cx)).unwrap();
+    cx.update(|cx| shown.main.read(cx).steno.search.begin());
+    cx.run_until_parked();
+    assert_eq!(count(cx), ponds, "what was found before stays until then");
+    // The field is empty again, so Home is what it was.
+    ["cmd-a", "backspace"].into_iter().for_each(|key| shown.press(key, cx));
+    assert_eq!(count(cx), 0);
+    assert!(shown.elements(cx).iter().any(|it| it.label().is_some_and(|label| label.starts_with("Open Garden plans"))));
+}
+
+/// How long the window is busy with one letter, with 200 Calls of an hour on Home and as many results. A frame has 8 ms on a fast
+/// screen. Run it with `--ignored --nocapture`.
+#[gpui_kit::test]
+#[ignore = "a measurement"]
+fn a_letter_in_a_search_through_a_year(cx: &mut TestAppContext) {
+    let mut state = demo::state();
+    let call = state.history.iter().find(|entry| matches!(entry.kind, Kind::Call { .. })).expect("a Call").clone();
+    let text = "Noor: If we put the beds along the wall, we keep the path free.\n".repeat(900);
+    let year = (0..200).map(|id| Entry { id, raw: text.clone(), cleaned: Some(text.clone()), ..call.clone() });
+    state.history = Arc::new(year.collect());
+    let shown = screen(state, cx);
+    let mut times = Vec::new();
+    shown.tab_to("Search what you said", cx);
+    for letter in ["w", "e", " ", "k", "e", "e", "p", " ", "t"] {
+        let began = Instant::now();
+        shown.hands.0.update(cx, |_, window, cx| window.input(letter, cx)).unwrap();
+        times.push(began.elapsed());
+        cx.run_until_parked();
+    }
+    println!("{} results: {times:.1?}", cx.read(|cx| shown.main.read(cx).found.len()));
 }

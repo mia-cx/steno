@@ -193,7 +193,7 @@ impl Studio {
                 channel(),
                 answers.clone(),
                 window,
-                crate::calls::Images::default(),
+                Default::default(),
             );
             let world = Real {
                 mac,

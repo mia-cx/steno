@@ -32,6 +32,8 @@ pub struct Page {
     pub is_late: bool,
     /// Everybody who said something, in the order in which they came.
     pub people: Vec<SpeakerId>,
+    /// The moment that the owner opens it at.
+    pub opens_at: Option<TurnId>,
 }
 
 /// An Artifact: a document or a whiteboard that the owner asked for.

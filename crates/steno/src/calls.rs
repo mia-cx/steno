@@ -46,7 +46,7 @@ use std::{
 use steno_core::{
     SAMPLE_RATE,
     call::{self, Phase, Status, Trouble},
-    transcript::{SpeakerId, Turn},
+    transcript::{SpeakerId, Turn, TurnId},
 };
 use steno_notes::Notes;
 use steno_redact::{Country, Kind as Detail, Redactor, Session};
@@ -445,6 +445,16 @@ impl<P: Parts> Calls<P> {
         }
     }
 
+    /// Shows a Call, at this moment when there is one.
+    fn open(&mut self, call: CallId, opens_at: Option<TurnId>) {
+        if self.desk.open(call) {
+            self.desk.shown.insert(call);
+            let page = Page { opens_at, ..self.desk.pages[&call].clone() };
+            self.desk.parts.show(Update::Page(call, Change::Opened(page.into())));
+            self.papers.find(call, &mut self.desk);
+        }
+    }
+
     fn wish(&mut self, wish: Wish, now: Duration) {
         match wish {
             Wish::Start(_) if self.leaves.is_some() => self.desk.gate.end(),
@@ -454,14 +464,8 @@ impl<P: Parts> Calls<P> {
                 self.tell(Input::Wish(wish), now);
             }
             Wish::Mute(_) | Wish::Reminded => self.tell(Input::Wish(wish), now),
-            Wish::Open(call) => {
-                if self.desk.open(call) {
-                    self.desk.shown.insert(call);
-                    let page = Box::new(self.desk.pages[&call].clone());
-                    self.desk.parts.show(Update::Page(call, Change::Opened(page)));
-                    self.papers.find(call, &mut self.desk);
-                }
-            }
+            Wish::Open(call) => self.open(call, None),
+            Wish::OpenAt(call, turn) => self.open(call, Some(turn)),
             Wish::Close(call) => {
                 self.papers.end_all(call, &mut self.desk);
                 self.desk.shown.remove(&call);
@@ -855,6 +859,7 @@ pub fn load(store: &Store, call: CallId) -> steno_store::Result<Page> {
         is_late: false,
         wants_notes: wants_notes && matches!(state, CallState::Complete(_)),
         people: Vec::new(),
+        opens_at: None,
         sources,
     };
     let people: Vec<SpeakerId> = page.turns().iter().map(|turn| turn.speaker).collect();

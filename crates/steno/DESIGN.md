@@ -7,6 +7,7 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The bar for Talk 
 - A sidebar of 205 points, and one page of at most 900 points wide. The window is 1020 by 780, and never smaller than 820 by 620.
 - A page is a list of sections, each with rows and a thin line between them. No cards.
 - Home is one list per day, with dictated texts and Calls together.
+- The search on Home shows what was found in the same list: each text, turn or line of the Notes with the words around the match, and the words in bold. A result in a Call opens it at that moment. The arrow keys go from the field through the results.
 - Models shows one table for one job. A model that can't do the job is left out. A model that doesn't fit this Mac stays, in grey and at the end.
 - The model in use is on top when a list opens. Rows never move while the list is open.
 - Whatever is deleted can be brought back with Undo, which floats over the page. Only Delete All and what Tab learned ask first, because those can't be undone.
