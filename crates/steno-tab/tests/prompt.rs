@@ -22,7 +22,6 @@ fn everything() -> PromptSettings {
         clipboard: true,
         recent: true,
         similar: true,
-        voice: true,
         about_me: "I usually type in English or Dutch.".into(),
     }
 }
@@ -37,7 +36,6 @@ fn builds_the_whole_prompt_in_order() {
         clipboard: "The app needs a stable name.",
         recent: recent.iter().collect(),
         similar: vec![&similar],
-        voice: "I usually write short, direct messages.",
     };
     let expected = "\
 I am typing the text at the end of this document on my computer.
@@ -64,10 +62,6 @@ Text:
 §re-adding the app
 Insertion:
 § fixed it here
-
-I have noticed that my writing typically looks like this:
-
-I usually write short, direct messages.
 
 I describe myself like this:
 
@@ -101,16 +95,15 @@ fn leaves_out_what_the_owner_turned_off() {
         clipboard: "CLIPBOARD",
         recent: vec![&recent],
         similar: vec![&similar],
-        voice: "VOICE",
     };
     let shown = |settings: &PromptSettings| {
         let text = prompt(settings, &context, "hello", "");
-        ["Safari", "SCREEN", "CLIPBOARD", "RECENT", "SIMILAR", "VOICE", "Dutch"].map(|part| text.contains(part))
+        ["Safari", "SCREEN", "CLIPBOARD", "RECENT", "SIMILAR", "Dutch"].map(|part| text.contains(part))
     };
-    assert_eq!(shown(&everything()), [true; 7]);
-    assert_eq!(shown(&PromptSettings::default()), [true, false, false, true, false, false, false]);
+    assert_eq!(shown(&everything()), [true; 6]);
+    assert_eq!(shown(&PromptSettings::default()), [true, false, false, true, false, false]);
     let nothing = PromptSettings { place: false, recent: false, ..PromptSettings::default() };
-    assert_eq!(shown(&nothing), [false; 7]);
+    assert_eq!(shown(&nothing), [false; 6]);
 }
 
 #[test]

@@ -190,7 +190,7 @@ mod tests {
             load(&mut state, Some(&store)).unwrap();
             let is_on = |switch| state.on.contains(&switch);
             assert!(
-                is_on(Switch::Mode(Mode::Tab)) && is_on(Switch::LearnTyping) && is_on(Switch::Read(Context::Voice))
+                is_on(Switch::Mode(Mode::Tab)) && is_on(Switch::LearnTyping) && is_on(Switch::Read(Context::Recent))
             );
             assert!(!state.app("com.apple.mail").unwrap().set[&AppSwitch::Suggest]);
             assert_eq!((state.about_me.as_str(), state.keep[&Kept::Writing]), ("I grow dahlias.", 7));

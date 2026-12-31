@@ -19,9 +19,12 @@ const CONTEXT_CHARACTERS: usize = 300;
 const LEAST_EVIDENCE: f64 = 2.0;
 /// How far the best word has to be ahead of the next one. Otherwise the model decides.
 const LEAST_LEAD: f64 = 0.25;
+/// How often a phrase has to be seen, and how much of all that ever followed it has to be this word.
+const PHRASE_EVIDENCE: f64 = 3.0;
+const PHRASE_SHARE: f64 = 0.7;
 const WEEK: Time = 7.0 * 24.0 * 60.0 * 60.0;
 
-/// Learns which word the owner writes after which, to finish the one that is half typed.
+/// Learns which word the owner writes after which, to finish the one that is half typed, or a phrase that they repeat.
 ///
 /// It keeps every learned word in the order it was written, and looks through all of them for each suggestion. Half a
 /// million words take 40 MB, a quarter of a second to learn and 1 to 25 ms to look through, so there is nothing to
@@ -124,10 +127,15 @@ impl WordModel {
         }
     }
 
-    /// The rest of a half-typed word, when the owner's own writing leaves little doubt. Counting is good at that and bad at
-    /// guessing the next word, so everything else is for the model (`docs/research/training-on-the-mac.md`).
+    /// How the text goes on, when the owner's own writing leaves little doubt: the rest of a half-typed word, or the next
+    /// word of a phrase that always goes the same way. Counting is good at that and bad at guessing any other next word, so
+    /// the rest is for the model (`docs/research/training-on-the-mac.md`).
     pub fn complete(&self, before: &str, place: &Place, now: Time) -> Option<String> {
         let before = tail(before, CONTEXT_CHARACTERS);
+        self.finish(before, place, now).or_else(|| self.next(before))
+    }
+
+    fn finish(&self, before: &str, place: &Place, now: Time) -> Option<String> {
         let rest = before.trim_end_matches(|character| is_word(character) || is_joiner(character));
         let half = Some(&before[rest.len()..]).filter(|half| !half.is_empty())?;
         let context: Vec<_> = tokens(rest).iter().map(|(_, token)| self.ids.get(&plain(token)).copied()).collect();
@@ -136,30 +144,27 @@ impl WordModel {
         (!ending.is_empty()).then_some(ending)
     }
 
-    /// The word after these, when almost nothing else ever came after the last `words` of them.
-    pub fn next(&self, before: &str, words: usize, share: f64, evidence: f64) -> Option<String> {
-        let before = tail(before, CONTEXT_CHARACTERS);
-        let context: Vec<_> = tokens(before).iter().map(|(_, token)| self.ids.get(&plain(token)).copied()).collect();
-        let context: Option<Vec<_>> = context[context.len().checked_sub(words)?..].iter().copied().collect();
-        let context = context?;
+    /// The next word, when almost nothing else ever came after the last two, as in "kind regards". With less certainty the
+    /// model guesses better.
+    fn next(&self, before: &str) -> Option<String> {
+        let tokens = tokens(before);
+        let [.., (_, first), (_, second)] = tokens[..] else { return None };
+        let id = |token| self.ids.get(&plain(token)).copied();
+        let last = [Some(id(first)?), Some(id(second)?)];
         let mut candidates = BTreeMap::<usize, f64>::new();
-        for end in words..self.written.len() {
-            let same = self.written[end - words..end]
-                .iter()
-                .map(|written| written.word)
-                .eq(context.iter().map(|word| Some(*word)));
-            if let (true, Some(word), Some(how)) = (same, self.written[end].word, self.written[end].how) {
+        for written in self.written.windows(3) {
+            if let (true, Some(word), Some(how)) =
+                ([written[0].word, written[1].word] == last, written[2].word, written[2].how)
+            {
                 *candidates.entry(word).or_default() += how.weight();
             }
         }
         let total: f64 = candidates.values().map(|evidence| evidence.max(0.0)).sum();
-        let (word, best) = candidates.into_iter().max_by(|left, right| left.1.total_cmp(&right.1))?;
-        if best < evidence || best < share * total {
-            return None;
-        }
+        let (word, evidence) = candidates.into_iter().max_by(|left, right| left.1.total_cmp(&right.1))?;
         let word = self.words[word].spelling();
         let is_glued = is_punctuation(word) || before.ends_with(char::is_whitespace);
-        Some(if is_glued { word.into() } else { format!(" {word}") })
+        let is_sure = evidence >= PHRASE_EVIDENCE && evidence >= PHRASE_SHARE * total;
+        is_sure.then(|| if is_glued { word.into() } else { format!(" {word}") })
     }
 
     /// Every word that it would finish. The first ones save the most letters, so "the" doesn't stand before the names and the

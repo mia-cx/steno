@@ -249,7 +249,6 @@ pub enum Context {
     Place,
     Clipboard,
     Recent,
-    Voice,
 }
 
 /// A kind of private text that is hidden before anything goes to a cloud model.

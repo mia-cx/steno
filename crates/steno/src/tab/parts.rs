@@ -146,7 +146,6 @@ impl Settings {
                 place: reads(Context::Place),
                 clipboard: reads(Context::Clipboard),
                 recent: reads(Context::Recent),
-                voice: reads(Context::Voice),
                 about_me: state.about_me.clone(),
                 // Nothing gives Tab these yet, so the window has no switches for them.
                 screen: false,

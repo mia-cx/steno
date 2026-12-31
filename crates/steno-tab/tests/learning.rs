@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use steno_tab::{By, Time};
-use steno_tab::{Edit, Ending, Episode, How, Learned, Passage, Place, WordModel, describe_voice, recent, similar};
+use steno_tab::{Edit, Ending, Episode, How, Learned, Passage, Place, WordModel, recent, similar};
 
 const HOUR: Time = 3_600.0;
 
@@ -24,18 +24,26 @@ fn model(passages: &[(How, &str, &str, &str)]) -> WordModel {
 }
 
 #[test]
-fn finishes_words_the_owner_repeats_and_guesses_no_other() {
+fn finishes_words_and_certain_phrases_and_guesses_no_other() {
     use How::*;
     let phrase = (Typed, "can you open a ", "pull request for this", "chat");
     let name = (Typed, "open ", "StenoTab", "chat");
     let accent = (Typed, "nog ", "één keer", "chat");
     let chinese = (Typed, "", "我们明天去公园。我用StenoTab", "chat");
     type Case<'a> = (&'a str, Vec<(How, &'a str, &'a str, &'a str)>, &'a str, Option<&'a str>);
-    let cases: [Case; 13] = [
+    let cases: [Case; 16] = [
         ("half a word", vec![phrase; 3], "can you open a pull req", Some("uest")),
         ("in another sentence", vec![phrase; 3], "that is my own req", Some("uest")),
-        ("a whole word", vec![phrase; 3], "can you open a pull", None),
-        ("after a space", vec![phrase; 3], "can you open a ", None),
+        ("the next word of a phrase", vec![phrase; 3], "please open a pull", Some(" request")),
+        ("after a space", vec![phrase; 3], "can you open a ", Some("pull")),
+        ("a phrase that came twice", vec![phrase; 2], "can you open a ", None),
+        ("one word before it isn't enough", vec![phrase; 3], "what a ", None),
+        (
+            "two ways to go on",
+            vec![phrase, phrase, phrase, (Typed, "open a ", "door", "chat"), (Typed, "open a ", "door", "chat")],
+            "open a ",
+            None,
+        ),
         ("capitals", vec![name; 3], "open steno", Some("Tab")),
         ("accents", vec![accent; 2], "nog ee", Some("n")),
         ("only once", vec![(Typed, "hi ", "oneoffname", "chat")], "hi one", None),
@@ -142,31 +150,6 @@ fn similar_examples_are_about_the_same_thing() {
     ];
     let vectors = passages.iter().map(|(passage, vector)| (passage, vector.as_slice()));
     assert_eq!(similar(vectors, &[0.95, 0.05, 0.0], &place("chat"), 0.0), [&passages[1].0]);
-}
-
-#[test]
-fn describes_how_the_owner_writes() {
-    let texts = [
-        "yeah that's fixed now",
-        "can you open the pullRequest?",
-        "i don't think that's right?",
-        "what's the llama.cpp status?",
-        "yep that's good",
-        "could you check OAuthToken?",
-        "i'll do that later",
-        "does SwiftUI still do this?",
-        "nah that's fine 🎉",
-        "can we ship it?",
-    ];
-    assert_eq!(describe_voice(texts[..9].iter().copied()), None, "too few texts");
-    assert_eq!(
-        describe_voice(texts).unwrap(),
-        "I usually write short, direct messages. I often start casual writing in lowercase. \
-         I use contractions frequently. I often ask direct questions. I sometimes use emoji. \
-         I use technical terms and identifier-style casing when they are relevant."
-    );
-    let formal = describe_voice(["Thank you for the report, I will read it tomorrow."; 10]).unwrap();
-    assert_eq!(formal, "I usually write concise, medium-length text.");
 }
 
 #[test]

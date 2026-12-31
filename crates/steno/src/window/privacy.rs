@@ -39,7 +39,6 @@ impl Main {
             (Read::Place, "Where I'm typing", "App, website and kind of text field"),
             (Read::Clipboard, "Clipboard", clipboard),
             (Read::Recent, "What I wrote recently", ""),
-            (Read::Voice, "How I write", "Sentence length, capitals and punctuation"),
         ];
         let kept = [
             (Kept::DictatedText, "Dictated text"),

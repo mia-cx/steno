@@ -15,7 +15,6 @@ const PLACE: &str = "Some additional context that may or may not be relevant to 
 const STARTER_EXAMPLES: &str = "Some examples of my writing:";
 const RECENT: &str = "I have recently written text like:";
 const SIMILAR: &str = "Other relevant examples of my writing are:";
-const VOICE: &str = "I have noticed that my writing typically looks like this:";
 const ABOUT_ME: &str = "I describe myself like this:";
 const PERSPECTIVE: &str = "I am not an assistant and won't explain more than what the conversation requires.";
 const SCREEN: &str = "Some text that is visible on the screen around where I am typing:";
@@ -27,13 +26,12 @@ const AFTER: &str = "What comes right after the part I am currently typing:";
 const CURRENT: &str = "The part of my writing I am currently typing:";
 
 /// Every line of ours that a model may repeat instead of continuing the text.
-pub(crate) const OWN_LINES: [&str; 17] = [
+pub(crate) const OWN_LINES: [&str; 16] = [
     OPENING,
     PLACE,
     STARTER_EXAMPLES,
     RECENT,
     SIMILAR,
-    VOICE,
     ABOUT_ME,
     PERSPECTIVE,
     SCREEN,
@@ -75,22 +73,13 @@ pub struct PromptSettings {
     pub clipboard: bool,
     pub recent: bool,
     pub similar: bool,
-    pub voice: bool,
     /// How the owner describes themself. Empty leaves it out.
     pub about_me: String,
 }
 
 impl Default for PromptSettings {
     fn default() -> Self {
-        Self {
-            place: true,
-            screen: false,
-            clipboard: false,
-            recent: true,
-            similar: false,
-            voice: false,
-            about_me: String::new(),
-        }
+        Self { place: true, screen: false, clipboard: false, recent: true, similar: false, about_me: String::new() }
     }
 }
 
@@ -104,8 +93,6 @@ pub struct Context<'a> {
     pub recent: Vec<&'a Passage>,
     /// From [`similar`](crate::similar).
     pub similar: Vec<&'a Passage>,
-    /// From [`describe_voice`](crate::describe_voice).
-    pub voice: &'a str,
 }
 
 /// Builds the prompt around the text before and after the cursor.
@@ -130,7 +117,6 @@ pub fn prompt(settings: &PromptSettings, context: &Context, before: &str, after:
         section(settings.recent && context.recent.is_empty(), STARTER_EXAMPLES, &starters),
         section(settings.recent, RECENT, &examples(&context.recent)),
         section(settings.similar, SIMILAR, &examples(&context.similar)),
-        section(settings.voice, VOICE, context.voice),
         section(true, ABOUT_ME, head(&settings.about_me, 2_000)),
         Some(PERSPECTIVE.into()),
         section(settings.screen, SCREEN, head(context.screen, 4_000)),

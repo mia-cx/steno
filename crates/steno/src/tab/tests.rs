@@ -530,16 +530,13 @@ fn after_writing(desk: &mut Desk) {
 #[test]
 fn every_kind_of_context_reaches_the_model_only_when_its_switch_is_on() {
     let set = |what, is_on| Action::Set(Switch::Read(what), is_on);
-    for (what, part) in [
-        (Read::Place, "in Notes"),
-        (Read::Clipboard, "tulips in the shed"),
-        (Read::Recent, "greenhouse"),
-        (Read::Voice, "in lowercase"),
-    ] {
+    for (what, part) in
+        [(Read::Place, "in Notes"), (Read::Clipboard, "tulips in the shed"), (Read::Recent, "greenhouse")]
+    {
         let prompt = |is_on: bool| {
             let mut desk = Desk::new();
             desk.fake().clipboard = Some("tulips in the shed".into());
-            for other in [Read::Place, Read::Clipboard, Read::Recent, Read::Voice] {
+            for other in [Read::Place, Read::Clipboard, Read::Recent] {
                 desk.set(set(other, is_on == (other == what)));
             }
             after_writing(&mut desk);

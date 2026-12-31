@@ -507,9 +507,7 @@ fn finishes_the_owners_own_word_and_leaves_the_rest_to_the_model() {
         place: focus("").place,
         at: 0.0,
     };
-    for _ in 0..3 {
-        tab.words.learn(&phrase);
-    }
+    (0..2).for_each(|_| tab.words.learn(&phrase));
     assert!(tab.read(focus("can you open a "), 1.0).ask.is_some(), "the first word after a space");
     assert!(tab.read(focus("can you open a pull"), 2.0).ask.is_some(), "a whole word");
     assert_eq!(tab.read(focus("can you open a pull req"), 3.0).ask, None);
@@ -520,6 +518,13 @@ fn finishes_the_owners_own_word_and_leaves_the_rest_to_the_model() {
     assert_eq!(tab.read(in_the_middle(" please"), 9.0).ask, None);
     assert_eq!(tab.suggestion(), Some("uest"));
     assert!(tab.read(in_the_middle("uest please"), 19.0).ask.is_some(), "the word is there already");
+
+    // Now that it came three times, it is a phrase.
+    tab.words.learn(&phrase);
+    assert_eq!(tab.read(focus("can you open a "), 29.0).ask, None);
+    assert_eq!(tab.suggestion(), Some("pull"));
+    assert_eq!(tab.take_all(29.1).unwrap().ask, None);
+    assert_eq!(tab.suggestion(), Some(" request"));
 }
 
 #[test]

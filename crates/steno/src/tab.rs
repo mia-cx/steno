@@ -25,15 +25,13 @@ use steno_mac::{Around, Destination, Insertion, Take};
 use steno_store::{Error, Store, Written};
 use steno_tab::{
     Context, Field, How, Kind, Learned, MAX_TOKENS, PAUSE, Passage, Place, Question, Step, Style, Tab, WordModel,
-    clean, describe_voice, prompt, recent,
+    clean, prompt, recent,
 };
 
 /// The question that only gets the model ready. Its answer goes nowhere.
 const READY: u64 = u64::MAX;
 /// How long the cursor has to stay in a field before the model gets ready for it.
 const STAYS: Duration = Duration::from_millis(150);
-/// The owner's style shows in this many of the latest texts.
-const LATEST: usize = 200;
 /// How many of the latest texts are in memory. More of them hardly change what is suggested.
 const MOST: usize = 5_000;
 /// An accepted text that is deleted within this many seconds was a mistake.
@@ -134,7 +132,6 @@ pub struct Tabs<P: Parts> {
 #[derive(Default)]
 struct Preface {
     recent: Vec<Passage>,
-    voice: String,
 }
 
 /// A text on its way into a field.
@@ -486,15 +483,12 @@ impl<P: Parts> Tabs<P> {
         let time = self.parts.time();
         let preface = self.preface.get_or_insert_with(|| {
             let recent = if settings.recent { recent(&self.passages, place, time) } else { Vec::new() };
-            let latest = self.passages.iter().rev().take(LATEST).map(|passage| passage.text.as_str());
-            let voice = settings.voice.then(|| describe_voice(latest)).flatten().unwrap_or_default();
-            Preface { recent: recent.into_iter().cloned().collect(), voice }
+            Preface { recent: recent.into_iter().cloned().collect() }
         });
         let context = Context {
             place: place.clone(),
             clipboard: &clipboard,
             recent: preface.recent.iter().collect(),
-            voice: &preface.voice,
             ..Context::default()
         };
         prompt(&settings, &context, before, after)
