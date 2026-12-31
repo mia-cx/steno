@@ -4,7 +4,7 @@ use crate::{
     Running, demo, look,
     made_up::{Hands, has_focus, is_control},
     search::Search,
-    state::{Action, Entry, Kind, Pairs, Shown, State, Steno, Switch},
+    state::{Action, Entry, Kind, OldWriting, Pairs, Shown, State, Steno, Switch},
 };
 use gpui_kit::{App, AppContext, Entity, Role, TestAppContext, WindowOptions, open_window, px, test::TestWindowExt};
 use std::{
@@ -270,4 +270,27 @@ fn a_letter_in_a_search_through_a_year(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     println!("{} results: {times:.1?}", cx.read(|cx| shown.main.read(cx).found.len()));
+}
+
+#[gpui_kit::test]
+fn writing_from_stenotab_is_one_button_and_only_there_with_stenotab(cx: &mut TestAppContext) {
+    let name = "Bring over your writing from StenoTab";
+    let has_offer = |shown: &Screen, cx: &mut TestAppContext| {
+        shown.elements(cx).iter().any(|element| element.label().is_some_and(|label| label.contains("StenoTab")))
+    };
+    let shown = screen(demo::state(), cx);
+    shown.tab_to("Setup", cx);
+    shown.press("enter", cx);
+    assert!(!has_offer(&shown, cx));
+    cx.update(|cx| {
+        shown.state.update(cx, |state, cx| {
+            state.old_writing = Some(OldWriting::Waits(2));
+            cx.notify();
+        })
+    });
+    shown.tab_to(name, cx);
+    shown.press("space", cx);
+    assert_eq!(shown.state(cx).old_writing, Some(OldWriting::Running));
+    let button = shown.elements(cx).into_iter().find(|element| element.label() == Some(name));
+    assert_eq!(button.unwrap().disabled(), Some(true));
 }

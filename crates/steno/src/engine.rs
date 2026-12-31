@@ -19,8 +19,8 @@ use crate::{
     calls::{self, CALL, TextModel},
     models::{self, Package},
     state::{
-        Action, AppRule, AppSwitch, CallApp, Deleted, Detail, Entry, Export, Kind, Mode, ModelTrouble, Now, Pairs,
-        Permission, Service, State, Switch, Trouble,
+        Action, AppRule, AppSwitch, CallApp, Deleted, Detail, Entry, Export, Kept, Kind, Mode, ModelTrouble, Now,
+        OldWriting, Pairs, Permission, Service, State, Switch, Trouble,
     },
     tab,
 };
@@ -47,7 +47,7 @@ use steno_mac::{
     permissions::{AppSound, Control, Microphone, Permissions},
 };
 use steno_redact::Kind as Hidden;
-use steno_store::{Audio, CallId, Dictation, DictationId, Error, KeyStore, Recorder, Store};
+use steno_store::{Audio, CallId, Dictation, DictationId, Error, KeyStore, Recorder, Store, Written};
 
 /// A longer gap in the sound is this long for the models, and as long as it was in the recording.
 const GAP: u64 = SAMPLE_RATE as u64;
@@ -145,6 +145,10 @@ pub enum Input {
     /// The Engine of Calls has finished.
     CallsLeft,
     Tab(tab::Update),
+    /// How many texts StenoTab has that Steno never looked at.
+    OldWritingFound(usize),
+    /// What the owner wrote with StenoTab, and the number of the last of it.
+    OldWriting(steno_store::Result<(i64, Vec<Written>)>),
     /// The open apps that a Call can hear changed.
     CallApps(Vec<CallApp>),
     /// With how many recordings it had to leave out, because they are damaged.
@@ -229,6 +233,8 @@ struct Row {
     cleans: bool,
 }
 
+/// The number of the last text of StenoTab that Steno looked at.
+const OLD_WRITING: &str = "writing from StenoTab";
 const INCOMPLETE: &str = "texts that miss a part";
 /// The same from before it was counted how many words were heard: only the numbers of the dictations.
 const INCOMPLETE_ONCE: &str = "incomplete dictations";
@@ -454,6 +460,17 @@ impl<W: World> Engine<W> {
             Input::CallNotStarted(error) => self.tell(self.recording_failed(&error), now),
             Input::CallNeedsMemory(needs) => self.world.tell_tabs(tab::Input::CallNeedsMemory(needs)),
             Input::Tab(update) => self.hear_tab(update),
+            Input::OldWritingFound(count) => {
+                self.state.old_writing = (count > 0).then_some(OldWriting::Waits(count));
+                self.is_changed = true;
+            }
+            Input::OldWriting(Ok((last, texts))) => self.world.tell_tabs(tab::Input::BringOver(texts, last)),
+            Input::OldWriting(Err(error)) => {
+                self.folders.log.write(&format!("nothing came over from StenoTab: {error}"));
+                let is_key = matches!(error, Error::KeyLocked(_) | Error::KeyMissing | Error::KeyWrong);
+                self.state.old_writing = Some(if is_key { OldWriting::NoKey } else { OldWriting::Failed });
+                self.is_changed = true;
+            }
             Input::CallUnsaved(call) => self.world.show(Update::Unsaved(call)),
             Input::CallsLeft => self.has_calls = false,
             Input::CallApps(apps) => {
@@ -924,6 +941,11 @@ impl<W: World> Engine<W> {
                 self.world.tell_tabs(tab::Input::Forget);
                 // Something that reads the store now can keep the deleted text in its log. This empties that.
                 self.clear_at = now + AGAIN;
+                self.offer_old_writing_again();
+            }
+            Action::BringOver if self.state.old_writing != Some(OldWriting::Running) => {
+                self.state.old_writing = Some(OldWriting::Running);
+                self.world.read_stenotab(self.keeps_writing_since());
             }
             Action::Set(Switch::LaunchAtLogin, is_on) => self.world.launch_at_login(*is_on),
             _ => {}
@@ -1004,6 +1026,7 @@ impl<W: World> Engine<W> {
             let settings = tab::Settings::of(&self.state, &self.folders.models);
             self.tab_settings = Some(settings.clone());
             self.world.start_tabs(store, settings);
+            self.look_for_old_writing();
         }
         if self.agent_settings.is_none()
             && let Some(store) = for_agents
@@ -1016,6 +1039,29 @@ impl<W: World> Engine<W> {
         self.delete(discarded);
         self.look_at_size();
         if is_alone { Ok(()) } else { Err(Error::InUse) }
+    }
+
+    /// Whatever is older would go again at once.
+    fn keeps_writing_since(&self) -> SystemTime {
+        let days = self.state.keep.get(&Kept::Writing).copied().filter(|days| *days > 0);
+        let since = days.and_then(|days| SystemTime::now().checked_sub(DAY * u32::from(days)));
+        since.unwrap_or(SystemTime::UNIX_EPOCH)
+    }
+
+    /// Offers what StenoTab wrote since the last time that something came over.
+    fn look_for_old_writing(&mut self) {
+        let after = self.store.as_ref().and_then(|store| store.setting(OLD_WRITING).ok()?).unwrap_or_default();
+        self.world.look_for_stenotab(self.keeps_writing_since(), after);
+    }
+
+    /// Tab starts afresh, so the owner can also bring everything over once more.
+    fn offer_old_writing_again(&mut self) {
+        if let Some(store) = &self.store {
+            let _ = store.set_setting(OLD_WRITING, &0);
+        }
+        if self.state.old_writing != Some(OldWriting::Running) {
+            self.look_for_old_writing();
+        }
     }
 
     /// Remembers what an earlier version knew of texts that miss a part.
@@ -1135,6 +1181,17 @@ impl<W: World> Engine<W> {
             tab::Update::Doing(now) => drop(self.state.modes.insert(Mode::Tab, now)),
             tab::Update::Learned(count) => self.state.learned = count,
             tab::Update::ClipboardClosed(is_closed) => self.state.is_clipboard_closed = is_closed,
+            tab::Update::BroughtOver(Ok(count), last) => {
+                self.state.old_writing = Some(OldWriting::Done(count));
+                // Without this it is only offered again, and then nothing comes twice.
+                if let Some(Err(error)) = self.store.as_ref().map(|store| store.set_setting(OLD_WRITING, &last)) {
+                    self.store_failed(&error);
+                }
+            }
+            tab::Update::BroughtOver(Err(error), _) => {
+                self.state.old_writing = Some(OldWriting::Failed);
+                self.store_failed(&error);
+            }
             tab::Update::NotDeleted(error) => self.store_failed(&error),
         }
     }
@@ -1239,6 +1296,7 @@ impl<W: World> Engine<W> {
                     self.delete(all);
                     self.delete_calls(calls);
                     self.world.tell_tabs(tab::Input::Forget);
+                    self.offer_old_writing_again();
                 }
                 Err(error) => {
                     self.store_failed(&error);

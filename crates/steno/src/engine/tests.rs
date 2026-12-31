@@ -66,6 +66,10 @@ struct Fake {
     known_keys: Vec<bool>,
     /// Steno would open again after a crash.
     is_guarded: bool,
+    /// The numbers of what the owner wrote with StenoTab.
+    stenotab: Vec<i64>,
+    /// How often somebody read it, which asks the owner.
+    stenotab_reads: usize,
     state: State,
     bars: Vec<Option<Bar>>,
     keys: (bool, bool),
@@ -242,6 +246,15 @@ impl World for Fake {
         self.tabs.push(input);
     }
 
+    fn look_for_stenotab(&mut self, _: SystemTime, after: i64) {
+        let count = self.stenotab.iter().filter(|number| **number > after).count();
+        self.answers.push_back(Input::OldWritingFound(count));
+    }
+
+    fn read_stenotab(&mut self, _: SystemTime) {
+        self.stenotab_reads += 1;
+    }
+
     fn start_agents(&mut self, _: Store, settings: agents::Settings) {
         self.agent_settings = Some(settings);
     }
@@ -291,6 +304,8 @@ struct Desk {
     keys: Arc<Keys>,
     /// The app dies after hearing this many more things.
     dies_after: Option<usize>,
+    /// The numbers of what the owner wrote with StenoTab.
+    stenotab: Vec<i64>,
 }
 
 impl Desk {
@@ -298,7 +313,7 @@ impl Desk {
         let folder = tempfile::tempdir().unwrap();
         let keys = Arc::new(Keys::new(folder.path().join("keys")));
         let store = folder.path().join("store");
-        Self { engine: None, now: Duration::from_secs(1), folder, store, keys, dies_after: None }
+        Self { engine: None, now: Duration::from_secs(1), folder, store, keys, dies_after: None, stenotab: Vec::new() }
     }
 
     /// Both models are there, and Steno runs.
@@ -353,6 +368,8 @@ impl Desk {
             asks: None,
             known_keys: Vec::new(),
             is_guarded: false,
+            stenotab: self.stenotab.clone(),
+            stenotab_reads: 0,
             state: State::default(),
             bars: Vec::new(),
             keys: (false, false),
@@ -1607,4 +1624,51 @@ fn what_tab_learned_goes_after_its_days_or_at_once() {
     assert_eq!((desk.state().learned, desk.state().trouble), (3, None));
     desk.send(Input::Tab(tab::Update::NotDeleted(steno_store::Error::DiskFull)));
     assert!(desk.state().trouble.is_some());
+}
+
+#[test]
+fn writing_from_stenotab_comes_over_after_a_click_and_is_offered_once() {
+    let mut desk = Desk::empty();
+    desk.get_models();
+    desk.start();
+    assert_eq!(desk.state().old_writing, None, "without StenoTab there is nothing to say");
+
+    desk.stenotab = vec![3, 5];
+    desk.restart();
+    assert_eq!((desk.state().old_writing, desk.world().stenotab_reads), (Some(OldWriting::Waits(2)), 0));
+    desk.act(Action::BringOver);
+    desk.act(Action::BringOver);
+    assert_eq!((desk.state().old_writing, desk.world().stenotab_reads), (Some(OldWriting::Running), 1));
+
+    // The owner says no when macOS asks, and may think again.
+    desk.send(Input::OldWriting(Err(Error::KeyLocked("no".into()))));
+    assert_eq!(desk.state().old_writing, Some(OldWriting::NoKey));
+    assert!(desk.state().trouble.is_none() && desk.bar().is_none());
+    assert!(!desk.world().tabs.iter().any(|input| matches!(input, tab::Input::BringOver(..))));
+    desk.act(Action::BringOver);
+    desk.send(Input::OldWriting(Err(Error::Damaged)));
+    assert_eq!(desk.state().old_writing, Some(OldWriting::Failed));
+
+    // Steno stops before Tab has it.
+    desk.act(Action::BringOver);
+    desk.restart();
+    assert_eq!(desk.state().old_writing, Some(OldWriting::Waits(2)));
+    desk.act(Action::BringOver);
+    desk.send(Input::OldWriting(Ok((5, Vec::new()))));
+    assert!(matches!(desk.world().tabs.last(), Some(tab::Input::BringOver(_, 5))));
+    assert_eq!(desk.state().old_writing, Some(OldWriting::Running), "Tab hasn't kept it yet");
+    desk.send(Input::Tab(tab::Update::BroughtOver(Ok(2), 5)));
+    assert_eq!(desk.state().old_writing, Some(OldWriting::Done(2)));
+
+    desk.restart();
+    assert_eq!(desk.state().old_writing, None);
+    desk.stenotab.push(8);
+    desk.restart();
+    assert_eq!(desk.state().old_writing, Some(OldWriting::Waits(1)), "only what is new");
+    for action in [Action::ForgetWriting, Action::DeleteEverything] {
+        desk.act(Action::BringOver);
+        desk.send(Input::Tab(tab::Update::BroughtOver(Ok(1), 8)));
+        desk.act(action);
+        assert_eq!(desk.state().old_writing, Some(OldWriting::Waits(3)), "Tab knows nothing of it any more");
+    }
 }

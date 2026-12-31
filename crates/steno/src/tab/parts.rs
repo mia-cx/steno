@@ -167,6 +167,8 @@ pub enum Update {
     Learned(usize),
     /// Whether macOS keeps the clipboard from Tab.
     ClipboardClosed(bool),
+    /// How many texts of StenoTab are new here, and the number of the last one that it had.
+    BroughtOver(Result<usize, Error>, i64),
     /// The owner deleted what Tab learned, and it is still there.
     NotDeleted(Error),
 }

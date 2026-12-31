@@ -98,6 +98,10 @@ impl World for Real {
 
     fn tell_tabs(&mut self, _: crate::tab::Input) {}
 
+    fn look_for_stenotab(&mut self, _: SystemTime, _: i64) {}
+
+    fn read_stenotab(&mut self, _: SystemTime) {}
+
     fn start_agents(&mut self, _: Store, _: crate::agents::Settings) {}
 
     fn tell_agents(&mut self, _: crate::agents::Settings) {}
@@ -187,7 +191,7 @@ impl Studio {
         let keys = Arc::new(Keys::new(folder.path().join("keys")));
         let engine = thread::spawn(move || {
             let mac = Mac::new(
-                Paths { helper, models, log: "/dev/null".into() },
+                Paths { helper, models, log: "/dev/null".into(), stenotab: None },
                 0,
                 Arc::default(),
                 channel(),

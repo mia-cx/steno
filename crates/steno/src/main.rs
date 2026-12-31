@@ -46,7 +46,7 @@ use std::{
     time::Duration,
 };
 use steno_mac::{Press, Shortcut, Shortcuts, permissions::Permissions};
-use steno_store::{CallId, PasswordStore};
+use steno_store::{CallId, PasswordStore, StenoTabKey};
 use window::{Main, Page};
 
 actions!(steno, [Quit, OpenSettings, CloseWindow, Hide]);
@@ -251,8 +251,13 @@ fn real(again: u32, cx: &mut App) -> Steno {
     let gate = Arc::new(calls::Gate::default());
     let folder = std::env::home_dir().unwrap_or_default().join("Library/Application Support/Steno");
     let keys: engine::Keys = Arc::new(PasswordStore);
+    let stenotab = folder.with_file_name("StenoTab/Personalization/personalization.sqlite");
+    // A script that drives Steno never gets to what the owner wrote.
+    let stenotab = (!is_driven()).then(|| (stenotab, Arc::new(StenoTabKey) as engine::Keys));
     #[cfg(feature = "driver")]
-    let (folder, keys) = trial::place().unwrap_or((folder, keys));
+    let (stenotab, folder, keys) = trial::place()
+        .map(|(folder, keys)| (Some((folder.with_file_name("stenotab.sqlite"), keys.clone())), folder, keys))
+        .unwrap_or((stenotab, folder, keys));
     let models = std::env::var_os("STENO_MODELS").map_or_else(|| folder.join("models"), PathBuf::from);
     let (inbox, input) = channel();
     let (window, mut updates) = mpsc::unbounded();
@@ -270,7 +275,7 @@ fn real(again: u32, cx: &mut App) -> Steno {
         let log = folder.join("steno.log");
         let folders = Folders { log: Log::to(log.clone()), store: folder, models: models.clone() };
         let world = Mac::new(
-            Paths { helper: helper("steno-speech-helper"), models, log },
+            Paths { helper: helper("steno-speech-helper"), models, log, stenotab },
             again,
             for_engine,
             tabs,
