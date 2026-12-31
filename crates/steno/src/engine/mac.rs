@@ -1,5 +1,5 @@
 //! The real microphone, models and apps.
-use super::{Chore, Input, Log, Progress, Update, World, speech::Speech};
+use super::{Chore, Input, Keys, Log, Progress, Update, World, speech::Speech};
 use crate::{
     agents::{self, Agents},
     calls::{
@@ -27,7 +27,7 @@ use std::{
         mpsc::{Receiver, Sender, channel},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use steno_core::{
     clean::INSTRUCTIONS,
@@ -41,7 +41,7 @@ use steno_mac::{
     permissions::{self, AppSound, Microphone, Pane, Permissions},
 };
 use steno_speech::{Helper, download};
-use steno_store::{CallId, Store};
+use steno_store::{CallId, StenoTab, Store};
 
 /// Apple's model falls asleep about 5 seconds after it did something.
 const AWAKE: Duration = Duration::from_secs(3);
@@ -85,6 +85,7 @@ pub struct Mac {
     search: Search,
     agents: Option<Agents>,
     log: PathBuf,
+    stenotab: Option<(StenoTab, Keys)>,
     guard: Option<Guard>,
     /// `None` until a Call or Tab needs a text model.
     texts: Option<Arc<Texts>>,
@@ -100,11 +101,13 @@ pub struct Paths {
     /// The folder with the models.
     pub models: PathBuf,
     pub log: PathBuf,
+    /// StenoTab's database, and where its key is. `None` when Steno may not look there.
+    pub stenotab: Option<(PathBuf, Keys)>,
 }
 
 impl Mac {
     pub fn new(
-        Paths { helper, models, log }: Paths,
+        Paths { helper, models, log, stenotab }: Paths,
         again: u32,
         gate: Arc<Gate>,
         tabs: (Sender<tab::Input>, Receiver<tab::Input>),
@@ -132,6 +135,7 @@ impl Mac {
             search,
             agents: None,
             log,
+            stenotab: stenotab.map(|(database, keys)| (StenoTab::new(database), keys)),
             guard: None,
             texts: None,
             again,
@@ -479,6 +483,25 @@ impl World for Mac {
 
     fn tell_tabs(&mut self, input: tab::Input) {
         let _ = self.tabs.send(input);
+    }
+
+    fn look_for_stenotab(&mut self, since: SystemTime, after: i64) {
+        let Some((stenotab, _)) = self.stenotab.clone() else { return };
+        let log = Log::to(self.log.clone());
+        self.later(Box::new(move || match stenotab.count(since, after) {
+            Ok((count, _)) => Some(Input::OldWritingFound(count)),
+            Err(error) => {
+                log.write(&format!("the history of StenoTab can't be counted: {error}"));
+                None
+            }
+        }));
+    }
+
+    fn read_stenotab(&mut self, import: u64, since: SystemTime) {
+        let Some((stenotab, keys)) = self.stenotab.clone() else { return };
+        let inbox = self.inbox.clone();
+        // On a thread of its own, or a question of macOS that nobody answers would hold up all other chores.
+        thread::spawn(move || drop(inbox.send(Input::OldWriting(import, stenotab.read(&*keys, since)))));
     }
 
     fn start_agents(&mut self, store: Store, settings: agents::Settings) {

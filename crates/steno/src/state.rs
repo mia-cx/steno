@@ -60,6 +60,8 @@ pub struct State {
     pub about_me: String,
     /// How many pieces of their writing Tab remembers.
     pub learned: usize,
+    /// What the owner wrote with StenoTab. `None` when there is nothing to bring over.
+    pub old_writing: Option<OldWriting>,
     /// macOS would ask before every look at the clipboard, so Tab leaves it alone.
     pub is_clipboard_closed: bool,
     pub call_folder: Option<PathBuf>,
@@ -122,6 +124,19 @@ impl TalkKey {
 pub enum Service {
     ClaudeCode,
     Codex,
+}
+
+/// How far the owner's writing from StenoTab is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OldWriting {
+    /// StenoTab has this many texts at most that Steno doesn't.
+    Waits(usize),
+    Running,
+    /// This many are new here.
+    Done(usize),
+    /// The owner said no when macOS asked them about StenoTab's key, or it is gone.
+    NoKey,
+    Failed,
 }
 
 /// How the last export went.
@@ -329,6 +344,8 @@ pub enum Action {
     SetAboutMe(String),
     /// Deletes everything that Tab learned.
     ForgetWriting,
+    /// Learns from what the owner wrote with StenoTab.
+    BringOver,
     SetCallFolder(Option<PathBuf>),
     /// How many days to keep something. 0 is forever.
     Keep(Kept, u16),
@@ -548,6 +565,7 @@ impl State {
             | Action::Export(..)
             | Action::Allow(_)
             | Action::ForgetWriting
+            | Action::BringOver
             | Action::TryAgain => {}
         }
     }

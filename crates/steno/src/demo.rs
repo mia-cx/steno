@@ -108,6 +108,7 @@ pub fn state() -> State {
         CleanUp,
         RemindInCall,
         LearnSuggestions,
+        LearnTyping,
         OtherApps(AppSwitch::Suggest),
         OtherApps(AppSwitch::CleanUp),
         Read(Context::Place),
@@ -170,6 +171,7 @@ pub fn first_start() -> State {
     let mut state = new_installation(24);
     state.downloading.insert(Package::Speech, 0.4);
     state.globe_use = Some(GlobeUse::InputSource);
+    state.old_writing = Some(OldWriting::Waits(1_204));
     state
 }
 
@@ -205,9 +207,23 @@ pub fn answer(state: &Entity<State>, shown: &Entity<Shown>, action: Action, cx: 
         if let Action::Allow(permission) = action {
             state.granted.insert(permission);
         }
+        if let Action::BringOver = action {
+            state.old_writing = Some(OldWriting::Running);
+        }
         state.apply(action.clone());
         cx.notify();
     });
+    if let Action::BringOver = action {
+        let state = state.downgrade();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = state.update(cx, |state, cx| {
+                state.old_writing = Some(OldWriting::Done(980));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     if let Action::Download(package) = action {
         let state = state.downgrade();
         cx.spawn(async move |cx| {
