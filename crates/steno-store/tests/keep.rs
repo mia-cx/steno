@@ -86,3 +86,33 @@ fn the_owner_can_keep_everything() {
     assert!(audio.iter().all(|audio| store.listen(*audio).unwrap().is_some()));
     assert_eq!(store.dictations(10).unwrap().len(), 1);
 }
+
+#[test]
+fn what_tab_learned_comes_in_the_order_that_it_was_written_and_only_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap();
+    store.add_learned(day(5), &"mine").unwrap();
+    let old = [(day(1), "first"), (day(9), "last"), (day(1), "beside it"), (day(1), "first")];
+    assert_eq!(store.add_all_learned(old).unwrap(), 3);
+    assert_eq!(store.add_all_learned(old).unwrap(), 0);
+    let texts = |most| -> Vec<String> { store.last_learned(most).unwrap().into_iter().map(|(_, text)| text).collect() };
+    assert_eq!(texts(9), ["first", "beside it", "mine", "last"]);
+    assert_eq!(texts(2), ["mine", "last"]);
+}
+
+/// The third one can't be written down.
+struct Breaks(u8);
+
+impl serde::Serialize for Breaks {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if self.0 == 3 { Err(serde::ser::Error::custom("broken")) } else { to.serialize_u8(self.0) }
+    }
+}
+
+#[test]
+fn stopping_halfway_leaves_nothing_of_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = Store::open(folder.path(), &Keys(folder.path().join("keys"))).unwrap();
+    assert!(store.add_all_learned((1..=4).map(|n| (day(n.into()), Breaks(n)))).is_err());
+    assert_eq!(store.count_learned().unwrap(), 0);
+}

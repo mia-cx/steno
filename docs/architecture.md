@@ -8,7 +8,7 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 | --- | --- | --- |
 | `steno-core` | Transcripts, word lists, clean-up rules, turns, the flow of Talk and Call. No I/O. | everywhere, iPhone too |
 | `steno-redact` | Finds and hides private details before text goes to a cloud model, and puts them back. | everywhere |
-| `steno-store` | The encrypted database, settings, how long things are kept, Markdown files of Calls. | everywhere |
+| `steno-store` | The encrypted database, settings, how long things are kept, Markdown files of Calls. Also reads StenoTab's history. | everywhere |
 | `steno-text` | Text models: llama servers, cloud APIs and Harnesses. | everywhere |
 | `steno-tab` | What Tab suggests, from the text around the cursor to a cleaned suggestion. No I/O. | everywhere |
 | `steno-notes` | What a text model sees of a Call, and what its answers change in the Notes, drafts and whiteboards. No I/O and no clock. | everywhere |
@@ -91,6 +91,7 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 - With "Suggestions I accept", Tab keeps an accepted text once it is certainly in the field and still there five seconds later, or when the owner leaves the field before that. With it go at most 200 characters before it from the same line.
 - With "Everything I type", Tab keeps what the owner typed, with at most 200 characters before it from the same line. It never keeps the rest of the field, because that can be from anybody. In a field with an uncertain write it learns nothing any more.
 - What Tab learned in an app that is turned off now stays in the store, and nothing uses it.
+- StenoTab's files are only ever copied, and Steno opens the copy, because opening a SQLite database can change it. Counting its texts needs no key. Steno asks for the key only after the owner clicks Bring Over. What comes over is what the owner typed or accepted, under the same limits as what Tab learns itself.
 - A store that exists but whose key is missing or wrong stays untouched. A new key is made only for a new store.
 
 ## Building

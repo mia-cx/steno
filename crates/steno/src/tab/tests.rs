@@ -5,6 +5,7 @@ use crate::state::{Action, AppSwitch, Context as Read, Mode, Server, Switch};
 use core::prelude::v1::test;
 use std::sync::Arc;
 use steno_mac::{Refusal, Take};
+use steno_store::Part;
 
 fn away() -> Paper {
     Paper { id: "elsewhere".into(), ..Paper::default() }
@@ -38,7 +39,6 @@ fn only_what_was_surely_written_is_learned() {
         (Insertion::Refused(Refusal::KeysHeld), false, true),
     ] {
         let mut desk = Desk::new();
-        desk.set(Action::Set(Switch::LearnTyping, true));
         desk.types("This is a");
         desk.fake().result = result;
         desk.press(Take::Word);
@@ -400,7 +400,6 @@ fn a_key_behind_something_that_hangs_waits_only_for_a_moment() {
 #[test]
 fn a_field_that_turns_into_one_for_a_password_is_left() {
     let mut desk = Desk::new();
-    desk.set(Action::Set(Switch::LearnTyping, true));
     desk.types("This is a");
     assert!(desk.fake().shown.is_some());
     let asked = desk.fake().asked.len();
@@ -419,7 +418,7 @@ fn a_field_that_turns_into_one_for_a_password_is_left() {
 #[test]
 fn a_change_of_the_settings_ends_everything_that_is_open() {
     let changes = [
-        Action::Set(Switch::LearnTyping, true),
+        Action::Set(Switch::LearnTyping, false),
         Action::Set(Switch::Read(Read::Place), false),
         Action::SetApp("com.apple.mail".into(), AppSwitch::Suggest, false),
         Action::Set(Switch::Mode(Mode::Tab), false),
@@ -496,7 +495,6 @@ fn a_question_dies_when_a_password_field_gets_the_cursor() {
 #[test]
 fn an_app_that_is_turned_off_leaves_nothing_behind() {
     let mut desk = Desk::new();
-    desk.set(Action::Set(Switch::LearnTyping, true));
     desk.types("This is mine");
     desk.set(Action::SetApp("com.apple.Notes".into(), AppSwitch::Suggest, false));
     desk.wait(5_000);
@@ -520,7 +518,6 @@ fn other_apps_follow_the_switch_for_all_of_them() {
 
 /// Writes enough to be an example and to show a style, and starts in the next field.
 fn after_writing(desk: &mut Desk) {
-    desk.set(Action::Set(Switch::LearnTyping, true));
     for number in 0..10 {
         desk.goes_to(Paper { id: format!("paper {number}"), ..Paper::default() });
         desk.types(&format!("we meet at the greenhouse on day {number}"));
@@ -600,6 +597,7 @@ fn tab_learns_from_what_the_owner_allows() {
 #[test]
 fn an_accepted_text_is_kept_when_it_stays_and_with_one_line_before_it() {
     let line = |desk: &mut Desk| {
+        desk.set(Action::Set(Switch::LearnTyping, false));
         desk.types("somebody else's line\nThis is a");
         desk.press(Take::Word);
     };
@@ -639,7 +637,6 @@ fn an_accepted_text_is_kept_when_it_stays_and_with_one_line_before_it() {
 #[test]
 fn an_undone_suggestion_isnt_kept_as_typed() {
     let mut desk = Desk::new();
-    desk.set(Action::Set(Switch::LearnTyping, true));
     desk.types("This is a");
     desk.press(Take::Word);
     desk.goes_to(Paper { id: "1".into(), before: "This is a".into(), ..away() });
@@ -1094,4 +1091,73 @@ fn nothing_happens_that_the_owner_didnt_want() {
     }
     println!("{landed} landed, {given} went back to the app, {undone} undone, {kept:?} kept");
     assert!(landed > 150 && given > 200 && undone > 20 && kept[0] > 20 && kept[1] > 50);
+}
+
+/// A text from StenoTab, written in this app. The owner typed it, or else they accepted it.
+fn old(app: &str, text: &str, is_typed: bool, at: u64) -> Written {
+    let at = moment(1_700_000_000. + at as f64);
+    let part = Part { before: format!("somebody else\n{}", "x".repeat(300)), text: text.into(), at };
+    Written { at, app: Some(app.into()), website: None, kind: Some("email".into()), is_typed, parts: vec![part] }
+}
+
+#[test]
+fn only_what_steno_may_keep_comes_over_from_stenotab() {
+    let mut desk = Desk::new();
+    after_writing(&mut desk);
+    let (mine, known) = (desk.learned(), desk.tabs.passages.len());
+    desk.set(Action::SetApp("com.apple.mail".into(), AppSwitch::Suggest, false));
+    let all = || {
+        let nowhere = Written { app: None, ..old("", "nowhere", true, 1) };
+        let empty = Written { parts: Vec::new(), ..old("com.apple.Notes", "", true, 1) };
+        let texts = [
+            old("com.apple.Notes", "greenhouse", true, 2),
+            old("com.apple.mail", "in an app that is turned off", true, 3),
+            old("com.apple.Notes", " tomatoes", false, 1),
+        ];
+        texts.into_iter().chain([nowhere, empty]).collect::<Vec<_>>()
+    };
+    let bring = |desk: &mut Desk| {
+        desk.fake().answers.push_back(Input::BringOver(all(), 7));
+        desk.settle();
+        desk.fake().updates.iter().rev().find_map(|update| match update {
+            Update::BroughtOver(result, import) => Some((*result.as_ref().unwrap(), *import)),
+            _ => None,
+        })
+    };
+    assert_eq!(bring(&mut desk), Some((2, 7)));
+    let learned = desk.learned();
+    assert_eq!(learned.len(), mine.len() + 2);
+    let shown = format!("{learned:?}");
+    assert!(shown.contains("greenhouse") && !shown.contains("somebody else") && !shown.contains("turned off"));
+    assert!(!shown.contains(&"x".repeat(201)) && shown.contains(&"x".repeat(200)));
+    // It is older than what the owner wrote here, and Tab uses it at once.
+    let old: Vec<_> = desk.tabs.passages.iter().map(|passage| passage.text.as_str()).take(2).collect();
+    assert_eq!((old, desk.tabs.passages.len()), (vec![" tomatoes", "greenhouse"], known + 2));
+    assert_eq!(desk.tabs.passages[0].place.kind, Kind::Email);
+
+    assert_eq!(bring(&mut desk), Some((0, 7)), "nothing comes twice");
+    assert_eq!(desk.learned(), learned);
+    desk.fake().answers.push_back(Input::Forget);
+    desk.settle();
+    assert_eq!((desk.learned(), desk.tabs.passages.len()), (vec![], 0));
+}
+
+/// It is there for later, and nothing is read of it before Tab may work.
+#[test]
+fn writing_from_stenotab_also_comes_over_while_stenotab_runs() {
+    let mut desk = Desk::new();
+    desk.fake().has_rival = true;
+    desk.wait(5_000);
+    desk.fake().answers.push_back(Input::BringOver(vec![old("com.apple.Notes", "greenhouse", true, 2)], 1));
+    desk.settle();
+    assert_eq!((desk.learned().len(), desk.tabs.passages.len()), (1, 0));
+    desk.fake().has_rival = false;
+    desk.wait(5_000);
+    assert_eq!(desk.tabs.passages.len(), 1);
+
+    // A deletion right behind it takes all of it away again.
+    let more = vec![old("com.apple.Notes", "trellis", true, 3)];
+    desk.fake().answers.extend([Input::BringOver(more, 2), Input::Forget]);
+    desk.settle();
+    assert_eq!((desk.learned(), desk.tabs.passages.len()), (vec![], 0));
 }

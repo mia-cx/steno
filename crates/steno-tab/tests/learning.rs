@@ -144,3 +144,17 @@ fn describes_how_the_owner_writes() {
     let formal = describe_voice(["Thank you for the report, I will read it tomorrow."; 10]).unwrap();
     assert_eq!(formal, "I usually write concise, medium-length text.");
 }
+
+#[test]
+fn of_writing_from_before_only_the_line_before_it_stays() {
+    let before = format!("from somebody else\n{}", "é".repeat(300));
+    let part = |text: &str, at| (before.clone(), text.to_string(), at);
+    for is_typed in [true, false] {
+        let learned = Learned::from_before(is_typed, vec![part("mine", 7.0)], place("mail")).unwrap();
+        let how = if is_typed { How::Typed } else { How::Taken };
+        assert_eq!(learned.passages(), [passage(how, &"é".repeat(200), "mine", "mail", 7.0)]);
+        assert_eq!(Learned::from_before(is_typed, vec![], place("mail")), None);
+    }
+    let both = Learned::from_before(true, vec![part("one", 1.0), part("two", 2.0)], place("mail")).unwrap();
+    assert_eq!(both.passages().len(), 2);
+}
