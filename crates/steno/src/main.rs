@@ -535,8 +535,14 @@ fn hear_talk_key(press: GlobePress, gate: &calls::Gate, inbox: &Sender<Input>) {
             gate.key_down();
             Input::Press
         }
-        GlobePress::Up => Input::Release,
-        GlobePress::Combined => Input::Combined,
+        GlobePress::Up => {
+            gate.key_up();
+            Input::Release
+        }
+        GlobePress::Combined => {
+            gate.key_combined();
+            Input::Combined
+        }
     };
     let _ = inbox.send(input);
 }

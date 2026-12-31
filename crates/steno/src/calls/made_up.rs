@@ -508,14 +508,21 @@ impl Room {
         }
     }
 
-    /// Every word on the disk, and in which tenth of a second of the Call it begins.
-    pub fn kept(&self, call: CallId, source: u32) -> Vec<(&'static str, u64)> {
+    /// Every sample on the disk, and 0 where there is none. And how many there are.
+    pub fn sound(&self, call: CallId, source: u32) -> (Vec<f32>, usize) {
         let store = Store::open(&self.store, &*self.keys).unwrap();
         let mut sound = store.listen(steno_store::Audio::Call(call, SourceId(source))).unwrap().unwrap();
-        let mut line = vec![0.; sound.end() as usize];
+        let (mut line, mut count) = (vec![0.; sound.end() as usize], 0);
         for piece in sound.pieces_from(0).map(Result::unwrap) {
             line[piece.start as usize..][..piece.samples.len()].copy_from_slice(&piece.samples);
+            count += piece.samples.len();
         }
+        (line, count)
+    }
+
+    /// Every word on the disk, and in which tenth of a second of the Call it begins.
+    pub fn kept(&self, call: CallId, source: u32) -> Vec<(&'static str, u64)> {
+        let (line, _) = self.sound(call, source);
         hear(&line).into_iter().map(|(word, start, _)| (word, (start as u64 + 800) / 1_600)).collect()
     }
 

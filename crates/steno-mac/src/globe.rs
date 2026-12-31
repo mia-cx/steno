@@ -12,6 +12,7 @@ use std::{
     cell::{Cell, RefCell},
     ptr::NonNull,
     rc::Rc,
+    time::Duration,
 };
 
 const GLOBE: u16 = 63;
@@ -69,6 +70,10 @@ impl Hold {
 }
 
 impl Globe {
+    /// A press can turn out to be [`Combined`](GlobePress::Combined) until this long after it, plus the moment that it
+    /// takes to notice.
+    pub const RIGHT_AFTER: Duration = Duration::from_millis((RIGHT_AFTER * 1000.) as u64);
+
     /// Every press gives one `Down`, and then one `Up` or `Combined`. The callback runs on the main thread.
     pub fn new(on_press: impl Fn(GlobePress) + 'static, _: MainThreadMarker) -> Self {
         let ear = Rc::new(Ear { hold: Cell::default(), timer: RefCell::default(), on_press: Box::new(on_press) });
@@ -149,9 +154,8 @@ impl Ear {
         if CGEventSource::key_state(KEYBOARD, ESCAPE) {
             return self.hold.set(Hold(self.hold.get().0.map(|_| now())));
         }
-        // macOS tells nobody about a release in a password field.
-        let is_down = CGEventSource::key_state(KEYBOARD, GLOBE)
-            || CGEventSource::flags_state(KEYBOARD).contains(CGEventFlags::MaskSecondaryFn);
+        // macOS tells nobody about a release in a password field. `key_state` says that 🌐 is up while it is down.
+        let is_down = CGEventSource::flags_state(KEYBOARD).contains(CGEventFlags::MaskSecondaryFn);
         self.change(|hold| if is_down { hold.look(last_key()) } else { hold.change(false, now(), last_key()) });
     }
 }

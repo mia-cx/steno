@@ -163,6 +163,8 @@ enum Press {
     /// Talk goes on without holding the key, until the next press.
     Ends,
     Nothing,
+    /// Another key comes right after it. Talk records until then, and nobody dictated.
+    Combined,
 }
 
 /// What Talk still has to hear.
@@ -213,7 +215,7 @@ impl Diary {
             Act::Wish(Wish::Mute(false)) => ends(&mut self.mutes, at),
             Act::Press(Press::Begins) => begins(&mut self.dictations, at),
             Act::Press(Press::Ends) => ends(&mut self.dictations, at),
-            Act::Wish(_) | Act::Press(Press::Nothing) => {}
+            Act::Wish(_) | Act::Press(Press::Nothing | Press::Combined) => {}
         }
     }
 
@@ -316,6 +318,8 @@ struct World {
     is_on: bool,
     is_muted: bool,
     dictates: bool,
+    /// Since when the key to talk is down, and what for.
+    held: Option<(u64, Press)>,
     /// For how many steps a Call was wanted that didn't record.
     waits: u32,
     /// Everything is on the disk after the owner quit.
@@ -352,6 +356,7 @@ impl World {
             is_on: false,
             is_muted: false,
             dictates: false,
+            held: None,
             waits: 0,
             has_left: false,
             has_app: !seed.is_multiple_of(3),
@@ -407,7 +412,7 @@ impl World {
         self.late.clear();
         self.inbox.clear();
         self.keys_down.clear();
-        self.dictates = false;
+        (self.dictates, self.held) = (false, None);
         ends(&mut self.diary.dictations, died);
         let gone = self.random.below(300);
         self.clock.fetch_add(gone * STEP_NS, Ordering::SeqCst);
@@ -474,6 +479,7 @@ impl World {
             }
             Act::Press(press) => {
                 self.dictates = press == Press::Begins || self.dictates && press == Press::Nothing;
+                self.held = Some((at, press));
                 self.keys_down.push_back(Key::Down(press));
             }
         }
@@ -484,13 +490,39 @@ impl World {
         self.act(Act::Wish(Wish::Start(app)));
     }
 
-    /// One press in four is for nothing.
+    /// Half of them are no dictation in the end.
     fn press(&mut self) -> Act {
-        Act::Press(if self.random.below(4) > 0 { Press::Begins } else { Press::Nothing })
+        Act::Press(match self.random.below(4) {
+            0 => Press::Nothing,
+            1 => Press::Combined,
+            _ => Press::Begins,
+        })
+    }
+
+    /// The key comes up, or another one comes. The gate hears that at once, and Talk later.
+    fn let_go(&mut self) {
+        match self.held.take() {
+            Some((_, Press::Combined)) => {
+                self.gate.key_combined();
+                self.keys_down.push_back(Key::Up);
+            }
+            Some(_) => self.gate.key_up(),
+            None => {}
+        }
+    }
+
+    /// Lets go at some moment. Another key only counts within a second, and a dictation has its own end.
+    fn hold(&mut self) {
+        let Some((at, press)) = self.held.filter(|(_, press)| *press != Press::Begins) else { return };
+        let is_last = press == Press::Combined && now(&self.clock) >= at + 85 * STEP_NS;
+        if is_last || self.random.below(30) == 0 {
+            self.let_go();
+        }
     }
 
     /// Lets go of the key, or presses it once more to end what goes on by itself.
     fn release(&mut self) {
+        self.let_go();
         if self.random.below(3) == 0 {
             return self.act(Act::Press(Press::Ends));
         }
@@ -521,7 +553,7 @@ impl World {
             30..32 => self.crash(),
             50..52 => self.act(Act::Quit),
             // Talk is busy, and finds out later whether a dictation comes of it.
-            32..40 if !self.dictates => {
+            32..40 if !self.dictates && self.held.is_none() => {
                 let press = self.press();
                 self.act(press);
             }
@@ -529,6 +561,7 @@ impl World {
                 self.release();
                 // The next one at once, before Talk heard that this one is over.
                 if self.random.below(2) == 0 {
+                    self.let_go();
                     let press = self.press();
                     self.act(press);
                 }
@@ -545,7 +578,7 @@ impl World {
             Some(Key::Down(press)) => press,
         };
         if press != Press::Nothing {
-            self.gate.dictates(press == Press::Begins);
+            self.gate.dictates(press != Press::Ends);
         }
         self.gate.key_is_known();
     }
@@ -616,10 +649,11 @@ impl World {
     /// The Engine does the next thing in its inbox, or looks at the time. When it writes the mark, the owner may just do
     /// something as well.
     fn work(&mut self) {
+        self.hold();
         let act = match self.random.below(4) {
             0 if self.is_on => Some(Act::Wish(Wish::Mute(!self.is_muted))),
             1 if self.is_on => Some(Act::Wish(Wish::Stop)),
-            2 if !self.dictates => Some(self.press()),
+            2 if !self.dictates && self.held.is_none() => Some(self.press()),
             _ => None,
         };
         let is_vouch = self.random.below(2) == 0;
@@ -664,6 +698,7 @@ impl World {
 
     /// Everything that is left comes out, and the Call ends.
     fn finish(&mut self) {
+        self.let_go();
         while !self.keys_down.is_empty() {
             self.talk();
         }
