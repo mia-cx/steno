@@ -48,7 +48,7 @@ pub enum Event<'a> {
     /// The key went down, with what the owner set for the app in front.
     Pressed(Press),
     Released,
-    /// Another key came while this one was down, so the press was for that key. No release comes after it.
+    /// Another key came right after this one, so the press was for that key. No release comes after it.
     Combined,
     /// The owner throws the dictation away.
     Escaped,

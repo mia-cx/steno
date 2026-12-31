@@ -10,6 +10,7 @@ Found on 31 December 2026, on macOS 27.3 with a built-in keyboard. The code is `
 
 - Arrows, Home, End, Page Up, Page Down, Delete and the F keys say that Fn is down by themselves. So only key 63 counts, and never the Fn flag alone.
 - No event says that another key went down, because that needs a permission. But anybody may ask how long ago a key went down, without which one. While 🌐 is down, Steno asks that every 20 ms. Otherwise nothing runs.
+- Another key counts only in the first second after 🌐 went down. Later it is a bump, or somebody who turns the volume down, and the dictation goes on.
 - Only the keyboard itself counts there, so a text that Steno pastes meanwhile isn't another key.
 - Keys for the volume, the brightness and the music come as an event of their own (`systemDefined`).
 - The press that ends hands-free counts at its release. Before that it can still turn out to be 🌐 with an arrow.

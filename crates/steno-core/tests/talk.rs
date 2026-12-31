@@ -217,8 +217,8 @@ fn a_tap_does_nothing_and_two_go_on_until_the_next_press() {
 
 #[test]
 fn a_press_with_another_key_is_never_a_dictation() {
-    // Right away, long after Talk began, and as the second press of two.
-    for (taps, held) in [(0, 0.1), (0, 3.), (1, 0.1), (1, 3.)] {
+    // Before and after the bar showed, and as the second press of two.
+    for (taps, held) in [(0, 0.1), (0, 0.9), (1, 0.1), (1, 0.9)] {
         let mut world = World::says("secret");
         for _ in 0..taps {
             world.press();

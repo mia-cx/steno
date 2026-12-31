@@ -20,6 +20,9 @@ const ESCAPE: u16 = 53;
 const MEDIA_KEY: i16 = 8;
 /// How often to look for another key while 🌐 is down.
 const LOOK: f64 = 0.02;
+/// Another key says something about the press only right after it, in seconds. Later it is a bump, or the volume, and
+/// must not cost anybody what they said.
+const RIGHT_AFTER: f64 = 1.;
 /// Only the keyboard itself, and not what Steno or another app types.
 const KEYBOARD: CGEventSourceStateID = CGEventSourceStateID::HIDSystemState;
 
@@ -27,7 +30,7 @@ const KEYBOARD: CGEventSourceStateID = CGEventSourceStateID::HIDSystemState;
 pub enum GlobePress {
     Down,
     Up,
-    /// Another key came while it was down, so it was 🌐+E or an arrow, and nobody held 🌐 for Steno. It comes instead of
+    /// Another key came right after it, so it was 🌐+E or an arrow, and nobody held 🌐 for Steno. It comes instead of
     /// `Up`.
     Combined,
 }
@@ -61,7 +64,7 @@ impl Hold {
     }
 
     fn look(&mut self, last_key: f64) -> Option<GlobePress> {
-        self.0.take_if(|since| *since < last_key).map(|_| GlobePress::Combined)
+        self.0.take_if(|since| *since < last_key && last_key <= *since + RIGHT_AFTER).map(|_| GlobePress::Combined)
     }
 }
 
@@ -100,7 +103,7 @@ impl Ear {
     fn hear(self: &Rc<Self>, event: &NSEvent) {
         if event.r#type() == NSEventType::SystemDefined {
             if event.subtype().0 == MEDIA_KEY {
-                self.change(|hold| hold.look(f64::INFINITY));
+                self.change(|hold| hold.look(event.timestamp()));
             }
             return;
         }
@@ -230,6 +233,22 @@ mod tests {
             assert_eq!(other, Some(Combined));
             assert_eq!(hold.change(false, 10.2, 10.04), None, "it ended already");
             assert_eq!(hold.change(true, 11., 10.04), Some(Down), "the next press counts again");
+        }
+    }
+
+    #[test]
+    fn a_key_that_comes_later_takes_nothing_away() {
+        // At the limit, and right behind it.
+        for (last_key, ends) in [(10. + RIGHT_AFTER, Combined), (10.01 + RIGHT_AFTER, Up), (190., Up)] {
+            for looks in [true, false] {
+                let mut hold = Hold::default();
+                assert_eq!(hold.change(true, 10., 9.), Some(Down));
+                let seen = if looks { hold.look(last_key) } else { None };
+                assert_eq!(seen, (looks && ends == Combined).then_some(Combined), "{last_key}");
+                let release = hold.change(false, 200., last_key);
+                assert_eq!(seen.or(release), Some(ends), "{last_key}");
+                assert_eq!((hold.look(201.), hold.change(false, 201., 201.)), (None, None), "it ends once");
+            }
         }
     }
 

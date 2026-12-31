@@ -557,7 +557,7 @@ fn escape_leaves_nothing_behind() {
 fn a_press_for_another_key_leaves_nothing_behind() {
     let mut desk = Desk::new();
     desk.press();
-    desk.talk("we meet ... on friday");
+    desk.talk("we");
     desk.send(Input::Combined);
     desk.wait(5_000);
     assert_eq!((desk.world().written.len(), desk.stored().len(), desk.home().len()), (0, 0, 0));
