@@ -109,6 +109,55 @@ Eight sentences of the Mac's own voices (Samantha and Xander), taking turns, wit
 - It ignores a word list in live audio. For whole recordings, Nemotron Labs Unified takes one and Cohere Transcribe 2.0 Nano doesn't.
 - Every final word stays final, so there is never a tail of text that can still change.
 
+## Other speech models
+
+transcribe.cpp opens many families of models, and `crates/steno-speech/src/abilities.rs` is the one place that knows how they differ. The library tells most of it about an opened file: its languages, whether it takes a word list, and how it streams. The rest comes from these runs on 31 December 2026: one model of each family, mostly its smallest, on 20 clips of FLEURS in English and 20 in one other language.
+
+TABLE
+
+- The language is only given to the two families that need it, Canary and the older Cohere. Without it, Canary writes German as English.
+- Speed is on 6 cores of a server without a graphics chip, so it only compares the models with each other. Memory is the most that the whole program had there, with the file.
+- A clip has about 20 words, so a difference of one point between two models means nothing.
+- On a minute of one clear voice, nearly all of them make no mistakes.
+
+What differs, and what Steno does about it:
+
+| | Families | Steno |
+| --- | --- | --- |
+| Writes words for silence or noise, such as "Thank you." | Whisper, Moonshine, SenseVoice, Granite, Fun ASR, MOSS, Voxtral | Asks the small voice detector first, and gives nothing when nobody talks |
+| Drops or repeats words in longer sound, without an error | Moonshine from 30 s, Canary from 40 s | Cuts it at the quietest moment |
+| Fails on a longer sound | Several, each at its own length | Tries the two halves |
+| Gives no times for words | Moonshine, SenseVoice, Granite, Fun ASR, Qwen3 | Spreads the words over the time of their piece |
+| Streams with times | Nemotron and Parakeet Unified, Nemotron Streaming, Multitalker | Can write down a Call word by word |
+| Streams without times | Moonshine Streaming, Voxtral Realtime | Only gets finished pieces, because a Call has to know who said each word |
+
+The voice detector let every one of 157 clips through, also at a tenth of their loudness.
+
+**Not run, because the library treats them like a model that was:** the larger and the English Whisper models, Breeze, Moonshine Streaming medium, the other Parakeet models with Orukeet and Primeline, the other GigaAM v3 models, Canary 1B Flash, Cohere Transcribe 2.0 and Arabic, Granite 4.0 1B, Qwen3 ASR 1.7B, and Voxtral Small.
+
+**Left out:**
+
+- Canary 1B and Granite TurboCTC NC may not be used commercially. The 12 Moonshine models for one other language have a licence with conditions of their own.
+- Phonon 2 asks for an account.
+- MedASR only knows medical dictation, and Fun ASR MLT Nano got half of the Dutch words wrong.
+- Confucius4 R2T2, Rumble 2 Flash, TinyASR, VibeVoice and Whistle have no file that the library opens.
+
+## A machine that can't run the default
+
+**It gets Cohere Transcribe 2.0 Nano (Q4, 335 MB).** It takes the place of Whisper small, which gets three times as many Dutch words wrong and is slower.
+
+On this Mac, with other work going on and a debug build, so the speeds only compare:
+
+| | Memory | Times real time | Without the graphics chip |
+| --- | ---: | ---: | ---: |
+| Cohere Transcribe 2.0 Nano (Q4) | 334 MB | 58 | 7 |
+| Whisper small (Q8) | 250 MB | 16 | 3 |
+| Nemotron Labs Unified (Q8, the default) | 329 MB and its file of 740 MB | 9 | 5, and 1 to 5 live |
+
+"Can't" means that the default doesn't fit in the memory that is free for models, or falls behind live sound. Neither happens on a Mac that Steno runs on: each has a graphics chip that is fast enough, and 8 GB or more.
+
+MEETINGS
+
 ## Not measured
 
 - An 8 GB Mac, other languages than English on FLEURS, and real mixed speech.
@@ -116,4 +165,4 @@ Eight sentences of the Mac's own voices (Samantha and Xander), taking turns, wit
 
 ## Measure again
 
-`examples/live.rs` plays a WAV file as if it were live and prints words, Speakers, delay, load and memory. `examples/sentences.rs` does many short clips. The meetings and their scoring are those of the iPhone test app, in `prototypes/iphone-calls/measure` on its branch.
+`examples/live.rs` plays a WAV file as if it were live and prints words, Speakers, delay, load and memory. `examples/sentences.rs` does many short clips, and `examples/families.rs` tries one model on everything that Steno asks of it. The meetings and their scoring are those of the iPhone test app, in `prototypes/iphone-calls/measure` on its branch.

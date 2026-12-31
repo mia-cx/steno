@@ -48,22 +48,16 @@ impl Pieces {
 
     /// Gives the words of the piece that has ended, if any, now that all voices before `known` are heard.
     pub fn take(&mut self, known: u64) -> Result<Vec<Words>> {
-        let waiting = known.saturating_sub(self.began);
-        let end = match self.voices {
-            Some((_, last)) if known >= last + PAUSE => last + EDGE,
-            _ if waiting < LONGEST => return Ok(Vec::new()),
-            Some(_) => self.began + quietest(&self.sound[..waiting as usize]) as u64,
-            None => known - EDGE,
-        };
-        self.end(end)
+        ends(&self.sound, self.began, self.voices, known).map_or(Ok(Vec::new()), |end| self.end(end))
     }
 
-    /// Ends the piece here.
+    /// Ends the piece here, in a silence or at the end of the sound.
     pub fn end(&mut self, end: u64) -> Result<Vec<Words>> {
         let began = std::mem::replace(&mut self.began, end);
         let sound: Vec<f32> = self.sound.drain(..(end - began) as usize).collect();
         let mut words = Vec::new();
-        if let Some((first, last)) = self.voices.take() {
+        // No word fits in less than the edge of a piece, and a model can fail on that.
+        if let Some((first, last)) = self.voices.take().filter(|_| end - began > EDGE) {
             let from = first.saturating_sub(EDGE).max(began);
             let new = self.model.transcribe(&sound[(from - began) as usize..], &self.spoken, &self.terms, None)?;
             let moved = |word: Token| Token { start: from + word.start, end: from + word.end, ..word };
@@ -72,5 +66,37 @@ impl Pieces {
         }
         words.push(Words::StartedAfresh { at: end, heard_from: end });
         Ok(words)
+    }
+}
+
+/// Where the piece that began at `began` ends, when it has.
+fn ends(sound: &[f32], began: u64, voices: Option<(u64, u64)>, known: u64) -> Option<u64> {
+    let waiting = known.saturating_sub(began);
+    match voices {
+        Some((_, last)) if known >= last + PAUSE => Some(last + EDGE),
+        _ if waiting < LONGEST => None,
+        Some(_) => Some(began + quietest(&sound[..waiting as usize]) as u64),
+        // So that a crash doesn't bring back all of a long silence.
+        None => Some(known - EDGE),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_piece_ends_in_a_pause_or_where_a_long_one_is_quietest() {
+        let mut sound = vec![0.5; 20 * SECOND as usize];
+        sound[9 * SECOND as usize..][..SECOND as usize / 10].fill(0.);
+        let (began, at) = (100 * SECOND, |tenths: u64| 100 * SECOND + tenths * SECOND / 10);
+        let end = |voices: Option<(u64, u64)>, known| {
+            ends(&sound, began, voices.map(|(from, to)| (at(from), at(to))), at(known))
+        };
+        assert_eq!(end(Some((10, 40)), 46), None, "somebody can still go on");
+        assert_eq!(end(Some((10, 40)), 47), Some(at(40) + EDGE));
+        assert_eq!(end(Some((10, 149)), 149), None);
+        assert_eq!(end(Some((10, 150)), 150), Some(at(90) + SECOND / 20));
+        assert_eq!((end(None, 149), end(None, 150)), (None, Some(at(150) - EDGE)));
     }
 }
