@@ -26,6 +26,9 @@ const STOPPING: Duration = Duration::from_secs(30);
 /// It does the work in a thread that the owner can follow there. No mode of T3 Code keeps an agent within one folder,
 /// so this is for work that the owner hands over with a click.
 ///
+/// The app doesn't use it: it opens a link of T3 Code instead, which needs no approval. `docs/research/t3-code.md` says how
+/// that would be asked for.
+///
 /// An agent can hand work to other threads, which goes on after its own answer. Only a stop before that answer ends it.
 #[derive(Clone)]
 pub struct T3 {
