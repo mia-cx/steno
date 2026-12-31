@@ -1,7 +1,7 @@
 //! What the owner set, as the store keeps it.
 use crate::{
     models::{self, Job},
-    state::{AppRule, AppSwitch, Context, Detail, Kept, Mode, Pairs, Server, Service, State, Switch, TalkKey},
+    state::{AppRule, AppSwitch, Cloud, Context, Detail, Kept, Mode, Pairs, Server, Service, State, Switch, TalkKey},
 };
 use gpui_kit::base::dock::PanelState;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -26,6 +26,8 @@ struct Saved {
     call_panes: Option<PanelState>,
     sentence: Option<String>,
     drafts: Option<Service>,
+    cloud: Option<Cloud>,
+    has_cloud_notes: bool,
     talk_key: TalkKey,
     agent_key: Option<String>,
     /// Whether this was saved by a version that has Calls. An older one has them neither on nor off.
@@ -66,6 +68,8 @@ impl Default for Saved {
             call_panes: None,
             sentence: None,
             drafts: None,
+            cloud: None,
+            has_cloud_notes: false,
             talk_key: TalkKey::default(),
             agent_key: None,
             knows_calls: false,
@@ -83,6 +87,7 @@ pub fn load(state: &mut State, store: Option<&Store>) -> Result<()> {
     (state.server, state.about_me, state.call_folder) = (saved.server, saved.about_me, saved.call_folder);
     (state.call_panes, state.drafts, state.sentence) = (saved.call_panes, saved.drafts, saved.sentence);
     (state.agent_key, state.talk_key) = (saved.agent_key, saved.talk_key);
+    (state.cloud, state.has_cloud_notes) = (saved.cloud, saved.has_cloud_notes);
     if !saved.knows_calls {
         state.on.insert(Switch::Mode(Mode::Call));
         let is_for_calls = |job: &Job| matches!(job, Job::CallLive | Job::CallVoices | Job::CallNotes);
@@ -123,6 +128,8 @@ pub fn save(state: &State, store: &Store) -> Result<()> {
         call_panes: state.call_panes.clone(),
         sentence: state.sentence.clone(),
         drafts: state.drafts,
+        cloud: state.cloud.clone(),
+        has_cloud_notes: state.has_cloud_notes,
         talk_key: state.talk_key,
         agent_key: state.agent_key.clone(),
         knows_calls: true,

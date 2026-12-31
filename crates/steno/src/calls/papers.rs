@@ -184,6 +184,14 @@ impl Papers {
         desk.change(call, Change::Project(project.map(Project::at)));
     }
 
+    /// Stops the model that works on one now. It waits for the next one.
+    pub fn stop<P: Parts>(&mut self, desk: &mut Desk<P>) {
+        if let Some(running) = self.running.take() {
+            desk.parts.stop(running.ask);
+            self.waiting.push_front((running.call, running.name));
+        }
+    }
+
     pub fn again<P: Parts>(&mut self, call: CallId, name: &str, desk: &mut Desk<P>) {
         if let Some(paper) = desk.paper(call, name) {
             self.wait(call, &paper);
@@ -313,8 +321,8 @@ impl Papers {
             }
             // An empty answer makes the next question shorter.
             Err(Failure::TooLong) => Answer { text: String::new(), is_cut_off: false, misses_project: false },
-            Err(Failure::Other) => {
-                return desk.change(call, Change::Paper(Box::new(Paper { work: Work::Failed, ..paper })));
+            Err(why) => {
+                return desk.change(call, Change::Paper(Box::new(Paper { work: Work::Failed(why), ..paper })));
             }
         };
         if let Some(project) = desk.pages[&call].project.clone().filter(|_| reads_project)

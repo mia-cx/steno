@@ -19,7 +19,9 @@ pub struct Server {
 
 impl Server {
     pub fn new(url: &str, key: Option<&str>, model: &str) -> Result<Self, Error> {
-        Ok(Self::with(http::remote()?, url, key, model))
+        // A proxy would get the key in the open, because nothing on this computer needs `https`.
+        let client = if http::on_this_computer(url).is_empty() { http::service() } else { http::local() };
+        Ok(Self::with(client?, url, key, model))
     }
 
     pub fn with(client: Client, url: &str, key: Option<&str>, model: &str) -> Self {

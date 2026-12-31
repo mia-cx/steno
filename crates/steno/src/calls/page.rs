@@ -1,4 +1,5 @@
 //! A Call as its window shows it. The Engine and the window each have one, and both change it with the same [`Change`]s.
+use super::Failure;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, time::SystemTime};
 use steno_board::Step;
@@ -30,6 +31,8 @@ pub struct Page {
     pub status: Option<Status>,
     /// Everything else is done, and the Notes come once there is a model for them.
     pub wants_notes: bool,
+    /// Why the last question about the Notes got no answer.
+    pub notes_failed: Option<Failure>,
     /// The disk didn't take the last change yet.
     pub is_late: bool,
     /// Everybody who said something, in the order in which they came.
@@ -172,7 +175,7 @@ pub enum Work {
     Waits,
     Runs,
     Done,
-    Failed,
+    Failed(Failure),
 }
 
 #[derive(Clone, Debug)]
@@ -194,6 +197,7 @@ pub enum Change {
     Status(Option<Status>),
     Late(bool),
     WantsNotes(bool),
+    NotesFailed(Option<Failure>),
 }
 
 impl Page {
@@ -227,6 +231,7 @@ impl Page {
             Change::Status(status) => self.status = status,
             Change::Late(is_late) => self.is_late = is_late,
             Change::WantsNotes(wants_notes) => self.wants_notes = wants_notes,
+            Change::NotesFailed(why) => self.notes_failed = why,
         }
     }
 

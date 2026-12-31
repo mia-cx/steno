@@ -66,6 +66,38 @@ async fn every_failure_of_a_server_has_its_own_error() {
     assert!(matches!(failure(nobody).await, Error::Unreachable));
 }
 
+/// The text and the key only go to the address that the owner gave.
+#[tokio::test]
+async fn a_server_that_points_elsewhere_is_not_followed() {
+    let elsewhere = serve(|_| events(&[delta("Hi"), finish("stop")])).await;
+    let kind: &'static str = format!("text/plain\r\nlocation: {}/v1/chat/completions", elsewhere.url).leak();
+    let server = serve(move |_| Response { kind, ..json(307, Value::Null) }).await;
+    assert!(matches!(failure(openai(&server.url).ask(chat("Hi"))).await, Error::Refused(307)));
+    assert!(elsewhere.paths().is_empty());
+}
+
+/// A proxy counts for the whole program, so this one starts itself again with one.
+#[tokio::test]
+async fn a_proxy_gets_nothing_that_stays_on_this_computer() {
+    const PROXY: &str = "STENO_TEST_PROXY";
+    if std::env::var_os(PROXY).is_some() {
+        let server = serve(|_| events(&[delta("Hi"), finish("stop")])).await;
+        let answer = soon(openai(&server.url).ask(chat("Hi")).finish()).await.unwrap();
+        assert_eq!((answer.text.as_str(), server.paths().len()), ("Hi", 1));
+        return;
+    }
+    let proxy = serve(|_| json(502, Value::Null)).await;
+    let mut again = tokio::process::Command::new(std::env::current_exe().unwrap());
+    again.args(["--exact", "models::a_proxy_gets_nothing_that_stays_on_this_computer"]).env(PROXY, "1");
+    again.env_remove("NO_PROXY").env_remove("no_proxy");
+    for name in ["http_proxy", "HTTP_PROXY", "all_proxy"] {
+        again.env(name, &proxy.url);
+    }
+    let output = again.output().await.unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    assert!(proxy.paths().is_empty());
+}
+
 #[tokio::test]
 async fn a_stop_closes_the_connection() {
     for stopped in [true, false] {

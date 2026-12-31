@@ -1,5 +1,6 @@
 //! Everything outside the Engine of a Call: the microphone and the app, the models and the window.
 use super::{Change, Input, Paper};
+use crate::state::{Cloud, Secret};
 use serde_json::Value;
 use std::{path::PathBuf, time::SystemTime};
 use steno_board::Step;
@@ -68,6 +69,8 @@ pub enum TextModel {
     /// The owner's own Claude Code or Codex.
     ClaudeCode,
     Codex,
+    /// The owner's own model at a service, with its key.
+    Cloud(Cloud, Secret),
 }
 
 impl TextModel {
@@ -104,7 +107,26 @@ pub struct Answer {
 pub enum Failure {
     /// The question doesn't fit the model, so a shorter one may work.
     TooLong,
+    /// The service or the agent doesn't know who asks.
+    SignIn,
+    /// No credit, or too many questions.
+    Limit,
+    NoConnection,
+    NoModel,
     Other,
+}
+
+impl Failure {
+    /// One sentence for the owner, or nothing when only another try can help.
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::SignIn => "The key or the sign-in isn't accepted",
+            Self::Limit => "There is no credit left, or the limit is reached",
+            Self::NoConnection => "There is no connection to the model",
+            Self::NoModel => "The model doesn't exist there",
+            Self::TooLong | Self::Other => "",
+        }
+    }
 }
 
 /// What the owner set, as far as a Call needs it.

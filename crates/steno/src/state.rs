@@ -77,6 +77,12 @@ pub struct State {
     pub agent_key: Option<String>,
     /// What writes the drafts. A model on this Mac isn't good enough at it yet.
     pub drafts: Option<Service>,
+    /// The owner's own cloud model. Its key is in the password store, and never in here.
+    pub cloud: Option<Cloud>,
+    /// It makes the Notes, and not the model on this Mac.
+    pub has_cloud_notes: bool,
+    /// The password store didn't take the last key, or didn't give it up.
+    pub is_key_refused: bool,
     pub keep: BTreeMap<Kept, u16>,
     pub stored_bytes: u64,
 }
@@ -139,6 +145,8 @@ impl TalkKey {
 pub enum Service {
     ClaudeCode,
     Codex,
+    /// Not an agent: the model in [`State::cloud`].
+    Cloud,
 }
 
 /// How far the owner's writing from StenoTab is.
@@ -311,6 +319,46 @@ pub enum Deleted {
     Entries(Vec<Entry>),
 }
 
+/// A model of a service that the owner has an account with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cloud {
+    /// Where it answers in OpenAI's way, up to the version. `None` is Anthropic.
+    pub address: Option<String>,
+    /// Its name there.
+    pub model: String,
+}
+
+impl Cloud {
+    /// Text and key only go over a line that nobody can listen to, or stay on this Mac. An address is kept and shown, so there
+    /// is no key in it.
+    pub fn is_safe(&self) -> bool {
+        self.address.as_ref().is_none_or(|address| {
+            let host = address.strip_prefix("https://").and_then(|rest| rest.split('/').next());
+            let is_private = host.is_some_and(|host| !host.is_empty());
+            (is_private || !steno_text::on_this_computer(address).is_empty()) && !address.contains(['@', '?', '#'])
+        })
+    }
+
+    /// What the owner chooses it by.
+    pub fn name(&self) -> String {
+        let place = match &self.address {
+            None => "Anthropic",
+            Some(address) => address.split("://").last().and_then(|rest| rest.split('/').next()).unwrap_or_default(),
+        };
+        format!("{} at {place}", self.model)
+    }
+}
+
+/// A key. It is in nothing that is written down, and [`Debug`] doesn't show it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a key")
+    }
+}
+
 /// Where text models run.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Server {
@@ -338,6 +386,10 @@ pub enum Action {
     /// Empty brings Steno's own words back.
     SetSentence(String),
     SetDrafts(Option<Service>),
+    /// Keeps a cloud model with its key, or takes both away.
+    SetCloud(Option<(Cloud, Secret)>),
+    /// Whether that one makes the Notes.
+    SetCloudNotes(bool),
     SetTalkKey(TalkKey),
     /// No agent with the old key gets in any more.
     ReplaceAgentKey,
@@ -383,7 +435,13 @@ impl Service {
         match self {
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex",
+            Self::Cloud => "Cloud Model",
         }
+    }
+
+    /// It is the owner's own coding agent, which can read files.
+    pub fn is_harness(self) -> bool {
+        self != Self::Cloud
     }
 }
 
@@ -457,6 +515,12 @@ impl State {
         self.lacks_permission() || self.modes.get(&Mode::Talk) == Some(&Now::NoModel)
     }
 
+    /// Nothing goes to the cloud model any more, and nobody else takes its place by itself.
+    pub fn leave_cloud(&mut self) {
+        self.drafts.take_if(|service| *service == Service::Cloud);
+        self.has_cloud_notes = false;
+    }
+
     /// What macOS does when the owner only wants to talk.
     pub fn in_the_way(&self) -> Option<GlobeUse> {
         self.globe_use.filter(|_| self.talk_key == TalkKey::Globe && self.is_on(Switch::Mode(Mode::Talk)))
@@ -527,6 +591,14 @@ impl State {
             Action::SetSentence(text) => self.sentence = Some(text).filter(|text| !text.is_empty()),
             Action::KeepPanes(panes) => self.call_panes = Some(panes),
             Action::SetDrafts(service) => self.drafts = service,
+            Action::SetCloud(cloud) => {
+                self.cloud = cloud.map(|(cloud, _)| cloud);
+                self.is_key_refused = false;
+                if self.cloud.is_none() {
+                    self.leave_cloud();
+                }
+            }
+            Action::SetCloudNotes(is_on) => self.has_cloud_notes = is_on,
             Action::SetTalkKey(key) => self.talk_key = key,
             Action::AddWord(word) => drop(self.dictionary.insert(word)),
             Action::DeleteWord(word) => {

@@ -802,8 +802,12 @@ impl Live {
             Ok(answer) => super::restore(way_back, &answer.text).0,
             // An empty answer makes the next question shorter.
             Err(Failure::TooLong) => String::new(),
-            Err(Failure::Other) => return Noted::Failed,
+            Err(why) => {
+                self.notes_failed(Some(why), desk);
+                return Noted::Failed;
+            }
         };
+        self.notes_failed(None, desk);
         let mut notes = desk.pages[&self.id].notes.clone();
         if let Err(error) = notes.take(request, &text) {
             desk.log.write(&format!("an answer for the Notes is of no use: {error}"));
@@ -811,6 +815,21 @@ impl Live {
         desk.save_notes(self.id, notes);
         self.has_news = true;
         Noted::Answered
+    }
+
+    fn notes_failed<P: Parts>(&self, why: Option<Failure>, desk: &mut Desk<P>) {
+        if desk.pages[&self.id].notes_failed != why {
+            desk.change(self.id, Change::NotesFailed(why));
+        }
+    }
+
+    /// Another model makes the Notes from now on. The one from before stops at once, and what it was asked is asked again.
+    pub fn stop_noting<P: Parts>(&mut self, desk: &mut Desk<P>, now: Duration) {
+        self.notes_failed(None, desk);
+        if let Some((ask, ..)) = self.noting.take() {
+            desk.parts.stop(self.tag(ask));
+            self.tell(Event::Noted { ask, noted: Noted::Answered }, desk, now);
+        }
     }
 
     /// Looks how much memory there is, and how far speech is.

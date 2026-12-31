@@ -14,6 +14,12 @@ pub trait KeyStore {
     fn write(&self, name: &str, key: &[u8]) -> Result<()>;
 }
 
+/// The same for what the owner gives and takes back, such as the key for a service. A database never loses its key.
+pub trait SecretStore: KeyStore {
+    /// One that isn't there is fine.
+    fn delete(&self, name: &str) -> Result<()>;
+}
+
 /// The system's own password store: Keychain on macOS, Credential Manager on Windows, Secret Service on Linux.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub struct PasswordStore;
@@ -26,6 +32,16 @@ impl KeyStore for PasswordStore {
 
     fn write(&self, name: &str, key: &[u8]) -> Result<()> {
         Ok(keyring::Entry::new("Steno", name)?.set_secret(key)?)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+impl SecretStore for PasswordStore {
+    fn delete(&self, name: &str) -> Result<()> {
+        match keyring::Entry::new("Steno", name)?.delete_credential() {
+            Err(keyring::Error::NoEntry) => Ok(()),
+            result => Ok(result?),
+        }
     }
 }
 

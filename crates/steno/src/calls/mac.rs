@@ -2,6 +2,7 @@
 use super::{Answer, Failure, Input, Now, Parts, Pressure, Question, TextModel, Update, live::TOKENS, sound::read};
 use crate::{
     engine::{self, Log},
+    state::{Cloud, Secret},
     texts::{Local, Texts},
 };
 use futures::channel::mpsc::UnboundedSender;
@@ -23,7 +24,7 @@ use steno_mac::{
 };
 use steno_speech::{Client, Company, Delay, Event, JobId, ModelFile, Settings};
 use steno_store::{Audio, CallId, Gap, Store};
-use steno_text::{Harness, Message, Prompt, RUNNING, Request, Role, Task};
+use steno_text::{ANTHROPIC, Harness, Message, Model, Prompt, RUNNING, Request, Role, Task};
 use tokio::task::AbortHandle;
 
 /// A model that nobody asked anything for this long leaves memory. The Notes ask about once a minute.
@@ -307,12 +308,13 @@ impl Thinker {
                     local.leave_later();
                     answer.map(|answer| Answer { text: answer.text, is_cut_off: answer.cut_off, misses_project: false })
                 }
+                TextModel::Cloud(cloud, key) => ask_cloud(&cloud, &key, question).await,
                 TextModel::ClaudeCode => ask_harness(Harness::claude(texts.tools().await), question).await,
                 TextModel::Codex => ask_harness(Harness::codex(texts.tools().await), question).await,
             };
             let answer = answer.map_err(|error| {
                 log.write(&format!("a text model gives no answer: {error}"));
-                if matches!(error, steno_text::Error::TooLong) { Failure::TooLong } else { Failure::Other }
+                failure(&error)
             });
             let _ = inbox.send(Input::Answered { ask, answer });
         });
@@ -373,6 +375,36 @@ async fn ask_harness(
     Ok(Answer { text, is_cut_off: answer.cut_off, misses_project })
 }
 
+/// Asks the owner's own model at a service. Everything private is hidden in the question already.
+async fn ask_cloud(cloud: &Cloud, key: &Secret, question: Question) -> Result<Answer, steno_text::Error> {
+    /// Some models think first, and that counts too. What they don't use costs nothing.
+    const LEAST: u32 = 8_000;
+    if key.0.is_empty() {
+        return Err(steno_text::Error::SignIn);
+    }
+    let model = match &cloud.address {
+        None => Model::anthropic(ANTHROPIC, &key.0, &cloud.model),
+        Some(address) => Model::openai(address, Some(&key.0), &cloud.model),
+    }?;
+    let is_json = question.schema.is_some();
+    let question = Question { max_tokens: question.max_tokens.max(LEAST), ..question };
+    let answer = model.ask(request(question)).finish().await?;
+    let text = without_fence(&answer.text, is_json).to_owned();
+    Ok(Answer { text, is_cut_off: answer.cut_off, misses_project: false })
+}
+
+fn failure(error: &steno_text::Error) -> Failure {
+    use steno_text::Error::*;
+    match error {
+        TooLong => Failure::TooLong,
+        SignIn => Failure::SignIn,
+        Limit => Failure::Limit,
+        NoModel => Failure::NoModel,
+        Unreachable | Silent | BrokenOff => Failure::NoConnection,
+        _ => Failure::Other,
+    }
+}
+
 /// The real place of a folder, when it can be read. A disk elsewhere can take for ever to say that. One with `ours` in it, such
 /// as the whole disk, would also let the agent write there, so it doesn't count.
 async fn readable(folder: PathBuf, ours: PathBuf) -> Option<PathBuf> {
@@ -416,6 +448,73 @@ mod tests {
         assert_eq!(without_fence("Here it is:\n```json\n{\"a\": {}}\n```", true), "{\"a\": {}}");
         assert_eq!(without_fence("```markdown\n# Mail\n\nHi\n```\n", false), "# Mail\n\nHi");
         assert_eq!(without_fence("Use `x`.\n\n```\ncode\n```", false), "Use `x`.\n\n```\ncode\n```");
+    }
+
+    /// Asks a made-up service on this Mac, which answers this. Gives what it got, too.
+    fn asked_cloud(status: u16, answer: &str, key: &str) -> (Result<Answer, steno_text::Error>, String) {
+        use std::io::{Read, Write};
+        let service = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/v1", service.local_addr().unwrap());
+        let head =
+            format!("HTTP/1.1 {status} x\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{answer}");
+        let got = thread::spawn(move || {
+            service.set_nonblocking(true).unwrap();
+            let began = std::time::Instant::now();
+            let mut client = loop {
+                match service.accept() {
+                    Ok((client, _)) => break client,
+                    Err(_) if began.elapsed() > Duration::from_secs(1) => return String::new(),
+                    Err(_) => thread::sleep(Duration::from_millis(5)),
+                }
+            };
+            client.set_nonblocking(false).unwrap();
+            let (mut got, mut part) = (Vec::new(), [0; 4096]);
+            while !got.ends_with(b"}") {
+                let count = client.read(&mut part).unwrap();
+                got.extend_from_slice(&part[..count]);
+            }
+            client.write_all(head.as_bytes()).unwrap();
+            String::from_utf8(got).unwrap()
+        });
+        let cloud = Cloud { address: Some(address), model: "big".into() };
+        let question = Question {
+            system: "Write".into(),
+            text: "Hi [person 1]".into(),
+            schema: None,
+            max_tokens: 9,
+            project: None,
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let answer = runtime.block_on(ask_cloud(&cloud, &Secret(key.into()), question));
+        (answer, got.join().unwrap())
+    }
+
+    #[test]
+    fn a_cloud_model_answers_or_says_why_not() {
+        let hello = r#"data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":"stop"}]}"#;
+        let (answer, got) = asked_cloud(200, &format!("{hello}\n\ndata: [DONE]\n\n"), "sk-made-up");
+        assert_eq!(answer.unwrap_or_else(|error| panic!("{error}")).text, "Hello");
+        assert!(
+            got.to_lowercase().contains("authorization: bearer sk-made-up") && got.contains("Hi [person 1]"),
+            "{got}"
+        );
+        assert!(got.contains(r#""model":"big""#) && got.contains("8000"), "{got}");
+        for (status, why) in [
+            (401, Failure::SignIn),
+            (402, Failure::Limit),
+            (429, Failure::Limit),
+            (404, Failure::NoModel),
+            (500, Failure::Other),
+        ] {
+            let error =
+                asked_cloud(status, r#"{"error":{"message":"sk-made-up and Hi"}}"#, "sk-made-up").0.err().unwrap();
+            assert_eq!(failure(&error), why, "{status}");
+            assert!(!format!("{error} {error:?}").contains("sk-made-up"), "{error:?}");
+        }
+        // Without a key, nothing goes out at all.
+        let (answer, got) = asked_cloud(200, hello, "");
+        assert_eq!((failure(&answer.err().unwrap()), got.as_str()), (Failure::SignIn, ""));
+        assert_eq!(failure(&steno_text::Error::Unreachable), Failure::NoConnection);
     }
 
     /// A made-up agent that says in which folder it is, what is there and what it was told.

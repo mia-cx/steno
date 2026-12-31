@@ -1,5 +1,5 @@
 //! The real microphone, models and apps.
-use super::{Chore, Input, Keys, Log, Progress, Update, World, speech::Speech};
+use super::{Chore, Input, Log, OtherKeys, Progress, Update, World, speech::Speech};
 use crate::{
     agents::{self, Agents},
     calls::{
@@ -85,7 +85,7 @@ pub struct Mac {
     search: Search,
     agents: Option<Agents>,
     log: PathBuf,
-    stenotab: Option<(StenoTab, Keys)>,
+    stenotab: Option<(StenoTab, OtherKeys)>,
     guard: Option<Guard>,
     /// `None` until a Call or Tab needs a text model.
     texts: Option<Arc<Texts>>,
@@ -102,7 +102,7 @@ pub struct Paths {
     pub models: PathBuf,
     pub log: PathBuf,
     /// StenoTab's database, and where its key is. `None` when Steno may not look there.
-    pub stenotab: Option<(PathBuf, Keys)>,
+    pub stenotab: Option<(PathBuf, OtherKeys)>,
 }
 
 impl Mac {

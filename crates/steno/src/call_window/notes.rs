@@ -244,7 +244,11 @@ impl Render for NotesPane {
         let comes_later = page.notes.lines().is_empty()
             && page.status.as_ref().is_some_and(|now| now.phase == Phase::Recording && now.room < Room::Everything);
         let (state, package) = (self.steno.state.read(cx), Package::Notes);
-        let needs_model = (!state.downloaded.contains(&package)).then(|| {
+        let failed = page.notes_failed.map(|why| {
+            let row = look.row("The Notes stopped", why.why(), []);
+            div().id("notes failed").test_support().role(Role::Status).aria_label(why.why()).child(row)
+        });
+        let needs_model = (!state.has_cloud_notes && !state.downloaded.contains(&package)).then(|| {
             let control = match state.downloading.get(&package) {
                 Some(done) => look.caption(format!("Downloading, {:.0}%", done * 100.)).into_any_element(),
                 None => {
@@ -269,6 +273,7 @@ impl Render for NotesPane {
             .pb(px(20.))
             .when(comes_later, |all| all.child(look.caption("This Mac makes the Notes after the call.")))
             .children(needs_model)
+            .children(failed)
             .children(summary)
             .children(sections);
         div()

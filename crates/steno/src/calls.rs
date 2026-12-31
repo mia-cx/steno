@@ -331,10 +331,17 @@ impl<P: Parts> Calls<P> {
                     self.desk.late.retain(|late| late.what != FILE);
                 }
                 if old.drafts != new.drafts {
+                    // Nothing more goes to a service whose key the owner took away. An agent may finish.
+                    if matches!(old.drafts, Some(TextModel::Cloud(..))) {
+                        self.papers.stop(&mut self.desk);
+                    }
                     let calls: Vec<_> = self.desk.pages.keys().copied().collect();
                     calls.into_iter().for_each(|call| self.papers.find(call, &mut self.desk));
                 }
                 if old.notes != self.desk.settings.notes {
+                    if let Some(live) = &mut self.live {
+                        live.stop_noting(&mut self.desk, now);
+                    }
                     self.find_calls_without_notes();
                 }
             }
@@ -861,6 +868,7 @@ pub fn load(store: &Store, call: CallId) -> steno_store::Result<Page> {
         wants_notes: wants_notes && matches!(state, CallState::Complete(_)),
         people: Vec::new(),
         opens_at: None,
+        notes_failed: None,
         project: project.map(Project::at),
         sources,
     };

@@ -20,7 +20,7 @@ use crate::{
     models::{self, Package},
     state::{
         Action, AppRule, AppSwitch, CallApp, Deleted, Detail, Entry, Export, Kept, Kind, Mode, ModelTrouble, Now,
-        OldWriting, Pairs, Permission, Service, State, Switch, Trouble,
+        OldWriting, Pairs, Permission, Secret, Service, State, Switch, Trouble,
     },
     tab,
 };
@@ -47,7 +47,7 @@ use steno_mac::{
     permissions::{AppSound, Control, Microphone, Permissions},
 };
 use steno_redact::Kind as Hidden;
-use steno_store::{Audio, CallId, Dictation, DictationId, Error, KeyStore, Recorder, Store, Written};
+use steno_store::{Audio, CallId, Dictation, DictationId, Error, KeyStore, Recorder, SecretStore, Store, Written};
 
 /// A longer gap in the sound is this long for the models, and as long as it was in the recording.
 const GAP: u64 = SAMPLE_RATE as u64;
@@ -61,7 +61,12 @@ const MOST: usize = 100_000;
 /// The meter moves this often.
 const METER: Duration = Duration::from_millis(50);
 
-pub type Keys = Arc<dyn KeyStore + Send + Sync>;
+pub type Keys = Arc<dyn SecretStore + Send + Sync>;
+/// One that is only read.
+pub type OtherKeys = Arc<dyn KeyStore + Send + Sync>;
+
+/// The name of the key for the owner's cloud model.
+const CLOUD_KEY: &str = "cloud model";
 
 /// Everything that the Engine hears about.
 pub enum Input {
@@ -181,6 +186,8 @@ pub struct Engine<W> {
     world: W,
     folders: Folders,
     keys: Keys,
+    /// For the cloud model, from the password store.
+    cloud_key: Secret,
     store: Option<Store>,
     state: State,
     /// The window doesn't have this state yet.
@@ -286,6 +293,7 @@ impl<W: World> Engine<W> {
             world,
             folders,
             keys,
+            cloud_key: Secret::default(),
             store: None,
             state: new_installation(memory),
             is_changed: true,
@@ -976,6 +984,25 @@ impl<W: World> Engine<W> {
                 self.world.read_stenotab(self.import, self.keeps_writing_since());
             }
             Action::Set(Switch::LaunchAtLogin, is_on) => self.world.launch_at_login(*is_on),
+            Action::SetCloud(cloud) => {
+                let key = cloud.as_ref().map(|(_, key)| key.clone());
+                let kept = match &key {
+                    Some(key) => self.keys.write(CLOUD_KEY, key.0.as_bytes()),
+                    None => self.keys.delete(CLOUD_KEY),
+                };
+                if let Err(error) = kept {
+                    self.folders.log.write(&format!("the password store refused a change of a key: {error}"));
+                    self.state.is_key_refused = true;
+                    if key.is_none() {
+                        // It stays in Settings, so the owner can try again, but nothing uses it any more.
+                        self.cloud_key = Secret::default();
+                        self.state.leave_cloud();
+                        self.save();
+                    }
+                    return;
+                }
+                self.cloud_key = key.unwrap_or_default();
+            }
             _ => {}
         }
         let is_talk = matches!(action, Action::Set(Switch::Mode(Mode::Talk), _));
@@ -1022,6 +1049,11 @@ impl<W: World> Engine<W> {
         let store = Store::open(&self.folders.store, &*self.keys)?;
         self.save_late(&store)?;
         saved::load(&mut self.state, Some(&store))?;
+        if self.state.cloud.is_some() {
+            let key = self.keys.read(CLOUD_KEY).ok().and_then(|key| String::from_utf8(key).ok());
+            // Without its key it is there, and says that the key isn't accepted.
+            self.cloud_key = key.map(Secret).unwrap_or_default();
+        }
         let dictations = store.dictations(MOST)?;
         self.incomplete = store.setting(INCOMPLETE)?.unwrap_or_default();
         self.take_over(&store, &dictations)?;
@@ -1139,6 +1171,9 @@ impl<W: World> Engine<W> {
         let state = &self.state;
         let has_notes = state.downloaded.contains(&Package::Notes);
         let notes = has_notes.then(|| TextModel::Local(self.folders.models.join(Package::Notes.files()[0].name)));
+        let cloud = || Some(TextModel::Cloud(state.cloud.clone()?, self.cloud_key.clone()));
+        // Only the owner sends the Notes there. Without it, they are made here again.
+        let notes = if state.has_cloud_notes { cloud() } else { notes };
         let kinds = [
             (Detail::Passwords, &[Hidden::Password, Hidden::Key][..]),
             (Detail::Bank, &[Hidden::Bank]),
@@ -1158,9 +1193,10 @@ impl<W: World> Engine<W> {
             reminds: state.is_on(Switch::RemindInCall),
             notes,
             servers: calls::mac::servers(&state.server),
-            drafts: state.drafts.map(|service| match service {
-                Service::ClaudeCode => TextModel::ClaudeCode,
-                Service::Codex => TextModel::Codex,
+            drafts: state.drafts.and_then(|service| match service {
+                Service::ClaudeCode => Some(TextModel::ClaudeCode),
+                Service::Codex => Some(TextModel::Codex),
+                Service::Cloud => cloud(),
             }),
             hides: hides.flat_map(|(_, kinds)| kinds.iter().copied()).collect(),
             countries: self.world.countries(),

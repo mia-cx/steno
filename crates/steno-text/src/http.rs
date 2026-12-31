@@ -10,13 +10,18 @@ use crate::{Error, SILENCE, reply::text};
 
 const CONNECT: Duration = Duration::from_secs(5);
 
-/// A client for other machines.
+/// A client for downloads.
 pub fn remote() -> Result<Client, Error> {
     Ok(Client::builder().connect_timeout(CONNECT).build()?)
 }
 
-/// A client for servers on this computer or the owner's network, which a proxy can't reach. It stays with the address that
-/// it gets: a server that sends it somewhere else would send the text there too.
+/// A client for a model on another machine. It stays with the address that it gets: a server that sends it somewhere else would send the text
+/// there too.
+pub fn service() -> Result<Client, Error> {
+    Ok(Client::builder().connect_timeout(CONNECT).redirect(Policy::none()).build()?)
+}
+
+/// The same for servers on this computer or the owner's network, which a proxy can't reach.
 pub fn local() -> Result<Client, Error> {
     Ok(Client::builder().connect_timeout(CONNECT).no_proxy().redirect(Policy::none()).build()?)
 }

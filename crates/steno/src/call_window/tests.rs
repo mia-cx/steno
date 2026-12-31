@@ -360,6 +360,12 @@ fn with_a_draft(cx: &mut TestAppContext) -> Screen {
 }
 
 #[gpui_kit::test]
+fn the_notes_say_why_they_stopped(cx: &mut TestAppContext) {
+    let shown = screen("call-no-key", cx);
+    assert!(shown.has("The key or the sign-in isn't accepted", cx));
+}
+
+#[gpui_kit::test]
 fn a_folder_for_drafts_is_picked_and_taken_away_again(cx: &mut TestAppContext) {
     let shown = screen("call-done", cx);
     shown.tab_to("New", cx);

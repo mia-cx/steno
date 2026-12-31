@@ -257,10 +257,13 @@ fn real(again: u32, cx: &mut App) -> Steno {
     let keys: engine::Keys = Arc::new(PasswordStore);
     let stenotab = folder.with_file_name("StenoTab/Personalization/personalization.sqlite");
     // A script that drives Steno never gets to what the owner wrote.
-    let stenotab = (!is_driven()).then(|| (stenotab, Arc::new(StenoTabKey) as engine::Keys));
+    let stenotab = (!is_driven()).then(|| (stenotab, Arc::new(StenoTabKey) as engine::OtherKeys));
     #[cfg(feature = "driver")]
     let (stenotab, folder, keys) = trial::place()
-        .map(|(folder, keys)| (Some((folder.with_file_name("stenotab.sqlite"), keys.clone())), folder, keys))
+        .map(|(folder, keys)| {
+            let stenotab = (folder.with_file_name("stenotab.sqlite"), keys.clone() as engine::OtherKeys);
+            (Some(stenotab), folder, keys)
+        })
         .unwrap_or((stenotab, folder, keys));
     let models = std::env::var_os("STENO_MODELS").map_or_else(|| folder.join("models"), PathBuf::from);
     let (inbox, input) = channel();
@@ -678,7 +681,7 @@ fn main_menu(cx: &mut App) {
 #[cfg(feature = "driver")]
 mod trial {
     use super::{Arc, PathBuf, engine::Keys};
-    use steno_store::{Error, KeyStore, Result};
+    use steno_store::{Error, KeyStore, Result, SecretStore};
 
     struct Files(PathBuf);
 
@@ -690,6 +693,12 @@ mod trial {
         fn write(&self, name: &str, key: &[u8]) -> Result<()> {
             std::fs::create_dir_all(&self.0)?;
             Ok(std::fs::write(self.0.join(name), key)?)
+        }
+    }
+
+    impl SecretStore for Files {
+        fn delete(&self, name: &str) -> Result<()> {
+            Ok(std::fs::remove_file(self.0.join(name))?)
         }
     }
 
