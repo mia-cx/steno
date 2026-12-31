@@ -125,6 +125,7 @@ pub struct Settings {
     pub prompt: PromptSettings,
     pub learns_suggestions: bool,
     pub learns_typing: bool,
+    pub removed_words: BTreeMap<String, f64>,
 }
 
 impl Settings {
@@ -145,14 +146,13 @@ impl Settings {
                 place: reads(Context::Place),
                 clipboard: reads(Context::Clipboard),
                 recent: reads(Context::Recent),
-                voice: reads(Context::Voice),
                 about_me: state.about_me.clone(),
                 // Nothing gives Tab these yet, so the window has no switches for them.
                 screen: false,
-                similar: false,
             },
             learns_suggestions: state.is_on(Switch::LearnSuggestions),
             learns_typing: state.is_on(Switch::LearnTyping),
+            removed_words: state.removed_words.clone(),
         }
     }
 }
@@ -165,6 +165,8 @@ pub enum Update {
     Doing(Now),
     /// How many pieces of writing Tab remembers.
     Learned(usize),
+    /// The words that it learned, first the ones that save the most letters.
+    Words(u64, Vec<String>),
     /// Whether macOS keeps the clipboard from Tab.
     ClipboardClosed(bool),
     /// How many texts of StenoTab are new here, and the number of the last one that it had.

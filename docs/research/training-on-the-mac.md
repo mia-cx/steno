@@ -47,7 +47,7 @@ From how many texts on? Keys saved with the Adapter, against the best way withou
 
 **The Adapter also answers sooner.** The middle wait for the first letters is about 40 ms, against 190 to 450 ms with examples from 5,000 texts in the prompt. The examples that fit best change while somebody types, so the model has to read them again. With the Adapter they can go: putting them back changed the keys saved by -0.5 to +1.0 in 100. Steno itself chooses its examples once for each field, so it doesn't have that wait.
 
-**The examples hardly help.** Beyond the word model, they save 0.8 keys in 100 in English, 0.3 in Dutch and 2.1 in the chat style.
+**The examples hardly help.** Beyond the word model, they save 0.8 keys in 100 in English, 0.3 in Dutch and 2.1 in the chat style. That was with five of the latest texts and five about the same subject. [More of them help a little more](#what-helps-without-training).
 
 ## The word model on the final code
 
@@ -65,6 +65,28 @@ The same texts, with everything Tab has after 5,000 texts, once with the word mo
 - The Adapter wasn't measured again. Its rows use the first try too, so they compare with the row above them and not with this table.
 - **The first letters come from the text model more often now.** The word model had something to say 42 to 49% of the times that Tab looked for a suggestion, and now 29 to 31%. It answers at once. The text model takes about 68 ms after the last letter, the first time in a field too, measured through the whole Engine with made-up fields (`crates/steno/src/tab/real.rs`).
 - Chinese, Japanese, Thai, Lao, Burmese and Khmer put no spaces between words. The word model took a whole sentence for one word there, and now leaves those to the text model.
+
+## What helps without training
+
+Measured on 31 December 2026 for [issue 109](https://github.com/mia-cx/steno/issues/109), on 100 held-out texts in the chat style and 24 of each author, with the same model. Each number is how many more keys in 100 are saved than by Tab before this change, with the range of chance.
+
+| After | Description of the voice | Very certain phrases | Texts about the same subject | More examples when they are short |
+| ---: | ---: | ---: | ---: | ---: |
+| 50 texts | -0.2 (-0.7 to +0.3) | 0.0 | +0.5 (0.0 to +1.1) | **+0.9** (+0.3 to +1.4) |
+| 200 texts | -0.1 (-0.5 to +0.3) | +0.1 (0.0 to +0.1) | +0.7 (+0.1 to +1.3) | **+0.8** (+0.2 to +1.3) |
+| 1,000 texts | -0.3 (-0.7 to +0.1) | +0.1 (0.0 to +0.2) | +0.6 (+0.1 to +1.2) | **+0.7** (+0.1 to +1.1) |
+| 5,000 texts | | | | +0.7 (-0.1 to +1.5) |
+| In Tab now | no | yes | no | yes |
+
+The last column is the final code, so it has the phrases too. After 5,000 texts it was only measured on half of the held-out texts. Per writer, over the first three rows: +1.5 in the chat style, +0.8 for the Dutch author and 0.0 for the English one.
+
+- **The description of the voice** ("I often start casual writing in lowercase") saved no keys for anybody. Tab doesn't have it any more.
+- **A phrase** counts when it came at least three times, and at least 70% of what ever followed its last two words is this next word. That happens seldom. It was right 11 of 11 times in the chat style, 13 of 26 in English and 1 of 7 in Dutch, and it only saved keys in the chat style, 0.2 in 100. Its habits are made up, so real phrases may do better or worse.
+- **Texts about the same subject** came from Apple's sentence embeddings, as in StenoTab, chosen after three words and then every eight. Chosen again at every letter they helped more (+1.9 after 200 texts, without the English author), but the first letters then took 218 ms instead of 44. macOS has these embeddings for English and not for Dutch or German on this Mac, and 5,000 texts take one to two minutes. Choosing by shared words did as well as the embeddings, and ten of the latest texts instead of five did as well as both. So Tab only takes more of the latest.
+- **How many examples:** five, and up to twenty when they are short, as long as all of them are no longer than 1,000 letters. With more room the model takes too long to read them when the cursor comes to another field.
+- **Tab now starts to read as soon as the cursor comes to a field.** It waited 150 ms before. That pays for the extra examples: over three rounds, half of the first suggestions came within 500 ms before and 516 ms after when somebody typed at once, and 9 of 10 within 1.07 and 0.97 seconds. After a second of rest it was 67 ms both times, and every later letter took as long as before.
+
+The ways that didn't make it are in `evaluate` at commit `9a98c7a`.
 
 ## What training costs
 
@@ -132,7 +154,7 @@ Give every Adapter a new file name. With another file under the same name, the s
 
 ## Measure again
 
-`training-on-the-mac/repeat.sh <folder> <gguf>` puts all the steps in order, about eight hours of computing. Put it behind the lock that the other measurements use. I ran the steps one by one, in short rounds, and never this script as a whole. It also picks slightly other test texts, so expect small differences. The tables with the word model everywhere need the code from before that change (`bf70b37`). The parts also work alone, and each says at the top how:
+`training-on-the-mac/repeat.sh <folder> <gguf>` puts all the steps in order, about eight hours of computing. Put it behind the lock that the other measurements use. I ran the steps one by one, in short rounds, and never this script as a whole. It also picks slightly other test texts, so expect small differences. The tables with the word model everywhere need the code from before that change (`bf70b37`), and the ones with examples need `6c12832`, because `e` stands for what Tab has now. The parts also work alone, and each says at the top how:
 
 | Script | What it does |
 | --- | --- |

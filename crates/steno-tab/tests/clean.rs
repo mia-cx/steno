@@ -43,8 +43,6 @@ fn drops_a_repeated_prompt_and_markup() {
         "I am writing an email on example.com",
         "I have this saved to my clipboard:",
         "I have recently written text like:",
-        "Other relevant examples of my writing are:",
-        "I have noticed that my writing typically looks like this:",
         "I describe myself like this:",
         "Some additional context that may or may not be relevant to my writing:",
         "\n some text that is visible on the screen around where I am typing:",

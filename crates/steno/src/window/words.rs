@@ -45,21 +45,7 @@ impl Main {
     }
 
     fn dictionary(&self, cx: &mut Context<Self>) -> AnyElement {
-        let look = self.look;
-        let words = self.state(cx).dictionary.iter().map(|word| {
-            let delete = delete(format!("Delete {word}")).on_click(self.sends(Action::DeleteWord(word.clone())));
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .pl(px(10.))
-                .pr(px(3.))
-                .h(px(26.))
-                .rounded(px(8.))
-                .bg(look.button)
-                .child(word.clone())
-                .child(delete)
-        });
+        let words = self.state(cx).dictionary.iter().map(|word| self.chip(word, Action::DeleteWord(word.clone())));
         let add = push("add word", "Add")
             .accessibility_label("Add to dictionary")
             .disabled(self.word.read(cx).value().trim().is_empty())
@@ -71,6 +57,21 @@ impl Main {
             .child(div().flex().gap(px(8.)).child(field(&self.word, "Name or term")).child(add))
             .child(div().flex().flex_wrap().gap(px(6.)).children(words))
             .into_any_element()
+    }
+
+    /// A word that can be deleted.
+    pub(super) fn chip(&self, word: &str, action: Action) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .pl(px(10.))
+            .pr(px(3.))
+            .h(px(26.))
+            .rounded(px(8.))
+            .bg(self.look.button)
+            .child(word.to_owned())
+            .child(delete(format!("Delete {word}")).on_click(self.sends(action)))
     }
 
     pub(super) fn add_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {

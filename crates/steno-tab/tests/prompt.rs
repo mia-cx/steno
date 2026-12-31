@@ -21,8 +21,6 @@ fn everything() -> PromptSettings {
         screen: true,
         clipboard: true,
         recent: true,
-        similar: true,
-        voice: true,
         about_me: "I usually type in English or Dutch.".into(),
     }
 }
@@ -30,14 +28,11 @@ fn everything() -> PromptSettings {
 #[test]
 fn builds_the_whole_prompt_in_order() {
     let recent = [passage("deleting the stale entry", " fixed it for me too"), passage("I think the", " name changed")];
-    let similar = passage("re-adding the app", " fixed it here");
     let context = Context {
         place: safari(),
         screen: "Alex: This shortcut stopped working.\n\nRobin: Adding the app again fixed it.",
         clipboard: "The app needs a stable name.",
         recent: recent.iter().collect(),
-        similar: vec![&similar],
-        voice: "I usually write short, direct messages.",
     };
     let expected = "\
 I am typing the text at the end of this document on my computer.
@@ -57,17 +52,6 @@ Text:
 §I think the
 Insertion:
 § name changed
-
-Other relevant examples of my writing are:
-
-Text:
-§re-adding the app
-Insertion:
-§ fixed it here
-
-I have noticed that my writing typically looks like this:
-
-I usually write short, direct messages.
 
 I describe myself like this:
 
@@ -94,23 +78,16 @@ My writing:
 
 #[test]
 fn leaves_out_what_the_owner_turned_off() {
-    let (recent, similar) = (passage("RECENT", "one"), passage("SIMILAR", "one"));
-    let context = Context {
-        place: safari(),
-        screen: "SCREEN",
-        clipboard: "CLIPBOARD",
-        recent: vec![&recent],
-        similar: vec![&similar],
-        voice: "VOICE",
-    };
+    let recent = passage("RECENT", "one");
+    let context = Context { place: safari(), screen: "SCREEN", clipboard: "CLIPBOARD", recent: vec![&recent] };
     let shown = |settings: &PromptSettings| {
         let text = prompt(settings, &context, "hello", "");
-        ["Safari", "SCREEN", "CLIPBOARD", "RECENT", "SIMILAR", "VOICE", "Dutch"].map(|part| text.contains(part))
+        ["Safari", "SCREEN", "CLIPBOARD", "RECENT", "Dutch"].map(|part| text.contains(part))
     };
-    assert_eq!(shown(&everything()), [true; 7]);
-    assert_eq!(shown(&PromptSettings::default()), [true, false, false, true, false, false, false]);
+    assert_eq!(shown(&everything()), [true; 5]);
+    assert_eq!(shown(&PromptSettings::default()), [true, false, false, true, false]);
     let nothing = PromptSettings { place: false, recent: false, ..PromptSettings::default() };
-    assert_eq!(shown(&nothing), [false; 7]);
+    assert_eq!(shown(&nothing), [false; 5]);
 }
 
 #[test]
@@ -121,6 +98,16 @@ fn uses_made_up_examples_until_there_are_real_ones() {
     let with = prompt(&settings, &Context { recent: vec![&example], ..Context::default() }, "yo what's up", "");
     assert!(without.contains("Some examples of my writing:\n\n§yo what's up with you?\n\n§hey, are you around later?"));
     assert!(!with.contains("Some examples of my writing:"));
+}
+
+#[test]
+fn there_are_more_examples_when_they_are_short() {
+    for (length, count) in [(4, 20), (50, 14), (120, 7), (290, 5), (2_000, 5)] {
+        let examples: Vec<_> = (0..20).map(|_| passage("", &"é".repeat(length))).collect();
+        let context = Context { recent: examples.iter().collect(), ..Context::default() };
+        let text = prompt(&PromptSettings::default(), &context, "hello", "");
+        assert_eq!(text.matches("Insertion:").count(), count, "of {length} letters");
+    }
 }
 
 #[test]

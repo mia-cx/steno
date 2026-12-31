@@ -164,13 +164,14 @@ fn a_question_that_nobody_waits_for_is_stopped() {
 fn the_model_reads_the_prompt_as_soon_as_a_field_has_the_cursor() {
     let mut desk = Desk::new();
     desk.fake().model = Model::Hangs;
+    desk.opens(app("com.apple.Notes", "Notes"), "passed by");
+    desk.fake().stopped.clear();
     desk.opens(app("com.apple.mail", "Mail"), "mail");
-    desk.wait(100);
-    assert!(desk.fake().asked.is_empty(), "the cursor may only pass by");
-    desk.wait(100);
-    let (ask, ready, most) = desk.fake().asked[0].clone();
+    assert!(desk.fake().stopped.contains(&READY), "the cursor only passed by the first one");
+    let (ask, ready, most) = desk.fake().asked.last().unwrap().clone();
     assert_eq!((ask, most), (READY, 1));
     assert!(ready.contains("in Mail"));
+    desk.fake().stopped.clear();
     desk.types("Than");
     assert!(desk.fake().stopped.contains(&READY), "the question doesn't wait behind it");
     // The model only has to read what is new.
@@ -443,7 +444,7 @@ fn a_change_of_the_settings_ends_everything_that_is_open() {
             let asked = std::mem::take(&mut desk.fake().asked);
             desk.fake().is_slow = true;
             desk.set(change.clone());
-            assert!(desk.tabs.asking.is_empty() && desk.tabs.ready_at.is_none());
+            assert!(desk.tabs.asking.is_empty() && desk.fake().stopped.contains(&READY));
             assert!(asked.iter().all(|(ask, ..)| desk.tabs.parts.stopped.contains(ask)), "{change:?}, {text:?}");
             // Nobody listens to the answer any more.
             asked.iter().for_each(|(ask, ..)| desk.send(Input::Answer { ask: *ask, piece: Some(" late".into()) }));
@@ -530,16 +531,13 @@ fn after_writing(desk: &mut Desk) {
 #[test]
 fn every_kind_of_context_reaches_the_model_only_when_its_switch_is_on() {
     let set = |what, is_on| Action::Set(Switch::Read(what), is_on);
-    for (what, part) in [
-        (Read::Place, "in Notes"),
-        (Read::Clipboard, "tulips in the shed"),
-        (Read::Recent, "greenhouse"),
-        (Read::Voice, "in lowercase"),
-    ] {
+    for (what, part) in
+        [(Read::Place, "in Notes"), (Read::Clipboard, "tulips in the shed"), (Read::Recent, "greenhouse")]
+    {
         let prompt = |is_on: bool| {
             let mut desk = Desk::new();
             desk.fake().clipboard = Some("tulips in the shed".into());
-            for other in [Read::Place, Read::Clipboard, Read::Recent, Read::Voice] {
+            for other in [Read::Place, Read::Clipboard, Read::Recent] {
                 desk.set(set(other, is_on == (other == what)));
             }
             after_writing(&mut desk);
@@ -1160,4 +1158,46 @@ fn writing_from_stenotab_also_comes_over_while_stenotab_runs() {
     desk.fake().answers.extend([Input::BringOver(more, 2), Input::Forget]);
     desk.settle();
     assert_eq!((desk.learned(), desk.tabs.passages.len()), (vec![], 0));
+}
+
+#[test]
+fn a_word_that_the_owner_removes_is_used_nowhere_until_undo() {
+    let mut desk = Desk::new();
+    after_writing(&mut desk);
+    // What this test types would teach it other words.
+    desk.set(Action::Set(Switch::LearnTyping, false));
+    let words = |desk: &mut Desk| {
+        desk.send(Input::ShowWords(7));
+        match desk.fake().updates.last() {
+            Some(Update::Words(7, words)) => words.clone(),
+            update => panic!("{update:?}"),
+        }
+    };
+    let is_used = |desk: &mut Desk| {
+        desk.goes_to(Paper { id: "another".into(), ..Paper::default() });
+        desk.types("This is a gree");
+        let is_known = desk.fake().shown.as_ref().is_some_and(|text| text.starts_with("nhouse"));
+        desk.types("k");
+        let is_in_prompt = desk.prompt().contains("greenhouse");
+        desk.goes_to(away());
+        (is_known, is_in_prompt)
+    };
+    assert!(words(&mut desk).contains(&"greenhouse".into()));
+    assert_eq!(is_used(&mut desk), (true, true));
+
+    let (stored, unloads) = (desk.learned().len(), desk.fake().unloads);
+    desk.set(Action::RemoveLearned("greenhouse".into()));
+    assert_eq!(desk.fake().unloads, unloads + 1, "the model read it");
+    let left = words(&mut desk);
+    assert!(!left.contains(&"greenhouse".into()) && left.contains(&"meet".into()), "{left:?}");
+    assert_eq!(is_used(&mut desk), (false, false));
+    assert_eq!(desk.learned().len(), stored, "only the word goes");
+
+    desk.set(Action::Undo);
+    assert!(words(&mut desk).contains(&"greenhouse".into()));
+    assert_eq!(is_used(&mut desk), (true, true));
+
+    // The list is also there while Tab doesn't work.
+    desk.set(Action::Set(Switch::Mode(Mode::Tab), false));
+    assert!(words(&mut desk).contains(&"greenhouse".into()));
 }

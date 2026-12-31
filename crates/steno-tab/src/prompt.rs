@@ -14,8 +14,6 @@ const OPENING: &str = "I am typing the text at the end of this document on my co
 const PLACE: &str = "Some additional context that may or may not be relevant to my writing:";
 const STARTER_EXAMPLES: &str = "Some examples of my writing:";
 const RECENT: &str = "I have recently written text like:";
-const SIMILAR: &str = "Other relevant examples of my writing are:";
-const VOICE: &str = "I have noticed that my writing typically looks like this:";
 const ABOUT_ME: &str = "I describe myself like this:";
 const PERSPECTIVE: &str = "I am not an assistant and won't explain more than what the conversation requires.";
 const SCREEN: &str = "Some text that is visible on the screen around where I am typing:";
@@ -27,13 +25,11 @@ const AFTER: &str = "What comes right after the part I am currently typing:";
 const CURRENT: &str = "The part of my writing I am currently typing:";
 
 /// Every line of ours that a model may repeat instead of continuing the text.
-pub(crate) const OWN_LINES: [&str; 17] = [
+pub(crate) const OWN_LINES: [&str; 15] = [
     OPENING,
     PLACE,
     STARTER_EXAMPLES,
     RECENT,
-    SIMILAR,
-    VOICE,
     ABOUT_ME,
     PERSPECTIVE,
     SCREEN,
@@ -65,6 +61,12 @@ const STARTERS: [&str; 11] = [
     "no worries, that works for me",
 ];
 
+/// So many examples are always there. More of them save more keys, but the model reads them all when the cursor comes to
+/// another field, and that has to be done before the owner has typed a word. So more only come when all of them together
+/// are no longer than this (`docs/research/training-on-the-mac.md`).
+const LEAST_EXAMPLES: usize = 5;
+const EXAMPLES_LENGTH: usize = 1_000;
+
 /// What the owner lets Tab tell the model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -74,23 +76,13 @@ pub struct PromptSettings {
     pub screen: bool,
     pub clipboard: bool,
     pub recent: bool,
-    pub similar: bool,
-    pub voice: bool,
     /// How the owner describes themself. Empty leaves it out.
     pub about_me: String,
 }
 
 impl Default for PromptSettings {
     fn default() -> Self {
-        Self {
-            place: true,
-            screen: false,
-            clipboard: false,
-            recent: true,
-            similar: false,
-            voice: false,
-            about_me: String::new(),
-        }
+        Self { place: true, screen: false, clipboard: false, recent: true, about_me: String::new() }
     }
 }
 
@@ -102,10 +94,6 @@ pub struct Context<'a> {
     pub clipboard: &'a str,
     /// From [`recent`](crate::recent).
     pub recent: Vec<&'a Passage>,
-    /// From [`similar`](crate::similar).
-    pub similar: Vec<&'a Passage>,
-    /// From [`describe_voice`](crate::describe_voice).
-    pub voice: &'a str,
 }
 
 /// Builds the prompt around the text before and after the cursor.
@@ -129,8 +117,6 @@ pub fn prompt(settings: &PromptSettings, context: &Context, before: &str, after:
         section(settings.place, PLACE, &place_sentence(&context.place)),
         section(settings.recent && context.recent.is_empty(), STARTER_EXAMPLES, &starters),
         section(settings.recent, RECENT, &examples(&context.recent)),
-        section(settings.similar, SIMILAR, &examples(&context.similar)),
-        section(settings.voice, VOICE, context.voice),
         section(true, ABOUT_ME, head(&settings.about_me, 2_000)),
         Some(PERSPECTIVE.into()),
         section(settings.screen, SCREEN, head(context.screen, 4_000)),
@@ -173,5 +159,11 @@ fn examples(passages: &[&Passage]) -> String {
         let (before, text) = (tail(&passage.before, 300), head(&passage.text, 300));
         format!("Text:\n{MARK}{before}\nInsertion:\n{MARK}{text}")
     };
-    passages.iter().map(example).collect::<Vec<_>>().join("\n\n")
+    let mut length = 0;
+    let fits = |(index, example): &(usize, String)| {
+        length += example.chars().count();
+        *index < LEAST_EXAMPLES || length <= EXAMPLES_LENGTH
+    };
+    let examples = passages.iter().map(example).enumerate().take_while(fits);
+    examples.map(|(_, example)| example).collect::<Vec<_>>().join("\n\n")
 }

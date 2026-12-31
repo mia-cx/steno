@@ -10,6 +10,7 @@ use gpui_kit::{
         button::ButtonVariant,
         input::{IndentInline, InputState, OutdentInline, Textarea},
     },
+    prelude::FluentBuilder,
     *,
 };
 
@@ -38,7 +39,6 @@ impl Main {
             (Read::Place, "Where I'm typing", "App, website and kind of text field"),
             (Read::Clipboard, "Clipboard", clipboard),
             (Read::Recent, "What I wrote recently", ""),
-            (Read::Voice, "How I write", "Sentence length, capitals and punctuation"),
         ];
         let kept = [
             (Kept::DictatedText, "Dictated text"),
@@ -90,14 +90,18 @@ impl Main {
                 read.map(|(what, name, detail)| self.switch(name, detail, Switch::Read(what), cx)),
             ));
             sections.push(look.section("About Me", [self.about_me()]));
-            sections.push(look.section(
-                "Tab Learns From",
-                [
-                    self.switch("Suggestions I accept", "", Switch::LearnSuggestions, cx),
-                    self.switch("Everything I type", "", Switch::LearnTyping, cx),
-                    self.learned(state.learned, cx),
-                ],
-            ));
+            sections.push(
+                look.section(
+                    "Tab Learns From",
+                    [
+                        self.switch("Suggestions I accept", "", Switch::LearnSuggestions, cx),
+                        self.switch("Everything I type", "", Switch::LearnTyping, cx),
+                        self.learned(cx),
+                    ]
+                    .into_iter()
+                    .chain(state.learned_words.as_deref().map(|words| self.learned_words(words, cx))),
+                ),
+            );
         }
         sections.extend([
             look.section(
@@ -120,13 +124,23 @@ impl Main {
             .into_any_element()
     }
 
-    /// What it is made of is private, so the window only says how much there is.
-    fn learned(&self, count: usize, cx: &Context<Self>) -> AnyElement {
+    /// What it is made of is private, so the window only says how much there is until the owner asks for the words.
+    fn learned(&self, cx: &Context<Self>) -> AnyElement {
+        let state = self.state(cx);
+        let (count, is_open) = (state.learned, state.learned_words.is_some());
         let detail = match count {
             0 => "Nothing yet".into(),
             1 => "1 text".into(),
             count => format!("{count} texts"),
         };
+        let show = push("show learned", if is_open { "Hide Words" } else { "Show Words" })
+            .accessibility_label(if is_open {
+                "Hide the words that Tab learned"
+            } else {
+                "Show the words that Tab learned"
+            })
+            .disabled(count == 0)
+            .on_click(self.sends(Action::ShowLearned(!is_open)));
         let delete = push("delete learned", "Delete…")
             .accessibility_label("Delete what Tab learned")
             .disabled(count == 0)
@@ -134,7 +148,27 @@ impl Main {
                 let what = "Tab starts again without your words and your way of writing.";
                 this.confirm_deleting("Delete what Tab learned?", what, "Delete", || Action::ForgetWriting, window, cx)
             }));
-        self.look.row("What Tab learned", detail, [delete.into_any_element()]).into_any_element()
+        self.look
+            .row("What Tab learned", detail, [show.into_any_element(), delete.into_any_element()])
+            .into_any_element()
+    }
+
+    /// The words that save the most, and the search finds the rest.
+    fn learned_words(&self, words: &[String], cx: &Context<Self>) -> AnyElement {
+        /// Nobody reads through more than this.
+        const MOST: usize = 60;
+        let search = self.searched(cx);
+        let found = words.iter().filter(|word| word.to_lowercase().contains(&search)).take(MOST);
+        let chips: Vec<_> = found.map(|word| self.chip(word, Action::RemoveLearned(word.clone()))).collect();
+        let none = if words.is_empty() { "No word came back often enough yet" } else { "No words found" };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(self.search_field())
+            .when(chips.is_empty(), |this| this.child(div().text_color(self.look.secondary).child(none)))
+            .child(div().flex().flex_wrap().gap(px(6.)).children(chips))
+            .into_any_element()
     }
 
     fn about_me(&self) -> AnyElement {

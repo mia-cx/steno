@@ -71,6 +71,7 @@ impl Page {
         match self {
             Self::Models => "Search models",
             Self::Settings => "Search apps",
+            Self::Privacy => "Search words",
             _ => "Search what you said",
         }
     }
@@ -325,7 +326,7 @@ impl Main {
     fn undo(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let look = self.look;
         let what = match self.state(cx).deleted.as_ref()? {
-            Deleted::Word(word) => format!("Deleted “{word}”"),
+            Deleted::Word(word) | Deleted::LearnedWord(word) => format!("Deleted “{word}”"),
             Deleted::Pair(_, from, _) => format!("Deleted “{from}”"),
             Deleted::Entries(entries) if entries.len() == 1 => "Deleted 1 text".into(),
             Deleted::Entries(entries) => format!("Deleted {} texts", entries.len()),

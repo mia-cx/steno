@@ -1,7 +1,9 @@
 //! What Tab learns from the owner's writing.
 
+use std::collections::BTreeMap;
+
 use steno_tab::{By, Time};
-use steno_tab::{Edit, Ending, Episode, How, Learned, Passage, Place, WordModel, describe_voice, recent, similar};
+use steno_tab::{Edit, Ending, Episode, How, Learned, Passage, Place, WordModel, recent};
 
 const HOUR: Time = 3_600.0;
 
@@ -22,18 +24,26 @@ fn model(passages: &[(How, &str, &str, &str)]) -> WordModel {
 }
 
 #[test]
-fn finishes_words_the_owner_repeats_and_guesses_no_other() {
+fn finishes_words_and_certain_phrases_and_guesses_no_other() {
     use How::*;
     let phrase = (Typed, "can you open a ", "pull request for this", "chat");
     let name = (Typed, "open ", "StenoTab", "chat");
     let accent = (Typed, "nog ", "één keer", "chat");
     let chinese = (Typed, "", "我们明天去公园。我用StenoTab", "chat");
     type Case<'a> = (&'a str, Vec<(How, &'a str, &'a str, &'a str)>, &'a str, Option<&'a str>);
-    let cases: [Case; 13] = [
+    let cases: [Case; 16] = [
         ("half a word", vec![phrase; 3], "can you open a pull req", Some("uest")),
         ("in another sentence", vec![phrase; 3], "that is my own req", Some("uest")),
-        ("a whole word", vec![phrase; 3], "can you open a pull", None),
-        ("after a space", vec![phrase; 3], "can you open a ", None),
+        ("the next word of a phrase", vec![phrase; 3], "please open a pull", Some(" request")),
+        ("after a space", vec![phrase; 3], "can you open a ", Some("pull")),
+        ("a phrase that came twice", vec![phrase; 2], "can you open a ", None),
+        ("one word before it isn't enough", vec![phrase; 3], "what a ", None),
+        (
+            "two ways to go on",
+            vec![phrase, phrase, phrase, (Typed, "open a ", "door", "chat"), (Typed, "open a ", "door", "chat")],
+            "open a ",
+            None,
+        ),
         ("capitals", vec![name; 3], "open steno", Some("Tab")),
         ("accents", vec![accent; 2], "nog ee", Some("n")),
         ("only once", vec![(Typed, "hi ", "oneoffname", "chat")], "hi one", None),
@@ -70,10 +80,39 @@ fn lists_the_owners_words_with_their_usual_spelling() {
     let mut model = WordModel::default();
     model.learn(&passage(How::Taken, "use ", "StenoTab.", "chat", 100.0));
     model.learn(&passage(How::Typed, "open ", "stenotab", "chat", 200.0));
+    model.learn(&passage(How::Typed, "open ", "mail once", "chat", 200.0));
     model.learn(&passage(How::Typed, "open ", "mail", "chat", 200.0));
     let words = model.vocabulary();
     assert_eq!(words.len(), 2);
     assert_eq!((words[0].text.as_str(), words[0].evidence, words[0].last_seen), ("StenoTab", 3.5, 200.0));
+
+    (0..9).for_each(|_| model.learn(&passage(How::Typed, "", "the", "chat", 200.0)));
+    assert_eq!(model.vocabulary()[0].text, "StenoTab", "a long word saves more than one that is everywhere");
+}
+
+#[test]
+fn a_removed_word_stays_away_until_somebody_writes_it_again() {
+    let removed = BTreeMap::from([("Dahlia".to_owned(), 10.0)]);
+    let mut model = WordModel::without(&removed);
+    let old = passage(How::Typed, "I grow ", "dahlias and a dahlia", "chat", 5.0);
+    (0..3).for_each(|_| model.learn(&old));
+    let complete = |model: &WordModel, half| model.complete(half, &place("chat"), 20.0);
+    assert_eq!(complete(&model, "one dahl").as_deref(), Some("ias"), "that is another word");
+    assert!(!model.vocabulary().iter().any(|word| word.text == "dahlia"));
+    assert!(model.is_removed(&old) && model.is_removed(&passage(How::Typed, "a DAHLIA", " is red", "chat", 5.0)));
+
+    let new = passage(How::Typed, "this ", "dahlia", "chat", 15.0);
+    assert!(!model.is_removed(&new));
+    (0..2).for_each(|_| model.learn(&new));
+    assert!(model.vocabulary().iter().any(|word| word.text == "dahlia"));
+    assert_eq!(complete(&model, "this dahl").as_deref(), Some("ia"));
+
+    // Half of it was typed, and a suggestion finished it.
+    assert!(model.is_removed(&passage(How::Taken, "a dah", "lia", "chat", 5.0)));
+    // Removed twice, with other capitals. The last time counts, whichever comes first.
+    let removed = BTreeMap::from([("Dahlia".to_owned(), 20.0), ("dahlia".to_owned(), 10.0)]);
+    let again = BTreeMap::from([("Dahlia".to_owned(), 10.0), ("dahlia".to_owned(), 20.0)]);
+    assert!([removed, again].iter().all(|removed| WordModel::without(removed).is_removed(&new)));
 }
 
 #[test]
@@ -106,43 +145,6 @@ fn recent_examples_count_repeats_once_and_prefer_the_same_app() {
     ];
     assert_eq!(recent(&passages, &place("chat"), now), [&passages[1], &passages[2]]);
     assert_eq!(recent(&passages, &place("work"), now), [&passages[2], &passages[1]]);
-}
-
-#[test]
-fn similar_examples_are_about_the_same_thing() {
-    let passages = [
-        (passage(How::Taken, "dinner recipe", " with garlic", "chat", 0.0), vec![0.0, 1.0, 0.0]),
-        (passage(How::Taken, "the permission", " stopped working", "chat", 0.0), vec![1.0, 0.0, 0.0]),
-        (passage(How::Taken, "from another model", "", "chat", 0.0), vec![1.0, 0.0]),
-        (passage(How::Undone, "the permission", " was refused", "chat", 0.0), vec![1.0, 0.0, 0.0]),
-    ];
-    let vectors = passages.iter().map(|(passage, vector)| (passage, vector.as_slice()));
-    assert_eq!(similar(vectors, &[0.95, 0.05, 0.0], &place("chat"), 0.0), [&passages[1].0]);
-}
-
-#[test]
-fn describes_how_the_owner_writes() {
-    let texts = [
-        "yeah that's fixed now",
-        "can you open the pullRequest?",
-        "i don't think that's right?",
-        "what's the llama.cpp status?",
-        "yep that's good",
-        "could you check OAuthToken?",
-        "i'll do that later",
-        "does SwiftUI still do this?",
-        "nah that's fine 🎉",
-        "can we ship it?",
-    ];
-    assert_eq!(describe_voice(texts[..9].iter().copied()), None, "too few texts");
-    assert_eq!(
-        describe_voice(texts).unwrap(),
-        "I usually write short, direct messages. I often start casual writing in lowercase. \
-         I use contractions frequently. I often ask direct questions. I sometimes use emoji. \
-         I use technical terms and identifier-style casing when they are relevant."
-    );
-    let formal = describe_voice(["Thank you for the report, I will read it tomorrow."; 10]).unwrap();
-    assert_eq!(formal, "I usually write concise, medium-length text.");
 }
 
 #[test]

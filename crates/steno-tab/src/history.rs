@@ -12,8 +12,8 @@ use crate::text::tail;
 const BEFORE_KEPT: usize = 200;
 /// Writing stops counting as one piece after this many seconds without a key.
 const IDLE: Time = 2.0;
-/// Examples in one prompt, of each sort.
-const EXAMPLES: usize = 5;
+/// The most examples in one prompt. So many only fit when they are short.
+const EXAMPLES: usize = 20;
 const DAY: Time = 24.0 * 60.0 * 60.0;
 
 /// Something to learn from. The app stores it, so that everything learned can be rebuilt after the owner deletes some.
@@ -246,52 +246,21 @@ pub fn recent<'a>(passages: impl IntoIterator<Item = &'a Passage>, place: &Place
             *latest = passage;
         }
     }
-    best(groups.into_values().map(|(passage, count)| {
+    let score = |(passage, count): (&'a Passage, u32)| {
         let taken = if passage.how == How::Taken { 0.25 } else { 0.0 };
-        let score = freshness(passage, now, 14.0) + f64::from(count).ln_1p() + place.likeness(&passage.place) + taken;
+        let score = freshness(passage, now) + f64::from(count).ln_1p() + place.likeness(&passage.place) + taken;
         (passage, score)
-    }))
-}
-
-/// The best examples that are about the same thing as the text at the cursor.
-///
-/// `meaning` and the numbers beside each passage are embeddings. The app makes them, all with one model.
-pub fn similar<'a>(
-    passages: impl IntoIterator<Item = (&'a Passage, &'a [f32])>,
-    meaning: &[f32],
-    place: &Place,
-    now: Time,
-) -> Vec<&'a Passage> {
-    /// Anything below this is about something else.
-    const LEAST: f64 = 0.25;
-    let examples = passages.into_iter().filter(|(passage, _)| passage.is_example());
-    best(examples.filter_map(|(passage, vector)| {
-        let alike = cosine(vector, meaning).filter(|&alike| alike >= LEAST)?;
-        Some((passage, alike + place.likeness(&passage.place) * 0.1 + freshness(passage, now, 30.0) * 0.1))
-    }))
-}
-
-/// The highest scores first, and the latest one of two that score the same.
-fn best<'a>(scored: impl Iterator<Item = (&'a Passage, f64)>) -> Vec<&'a Passage> {
-    let mut scored: Vec<_> = scored.collect();
+    };
+    let mut scored: Vec<_> = groups.into_values().map(score).collect();
     scored.sort_by(|(left, left_score), (right, right_score)| {
         right_score.total_cmp(left_score).then(right.at.total_cmp(&left.at))
     });
     scored.into_iter().take(EXAMPLES).map(|(passage, _)| passage).collect()
 }
 
-/// From 1 for something written just now down to 0. After `days` about a third is left.
-fn freshness(passage: &Passage, now: Time, days: f64) -> f64 {
-    (-(now - passage.at).max(0.0) / (days * DAY)).exp()
-}
-
-fn cosine(left: &[f32], right: &[f32]) -> Option<f64> {
-    if left.len() != right.len() {
-        return None;
-    }
-    let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum::<f64>();
-    let size = (dot(left, left) * dot(right, right)).sqrt();
-    (size > 0.0).then(|| dot(left, right) / size)
+/// From 1 for something written just now down to 0. After two weeks about a third is left.
+fn freshness(passage: &Passage, now: Time) -> f64 {
+    (-(now - passage.at).max(0.0) / (14.0 * DAY)).exp()
 }
 
 impl Place {

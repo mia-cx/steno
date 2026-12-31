@@ -2,7 +2,7 @@
 
     python3 compare.py <folder with results> <writer> <one way> <other way>
 
-A way is `<adapter or ->.<how many texts it knows>.<uses>`, as in the names of the results: `dutch-5000.5000.h`. The range
+A way is `<adapter or ->.<how many texts it knows>.<uses>`: `dutch-5000.5000.w`. The range
 is where 95 of 100 fresh draws of texts end up.
 """
 
@@ -14,10 +14,15 @@ from pathlib import Path
 
 def rows(folder, writer, way):
     found = {}
-    for path in Path(folder).rglob(f"{writer}.{way}.*.log"):
+    for path in Path(folder).rglob("*.log"):
         for line in path.read_text().splitlines():
-            if line.startswith("{"):
-                found[path.stem.split(".")[-1]] = json.loads(line)["each"]
+            one = json.loads(line) if line.startswith("{\"texts\"") else {}
+            if "each" not in one:
+                continue
+            adapter = Path(one["adapter"]).name.removesuffix(".gguf")
+            name, _, part = Path(one["texts"]).stem.partition(".")
+            if (name, f"{adapter}.{one['count']}.{one['uses']}") == (writer, way):
+                found[part] = one["each"]
     return found
 
 

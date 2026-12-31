@@ -1734,6 +1734,55 @@ fn a_key_that_the_password_store_refuses_is_not_used() {
 }
 
 #[test]
+fn the_words_that_tab_learned_show_until_the_owner_hides_or_deletes_them() {
+    let mut desk = Desk::empty();
+    desk.get_models();
+    desk.start();
+    let asks = |desk: &Desk| {
+        let number = |input: &tab::Input| if let tab::Input::ShowWords(number) = input { Some(*number) } else { None };
+        desk.world().tabs.iter().filter_map(number).collect::<Vec<_>>()
+    };
+    let answer = |desk: &mut Desk, number, words: &[&str]| {
+        desk.send(Input::Tab(tab::Update::Words(number, words.iter().map(|&word| word.into()).collect())));
+        desk.state().learned_words.as_deref().cloned()
+    };
+    let list = |words: &[&str]| Some(words.iter().map(|&word| word.to_owned()).collect::<Vec<_>>());
+    desk.act(Action::RemoveLearned("teh".into()));
+    assert!(asks(&desk).is_empty(), "nobody looks at them");
+    desk.act(Action::ShowLearned(true));
+    let first = asks(&desk)[0];
+    assert_eq!(answer(&mut desk, first, &["dahlia", "Noor"]), list(&["dahlia", "Noor"]));
+    // Tab makes the list again without the word, and with it after Undo. Only the last one counts.
+    desk.act(Action::RemoveLearned("dahlia".into()));
+    desk.act(Action::Undo);
+    let [_, without, with] = asks(&desk)[..] else { panic!("{:?}", asks(&desk)) };
+    assert_eq!(answer(&mut desk, without, &["Noor"]), list(&["dahlia", "Noor"]));
+    assert_eq!(answer(&mut desk, with, &["Noor", "dahlia"]), list(&["Noor", "dahlia"]));
+    // It also makes the list again when the owner turns an app off, and not for what has nothing to do with it.
+    desk.act(Action::SetAboutMe("I grow dahlias.".into()));
+    assert_eq!(asks(&desk).len(), 3);
+    desk.act(Action::Set(Switch::OtherApps(AppSwitch::Suggest), false));
+    let [_, _, _, allowed] = asks(&desk)[..] else { panic!("{:?}", asks(&desk)) };
+    assert_eq!(answer(&mut desk, allowed, &["Noor"]), list(&["Noor"]));
+
+    desk.restart();
+    assert_eq!(desk.state().removed_words.keys().collect::<Vec<_>>(), ["teh"]);
+    // An answer that is still on its way doesn't bring them back.
+    for action in [Action::ShowLearned(false), Action::ForgetWriting, Action::DeleteEverything] {
+        desk.act(Action::ShowLearned(true));
+        let shown = *asks(&desk).last().unwrap();
+        assert_eq!(answer(&mut desk, shown, &["Noor"]), list(&["Noor"]));
+        desk.act(Action::RemoveLearned("Noor".into()));
+        let late = *asks(&desk).last().unwrap();
+        assert!(late > shown);
+        desk.act(action.clone());
+        assert_eq!(desk.state().learned_words, None, "{action:?}");
+        assert_eq!(answer(&mut desk, late, &["Noor"]), None, "{action:?}");
+    }
+    assert!(desk.state().removed_words.is_empty());
+}
+
+#[test]
 fn writing_from_stenotab_comes_over_after_a_click_and_is_offered_once() {
     let mut desk = Desk::empty();
     desk.get_models();

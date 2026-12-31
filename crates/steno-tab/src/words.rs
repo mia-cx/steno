@@ -19,9 +19,12 @@ const CONTEXT_CHARACTERS: usize = 300;
 const LEAST_EVIDENCE: f64 = 2.0;
 /// How far the best word has to be ahead of the next one. Otherwise the model decides.
 const LEAST_LEAD: f64 = 0.25;
+/// How often a phrase has to be seen, and how much of all that ever followed it has to be this word.
+const PHRASE_EVIDENCE: f64 = 3.0;
+const PHRASE_SHARE: f64 = 0.7;
 const WEEK: Time = 7.0 * 24.0 * 60.0 * 60.0;
 
-/// Learns which word the owner writes after which, to finish the one that is half typed.
+/// Learns which word the owner writes after which, to finish the one that is half typed, or a phrase that they repeat.
 ///
 /// It keeps every learned word in the order it was written, and looks through all of them for each suggestion. Half a
 /// million words take 40 MB, a quarter of a second to learn and 1 to 25 ms to look through, so there is nothing to
@@ -33,6 +36,8 @@ pub struct WordModel {
     ids: HashMap<String, usize>,
     places: Vec<Place>,
     written: Vec<Written>,
+    /// The plain form of each word that the owner removed, and when.
+    removed: HashMap<String, Time>,
 }
 
 #[derive(Debug)]
@@ -83,6 +88,28 @@ impl How {
 }
 
 impl WordModel {
+    /// Learns nothing about these words from before the owner removed them. Whoever writes one again teaches it anew.
+    pub fn without<'a>(removed: impl IntoIterator<Item = (&'a String, &'a Time)>) -> Self {
+        let mut model = Self::default();
+        for (word, at) in removed {
+            // "Dahlia" and "dahlia" can both be in there, each with its own moment.
+            let last = model.removed.entry(plain(word)).or_insert(*at);
+            *last = last.max(*at);
+        }
+        model
+    }
+
+    /// Whether the owner removed a word that is in here. Then no model gets to read it either.
+    pub fn is_removed(&self, passage: &Passage) -> bool {
+        // A suggestion can finish a word that was half there.
+        let text = || [passage.before.as_str(), &passage.text].concat();
+        !self.removed.is_empty() && tokens(&text()).iter().any(|(_, token)| self.lacks(token, passage.at))
+    }
+
+    fn lacks(&self, token: &str, at: Time) -> bool {
+        !self.removed.is_empty() && self.removed.get(&plain(token)).is_some_and(|removed| at <= *removed)
+    }
+
     /// Learns the words in a passage. When it finishes a word that was there before, it learns the whole word.
     pub fn learn(&mut self, passage: &Passage) {
         let before = tail(&passage.before, CONTEXT_CHARACTERS);
@@ -99,18 +126,23 @@ impl WordModel {
         self.written.push(Written { word: None, how: None, place, at: passage.at });
         for (index, (_, token)) in tokens.iter().enumerate().skip(new.saturating_sub(CONTEXT)) {
             let how = (index >= new).then_some(passage.how);
-            let word = self.id(token);
-            if let Some(how) = how.filter(|how| *how != How::Undone) {
+            let word = (!self.lacks(token, passage.at)).then(|| self.id(token));
+            if let (Some(word), Some(how)) = (word, how.filter(|how| *how != How::Undone)) {
                 *self.words[word].spellings.entry((*token).into()).or_default() += how.weight();
             }
-            self.written.push(Written { word: Some(word), how, place, at: passage.at });
+            self.written.push(Written { word, how, place, at: passage.at });
         }
     }
 
-    /// The rest of a half-typed word, when the owner's own writing leaves little doubt. Counting is good at that and bad at
-    /// guessing the next word, so everything else is for the model (`docs/research/training-on-the-mac.md`).
+    /// How the text goes on, when the owner's own writing leaves little doubt: the rest of a half-typed word, or the next
+    /// word of a phrase that always goes the same way. Counting is good at that and bad at guessing any other next word, so
+    /// the rest is for the model (`docs/research/training-on-the-mac.md`).
     pub fn complete(&self, before: &str, place: &Place, now: Time) -> Option<String> {
         let before = tail(before, CONTEXT_CHARACTERS);
+        self.finish(before, place, now).or_else(|| self.next(before))
+    }
+
+    fn finish(&self, before: &str, place: &Place, now: Time) -> Option<String> {
         let rest = before.trim_end_matches(|character| is_word(character) || is_joiner(character));
         let half = Some(&before[rest.len()..]).filter(|half| !half.is_empty())?;
         let context: Vec<_> = tokens(rest).iter().map(|(_, token)| self.ids.get(&plain(token)).copied()).collect();
@@ -119,7 +151,31 @@ impl WordModel {
         (!ending.is_empty()).then_some(ending)
     }
 
-    /// Every word it knows, the strongest first.
+    /// The next word, when almost nothing else ever came after the last two, as in "kind regards". With less certainty the
+    /// model guesses better.
+    fn next(&self, before: &str) -> Option<String> {
+        let tokens = tokens(before);
+        let [.., (_, first), (_, second)] = tokens[..] else { return None };
+        let id = |token| self.ids.get(&plain(token)).copied();
+        let last = [Some(id(first)?), Some(id(second)?)];
+        let mut candidates = BTreeMap::<usize, f64>::new();
+        for written in self.written.windows(3) {
+            if let (true, Some(word), Some(how)) =
+                ([written[0].word, written[1].word] == last, written[2].word, written[2].how)
+            {
+                *candidates.entry(word).or_default() += how.weight();
+            }
+        }
+        let total: f64 = candidates.values().map(|evidence| evidence.max(0.0)).sum();
+        let (word, evidence) = candidates.into_iter().max_by(|left, right| left.1.total_cmp(&right.1))?;
+        let word = self.words[word].spelling();
+        let is_glued = is_punctuation(word) || before.ends_with(char::is_whitespace);
+        let is_sure = evidence >= PHRASE_EVIDENCE && evidence >= PHRASE_SHARE * total;
+        is_sure.then(|| if is_glued { word.into() } else { format!(" {word}") })
+    }
+
+    /// Every word that it would finish. The first ones save the most letters, so "the" doesn't stand before the names and the
+    /// long words that are the owner's own.
     pub fn vocabulary(&self) -> Vec<KnownWord> {
         let mut evidence = BTreeMap::<usize, Evidence>::new();
         for written in &self.written {
@@ -132,9 +188,11 @@ impl WordModel {
             evidence: evidence.total,
             last_seen: evidence.last_seen,
         };
-        let mut words: Vec<_> = evidence.into_iter().map(known).filter(|word| !is_punctuation(&word.text)).collect();
+        let is_sure = |word: &KnownWord| word.evidence >= LEAST_EVIDENCE && !is_punctuation(&word.text);
+        let mut words: Vec<_> = evidence.into_iter().map(known).filter(is_sure).collect();
+        let saves = |word: &KnownWord| word.evidence.ln_1p() * word.text.chars().count() as f64;
         words.sort_by(|left, right| {
-            right.evidence.total_cmp(&left.evidence).then(right.last_seen.total_cmp(&left.last_seen))
+            saves(right).total_cmp(&saves(left)).then(right.last_seen.total_cmp(&left.last_seen))
         });
         words
     }

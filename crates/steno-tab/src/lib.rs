@@ -23,16 +23,14 @@ mod history;
 mod prompt;
 mod tab;
 mod text;
-mod voice;
 mod words;
 
 pub use apps::{AppRules, SeenApp};
 pub use clean::{MAX_TOKENS, MAX_WORDS, Style, clean};
 pub use field::{Field, Kind, Place, Role, field_kind};
-pub use history::{By, Edit, Ending, Episode, How, Learned, Passage, recent, similar};
+pub use history::{By, Edit, Ending, Episode, How, Learned, Passage, recent};
 pub use prompt::{Context, PromptSettings, SYSTEM, prompt};
 pub use tab::{Focus, Key, PAUSE, Question, Step, Tab, Taken};
-pub use voice::describe_voice;
 pub use words::{KnownWord, WordModel};
 
 /// Seconds since the start of 1970.

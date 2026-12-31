@@ -16,6 +16,34 @@ use steno_core::call::Phase;
 use steno_mac::GlobeUse;
 use steno_store::CallId;
 
+/// The words that Tab learned.
+const LEARNED: [&str; 24] = [
+    "greenhouse",
+    "Noor",
+    "Daedalus",
+    "dahlia",
+    "seedlings",
+    "Textile",
+    "trellis",
+    "Zeeburg",
+    "ferry",
+    "compost",
+    "weekend",
+    "watering",
+    "chapter",
+    "manuscript",
+    "allotment",
+    "sunflower",
+    "raspberries",
+    "Pim",
+    "invoice",
+    "roughly",
+    "shed",
+    "gardeners",
+    "pruning",
+    "tomorrow",
+];
+
 pub fn state() -> State {
     use Switch::*;
     let app = |id: &str, name: &str, folder: &str, set: &[(AppSwitch, bool)]| AppRule {
@@ -263,6 +291,10 @@ pub fn answer(state: &Entity<State>, shown: &Entity<Shown>, action: Action, cx: 
             state.old_writing = Some(OldWriting::Running);
         }
         state.apply(action.clone());
+        if state.learned_words.is_some() || matches!(action, Action::ShowLearned(true)) {
+            let left = LEARNED.iter().filter(|word| !state.removed_words.contains_key(**word));
+            state.learned_words = Some(Arc::new(left.map(|word| (*word).into()).collect()));
+        }
         cx.notify();
     });
     if let Action::BringOver = action {

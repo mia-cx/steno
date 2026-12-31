@@ -3,22 +3,18 @@
 //!
 //! evaluate <gguf> <adapter or -> <texts.json> <how many texts to know> <what Tab uses> <how many texts to write>
 //!
-//! What Tab uses, as letters: `s` the starter examples of the first day, `e` examples and a description from earlier
-//! writing, `w` the word model, and `-` nothing but the text itself. It prints one line of JSON.
+//! What Tab uses, as letters: `s` the starter examples of the first day, `e` examples from earlier writing, `w` the word
+//! model, and `-` nothing but the text itself. It takes more than one way, with commas in between, and prints one line of
+//! JSON for each.
 //!
 //! evaluate header: what stands before the text when Tab uses nothing else. Training needs the same.
 //! evaluate say <gguf> <adapter or -> <file with one prompt a line>: what the server writes after each of them.
 
-use std::{
-    collections::{HashMap, hash_map::DefaultHasher},
-    hash::{Hash, Hasher},
-    time::Instant,
-};
+use std::{collections::HashMap, time::Instant};
 
 use serde_json::{Value, json};
 use steno_tab::{
-    Context, How, Kind, MAX_TOKENS, Passage, Place, PromptSettings, Style, WordModel, clean, describe_voice, prompt,
-    recent, similar,
+    Context, How, Kind, MAX_TOKENS, Passage, Place, PromptSettings, Style, WordModel, clean, prompt, recent,
 };
 use steno_text::{Event, Llama, Model, Prompt, Request, Tools};
 
@@ -69,40 +65,10 @@ async fn go_on(model: &Model, prompt: String, max_tokens: u32, is_enough: impl F
     (text, first)
 }
 
-/// Stands in for an embedding model: the words of a text, where a rare word counts more.
-struct Meaning(HashMap<String, f32>);
-
-impl Meaning {
-    const SIZE: usize = 1024;
-
-    fn words(text: &str) -> impl Iterator<Item = String> {
-        text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_lowercase)
-    }
-
-    fn new<'a>(texts: impl Iterator<Item = &'a str>) -> Self {
-        let mut counts = HashMap::<String, f32>::new();
-        texts.flat_map(Self::words).for_each(|word| *counts.entry(word).or_default() += 1.0);
-        Self(counts)
-    }
-
-    fn of(&self, text: &str) -> Vec<f32> {
-        let mut vector = vec![0.0; Self::SIZE];
-        for word in Self::words(text) {
-            let mut hash = DefaultHasher::new();
-            word.hash(&mut hash);
-            vector[hash.finish() as usize % Self::SIZE] += 1.0 / (1.0 + self.0.get(&word).unwrap_or(&0.0)).sqrt();
-        }
-        vector
-    }
-}
-
 /// What Tab knows about the writer.
 struct Known {
     uses: String,
     passages: Vec<Passage>,
-    vectors: Vec<Vec<f32>>,
-    meaning: Meaning,
-    voice: String,
     words: WordModel,
     now: f64,
 }
@@ -117,38 +83,18 @@ impl Known {
             at: index as f64 * APART,
         };
         let passages: Vec<_> = texts.iter().enumerate().map(passage).collect();
-        let meaning = Meaning::new(texts.iter().copied());
         let mut words = WordModel::default();
         if uses.contains('w') {
             passages.iter().for_each(|passage| words.learn(passage));
         }
-        Self {
-            uses: uses.into(),
-            vectors: texts.iter().map(|text| meaning.of(text)).collect(),
-            voice: describe_voice(texts.iter().rev().take(200).copied()).unwrap_or_default(),
-            now: texts.len() as f64 * APART,
-            passages,
-            meaning,
-            words,
-        }
+        Self { uses: uses.into(), passages, words, now: texts.len() as f64 * APART }
     }
 
     fn prompt(&self, before: &str) -> String {
         let place = place();
-        if !self.uses.contains('e') {
-            let settings = if self.uses.contains('s') { PromptSettings::default() } else { bare() };
-            return prompt(&settings, &Context { place, ..Context::default() }, before, "");
-        }
-        let settings = PromptSettings { similar: true, voice: true, ..PromptSettings::default() };
-        let vectors = self.vectors.iter().map(Vec::as_slice);
-        let context = Context {
-            recent: recent(&self.passages, &place, self.now),
-            similar: similar(self.passages.iter().zip(vectors), &self.meaning.of(before), &place, self.now),
-            voice: &self.voice,
-            place,
-            ..Context::default()
-        };
-        prompt(&settings, &context, before, "")
+        let settings = if self.uses.contains(['s', 'e']) { PromptSettings::default() } else { bare() };
+        let recent = if self.uses.contains('e') { recent(&self.passages, &place, self.now) } else { Vec::new() };
+        prompt(&settings, &Context { recent, place, ..Context::default() }, before, "")
     }
 }
 
@@ -178,9 +124,25 @@ async fn main() {
     let (learn, test) = (part("learn"), part("test"));
     let count: usize = count.parse().expect("a number");
     // The latest ones, as after a shorter time.
-    let known = Known::new(&learn[learn.len() - count..], uses);
     let model = open(model, adapter).await;
+    // The same question gets the same answer, so ways that ask the same don't need the model twice.
+    let mut answers = HashMap::<String, (String, f64)>::new();
+    for uses in uses.split(',') {
+        let known = Known::new(&learn[learn.len() - count..], uses);
+        write(&model, &known, &test, tests, &mut answers, [file, adapter]).await;
+    }
+}
 
+/// Writes the held-out texts, and prints what came of it.
+async fn write(
+    model: &Model,
+    known: &Known,
+    test: &[&str],
+    tests: &str,
+    answers: &mut HashMap<String, (String, f64)>,
+    [file, adapter]: [&str; 2],
+) {
+    let (count, uses) = (known.passages.len(), &known.uses);
     let started = Instant::now();
     let (mut results, mut waits, mut asked, mut from_words) = (Vec::new(), Vec::new(), 0, 0);
     // Spread over all held-out texts, because neighbours are about one thing.
@@ -206,9 +168,15 @@ async fn main() {
                         let text = tidy(raw);
                         first_word(&text).len() < text.len() || (raw.contains('\n') && !raw.trim().is_empty())
                     };
-                    let (raw, first) = go_on(&model, known.prompt(before), MAX_TOKENS, enough).await;
-                    waits.push(first);
-                    first_word(&tidy(&raw)).to_string()
+                    let prompt = known.prompt(before);
+                    if !answers.contains_key(&prompt) {
+                        let answer = go_on(model, prompt.clone(), MAX_TOKENS, enough).await;
+                        answers.insert(prompt.clone(), answer);
+                    }
+                    // An answer from an earlier way counts with the time that it took there.
+                    let (raw, wait) = &answers[&prompt];
+                    waits.push(*wait);
+                    first_word(&tidy(raw)).to_string()
                 };
             }
             words += usize::from(is_start && can_ask);

@@ -21,7 +21,7 @@ Claire made these so the build could go on. Each one is easy to change. Say whic
 
 ## Tab
 
-12. **What Tab learns:** the words you type and accept, with at most 200 characters before them from the same line. Two switches in Privacy turn that off.
+12. **What Tab learns:** the words you type and accept, with at most 200 characters before them from the same line. Two switches in Privacy turn that off. A word that you delete from the list there comes back only when you write it again, twice.
 13. **Accepted, then deleted:** an accepted suggestion is kept once it stood for 5 seconds. Deleting it from your text later doesn't make Tab forget it, but "Delete" in Privacy does.
 
 ## iPhone

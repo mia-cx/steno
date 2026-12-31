@@ -24,16 +24,12 @@ use std::{
 use steno_mac::{Around, Destination, Insertion, Take};
 use steno_store::{Error, Store, Written};
 use steno_tab::{
-    Context, Field, How, Kind, Learned, MAX_TOKENS, PAUSE, Passage, Place, Question, Step, Style, Tab, clean,
-    describe_voice, prompt, recent,
+    Context, Field, How, Kind, Learned, MAX_TOKENS, PAUSE, Passage, Place, Question, Step, Style, Tab, WordModel,
+    clean, prompt, recent,
 };
 
 /// The question that only gets the model ready. Its answer goes nowhere.
 const READY: u64 = u64::MAX;
-/// How long the cursor has to stay in a field before the model gets ready for it.
-const STAYS: Duration = Duration::from_millis(150);
-/// The owner's style shows in this many of the latest texts.
-const LATEST: usize = 200;
 /// How many of the latest texts are in memory. More of them hardly change what is suggested.
 const MOST: usize = 5_000;
 /// An accepted text that is deleted within this many seconds was a mistake.
@@ -69,6 +65,8 @@ pub enum Input<P = Destination> {
     Cleared,
     /// What the owner wrote with StenoTab, and the number of the import.
     BringOver(Vec<Written>, u64),
+    /// The owner wants to see the words that it learned. The answer has the same number.
+    ShowWords(u64),
     /// Deletes everything that it learned.
     Forget,
     Tick,
@@ -113,8 +111,6 @@ pub struct Tabs<P: Parts> {
     /// because the model only has to read again what comes after the first difference.
     preface: Option<Preface>,
     asking: Vec<Asking>,
-    /// When the model gets ready for the field that has the cursor.
-    ready_at: Option<Duration>,
     /// Whether the grey text shows now.
     is_shown: bool,
 
@@ -132,7 +128,6 @@ pub struct Tabs<P: Parts> {
 #[derive(Default)]
 struct Preface {
     recent: Vec<Passage>,
-    voice: String,
 }
 
 /// A text on its way into a field.
@@ -186,7 +181,6 @@ impl<P: Parts> Tabs<P> {
             place: None,
             preface: None,
             asking: Vec::new(),
-            ready_at: None,
             is_shown: false,
             call_needs_memory: false,
             has_rival: false,
@@ -227,7 +221,7 @@ impl<P: Parts> Tabs<P> {
             Asked::Waits(until) => Some(until),
             _ => None,
         });
-        waits.chain(self.waits_until).chain(self.ready_at).chain(self.is_wanted().then_some(self.looks_at)).min()
+        waits.chain(self.waits_until).chain(self.is_wanted().then_some(self.looks_at)).min()
     }
 
     /// Whether the owner turned Tab on, and it has what it needs.
@@ -282,7 +276,7 @@ impl<P: Parts> Tabs<P> {
         drop(self.tab.leave());
         self.taken.clear();
         self.text.clear();
-        (self.around, self.spot, self.place, self.preface, self.ready_at) = (None, None, None, None, None);
+        (self.around, self.spot, self.place, self.preface) = (None, None, None, None);
         self.turn += 1;
         self.parts.call_off();
         for asking in self.asking.drain(..).filter(|asking| asking.step == Asked::Runs) {
@@ -310,6 +304,7 @@ impl<P: Parts> Tabs<P> {
             Input::Cleared if self.store.count_learned().is_ok_and(|count| count == self.count) => {}
             Input::Cleared => self.start_over(),
             Input::BringOver(texts, import) => self.bring_over(texts, import),
+            Input::ShowWords(number) => self.show_words(number),
             Input::Forget => self.forget(),
             Input::Tick | Input::Quit => {}
         }
@@ -344,6 +339,9 @@ impl<P: Parts> Tabs<P> {
             self.follow();
         } else if self.is_working() {
             self.since = self.parts.look();
+        }
+        if old.removed_words != self.settings.removed_words {
+            self.start_over();
         }
         if asks_for_it && self.is_working() {
             // The owner wants to know now whether that works.
@@ -400,11 +398,12 @@ impl<P: Parts> Tabs<P> {
         self.place = Some((focus.id.clone(), focus.place.clone()));
         let text = focus.field.text();
         let step = self.tab.read(*focus, time);
-        if is_new {
-            // A question gets the model ready as well as nothing at all.
-            self.ready_at = step.ask.is_none().then_some(now + STAYS);
-        }
+        // A question gets the model ready as well.
+        let gets_ready = is_new && step.ask.is_none();
         self.take(step, now);
+        if gets_ready {
+            self.get_ready();
+        }
         // A field that is emptied all at once was sent.
         let is_sent = text.trim().is_empty();
         if !is_sent {
@@ -451,14 +450,19 @@ impl<P: Parts> Tabs<P> {
                 asking.step = Asked::Looks(number);
             });
         }
-        if self.ready_at.take_if(|at| *at <= now).is_some()
-            && let (Some((_, place)), Some(model), Some(around)) =
-                (self.place.clone(), self.settings.model.clone(), &self.around)
-        {
-            let (before, after) = (around.before.clone(), around.after.clone());
-            let prompt = self.prompt(&place, &before, &after);
-            self.parts.ask(READY, model, prompt, 1);
-        }
+    }
+
+    /// The model reads everything that comes before the text now. That takes longer than typing a word, so it can't wait for
+    /// one.
+    fn get_ready(&mut self) {
+        let (Some((_, place)), Some(model), Some(around)) =
+            (self.place.clone(), self.settings.model.clone(), &self.around)
+        else {
+            return;
+        };
+        let (before, after) = (around.before.clone(), around.after.clone());
+        let prompt = self.prompt(&place, &before, &after);
+        self.parts.ask(READY, model, prompt, 1);
     }
 
     fn ask(&mut self, index: usize) {
@@ -467,7 +471,6 @@ impl<P: Parts> Tabs<P> {
         let (id, place) = (question.id, place.clone());
         let (before, after) = (question.before.clone(), question.after.clone());
         self.asking[index].step = Asked::Runs;
-        self.ready_at = None;
         // What it read until now stays, and the question goes on from there.
         self.parts.stop(READY);
         let prompt = self.prompt(&place, &before, &after);
@@ -480,15 +483,12 @@ impl<P: Parts> Tabs<P> {
         let time = self.parts.time();
         let preface = self.preface.get_or_insert_with(|| {
             let recent = if settings.recent { recent(&self.passages, place, time) } else { Vec::new() };
-            let latest = self.passages.iter().rev().take(LATEST).map(|passage| passage.text.as_str());
-            let voice = settings.voice.then(|| describe_voice(latest)).flatten().unwrap_or_default();
-            Preface { recent: recent.into_iter().cloned().collect(), voice }
+            Preface { recent: recent.into_iter().cloned().collect() }
         });
         let context = Context {
             place: place.clone(),
             clipboard: &clipboard,
             recent: preface.recent.iter().collect(),
-            voice: &preface.voice,
             ..Context::default()
         };
         prompt(&settings, &context, before, after)
@@ -633,14 +633,14 @@ impl<P: Parts> Tabs<P> {
 
     fn know(&mut self, passages: Vec<Passage>) {
         passages.iter().for_each(|passage| self.tab.words.learn(passage));
-        self.passages.extend(passages);
+        self.passages.extend(passages.into_iter().filter(|passage| !self.tab.words.is_removed(passage)));
     }
 
     /// Learns again from the last things in the store, and from nothing else. While Tab doesn't work, it knows nothing.
     fn remember(&mut self) {
         self.passages = Vec::new();
         self.preface = None;
-        self.tab.words = Default::default();
+        self.tab.words = WordModel::without(&self.settings.removed_words);
         let read = || Ok((self.store.count_learned()?, self.store.last_learned::<Learned>(MOST)?));
         let (count, all) =
             match if self.is_working() { read() } else { self.store.count_learned().map(|it| (it, vec![])) } {
@@ -652,6 +652,17 @@ impl<P: Parts> Tabs<P> {
         self.know(passages);
         self.count = count;
         self.parts.tell(Update::Learned(count));
+    }
+
+    /// Reads them from the store, because Tab knows none while it doesn't work.
+    fn show_words(&mut self, number: u64) {
+        let all = match self.store.last_learned::<Learned>(MOST) {
+            Ok(all) => all,
+            Err(error) => return self.log.write(&format!("the words that Tab learned can't be read: {error}")),
+        };
+        let mut words = WordModel::without(&self.settings.removed_words);
+        all.iter().flat_map(|(_, learned)| self.allowed(learned)).for_each(|passage| words.learn(&passage));
+        self.parts.tell(Update::Words(number, words.vocabulary().into_iter().map(|word| word.text).collect()));
     }
 
     /// Keeps all of it or nothing. What is there already doesn't come twice.
