@@ -160,3 +160,29 @@ fn of_writing_from_before_only_the_line_before_it_stays() {
     let both = Learned::from_before(true, vec![part("one", 1.0), part("two", 2.0)], place("mail")).unwrap();
     assert_eq!(both.passages().len(), 2);
 }
+
+#[test]
+fn a_name_from_the_dictionary_is_finished_when_nothing_else_fits() {
+    let names = ["Daedalus", "Noor", "Noor's", "Blue Harbor", "Łódź", "Stockholm"];
+    let finish = |model: &WordModel, before: &str| model.finish_name(before, names.into_iter());
+    let new = WordModel::default();
+    for (before, ending) in [
+        ("we go to daed", Some("alus")),
+        ("we go to Dae", Some("dalus")),
+        ("we go to dae", None),
+        ("we go to Da", None),
+        ("ask Noo", Some("r")),
+        ("ask Noor", None),
+        ("at Blue Harb", Some("or")),
+        ("in Łód", Some("ź")),
+        ("we go to Daedalus", None),
+        ("we go to Daedalus ", None),
+        ("", None),
+    ] {
+        assert_eq!(finish(&new, before).as_deref(), ending, "{before:?}");
+    }
+    // Once is a typo. More often is what they really write.
+    let story = (How::Typed, "a ", "stocking", "chat");
+    assert_eq!(finish(&model(&[story]), "the stock").as_deref(), Some("holm"));
+    assert_eq!(finish(&model(&[story; 2]), "the stock"), None);
+}

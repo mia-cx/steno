@@ -8468,6 +8468,7 @@ name = "steno-tab"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "steno-core",
  "unicode-normalization",
  "unicode-segmentation",
 ]

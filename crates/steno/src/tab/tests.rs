@@ -1,7 +1,7 @@
 //! Plays an owner who writes in made-up fields. The switches are those of the window: each test goes from the click to
 //! what the model gets to see, or to what is on the disk.
 use super::{eyes::Eyes, made_up::*, parts::Rules, *};
-use crate::state::{Action, AppSwitch, Context as Read, Mode, Server, Switch};
+use crate::state::{Action, AppSwitch, Context as Read, Mode, Pairs, Server, Switch};
 use core::prelude::v1::test;
 use std::sync::Arc;
 use steno_mac::{Refusal, Take};
@@ -572,6 +572,24 @@ fn about_me_goes_along_until_it_is_empty() {
     desk.set(Action::SetAboutMe(String::new()));
     desk.types(" nice");
     assert!(!desk.prompt().contains("dahlias"));
+}
+
+#[test]
+fn a_change_under_words_counts_at_once() {
+    let mut desk = Desk::new();
+    let shows = |desk: &mut Desk, before: &str| {
+        desk.goes_to(away());
+        desk.goes_to(Paper { id: "words".into(), before: before.into(), ..Paper::default() });
+        desk.wait(1_000);
+        desk.fake().shown.clone()
+    };
+    assert_eq!(shows(&mut desk, "we go to daed").as_deref(), Some(" good answer to all of this"));
+    desk.set(Action::AddWord("Daedalus".into()));
+    assert_eq!(shows(&mut desk, "we go to daed").as_deref(), Some("alus"));
+    desk.set(Action::DeleteWord("Daedalus".into()));
+    desk.set(Action::SavePair(Pairs::Corrections, None, "good answer".into(), "right answer".into()));
+    desk.set(Action::SavePair(Pairs::Replacements, None, "all".into(), "every bit".into()));
+    assert_eq!(shows(&mut desk, "we go to daed").as_deref(), Some(" right answer to all of this"));
 }
 
 #[test]
