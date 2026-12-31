@@ -24,4 +24,19 @@ if (( $(free) < LEAST_FREE_GIB )); then
   echo "Only $(free) GiB is free on this disk, and a build needs $LEAST_FREE_GIB. Nothing started." >&2
   exit 1
 fi
+
+# Cargo takes a crate in one worktree for the same crate in another, and then tests run code of somebody else. It does tell
+# compilers apart by their path. So each worktree has its own path to the same compiler, for Steno's own crates.
+TOOLS="$(rustc --print sysroot)/bin"
+NAMES="$BUILD_DIR/names/$( (cd "$(dirname "$0")/.." && pwd -P; echo "$TOOLS") | shasum | cut -c1-12)"
+mkdir -p "$NAMES"
+wrap() { [[ -x "$NAMES/$1" ]] || { printf '#!/bin/sh\nexec %s"$@"\n' "$2" > "$NAMES/$1.$$"; chmod +x "$NAMES/$1.$$"; /bin/mv -f "$NAMES/$1.$$" "$NAMES/$1"; }; }
+wrap rustc ""
+export RUSTC_WORKSPACE_WRAPPER="$NAMES/rustc"
+if [[ "${1:-}" == clippy ]]; then
+  # Clippy puts itself in that place, and takes the driver that lies beside it.
+  wrap clippy-driver "'$TOOLS/clippy-driver' "
+  /bin/ln -sfn "$TOOLS/cargo-clippy" "$NAMES/cargo-clippy"
+  exec lockf -k "$BUILD_DIR/build.lock" "$NAMES/cargo-clippy" "$@"
+fi
 exec lockf -k "$BUILD_DIR/build.lock" cargo "$@"
