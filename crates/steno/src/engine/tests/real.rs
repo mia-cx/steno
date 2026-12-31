@@ -258,7 +258,8 @@ impl Studio {
 
 impl Drop for Studio {
     fn drop(&mut self) {
-        let _ = self.inbox.send(Input::Quit { loses: false });
+        // No Call here answers that it is finished.
+        let _ = self.inbox.send(Input::Quit { loses: true });
         let _ = self.engine.take().map(thread::JoinHandle::join);
     }
 }
