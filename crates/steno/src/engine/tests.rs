@@ -68,8 +68,8 @@ struct Fake {
     is_guarded: bool,
     /// The numbers of what the owner wrote with StenoTab.
     stenotab: Vec<i64>,
-    /// How often somebody read it, which asks the owner.
-    stenotab_reads: usize,
+    /// The number of each import that read it, which asks the owner.
+    stenotab_reads: Vec<u64>,
     state: State,
     bars: Vec<Option<Bar>>,
     keys: (bool, bool),
@@ -251,8 +251,8 @@ impl World for Fake {
         self.answers.push_back(Input::OldWritingFound(count));
     }
 
-    fn read_stenotab(&mut self, _: SystemTime) {
-        self.stenotab_reads += 1;
+    fn read_stenotab(&mut self, import: u64, _: SystemTime) {
+        self.stenotab_reads.push(import);
     }
 
     fn start_agents(&mut self, _: Store, settings: agents::Settings) {
@@ -369,7 +369,7 @@ impl Desk {
             known_keys: Vec::new(),
             is_guarded: false,
             stenotab: self.stenotab.clone(),
-            stenotab_reads: 0,
+            stenotab_reads: Vec::new(),
             state: State::default(),
             bars: Vec::new(),
             keys: (false, false),
@@ -1635,18 +1635,18 @@ fn writing_from_stenotab_comes_over_after_a_click_and_is_offered_once() {
 
     desk.stenotab = vec![3, 5];
     desk.restart();
-    assert_eq!((desk.state().old_writing, desk.world().stenotab_reads), (Some(OldWriting::Waits(2)), 0));
+    assert_eq!((desk.state().old_writing, desk.world().stenotab_reads.len()), (Some(OldWriting::Waits(2)), 0));
     desk.act(Action::BringOver);
     desk.act(Action::BringOver);
-    assert_eq!((desk.state().old_writing, desk.world().stenotab_reads), (Some(OldWriting::Running), 1));
+    assert_eq!((desk.state().old_writing, desk.world().stenotab_reads.len()), (Some(OldWriting::Running), 1));
 
     // The owner says no when macOS asks, and may think again.
-    desk.send(Input::OldWriting(Err(Error::KeyLocked("no".into()))));
+    desk.send(Input::OldWriting(0, Err(Error::KeyLocked("no".into()))));
     assert_eq!(desk.state().old_writing, Some(OldWriting::NoKey));
     assert!(desk.state().trouble.is_none() && desk.bar().is_none());
     assert!(!desk.world().tabs.iter().any(|input| matches!(input, tab::Input::BringOver(..))));
     desk.act(Action::BringOver);
-    desk.send(Input::OldWriting(Err(Error::Damaged)));
+    desk.send(Input::OldWriting(0, Err(Error::Damaged)));
     assert_eq!(desk.state().old_writing, Some(OldWriting::Failed));
 
     // Steno stops before Tab has it.
@@ -1654,10 +1654,10 @@ fn writing_from_stenotab_comes_over_after_a_click_and_is_offered_once() {
     desk.restart();
     assert_eq!(desk.state().old_writing, Some(OldWriting::Waits(2)));
     desk.act(Action::BringOver);
-    desk.send(Input::OldWriting(Ok((5, Vec::new()))));
-    assert!(matches!(desk.world().tabs.last(), Some(tab::Input::BringOver(_, 5))));
+    desk.send(Input::OldWriting(0, Ok((5, Vec::new()))));
+    assert!(matches!(desk.world().tabs.last(), Some(tab::Input::BringOver(_, 0))));
     assert_eq!(desk.state().old_writing, Some(OldWriting::Running), "Tab hasn't kept it yet");
-    desk.send(Input::Tab(tab::Update::BroughtOver(Ok(2), 5)));
+    desk.send(Input::Tab(tab::Update::BroughtOver(Ok(2), 0)));
     assert_eq!(desk.state().old_writing, Some(OldWriting::Done(2)));
 
     desk.restart();
@@ -1667,8 +1667,56 @@ fn writing_from_stenotab_comes_over_after_a_click_and_is_offered_once() {
     assert_eq!(desk.state().old_writing, Some(OldWriting::Waits(1)), "only what is new");
     for action in [Action::ForgetWriting, Action::DeleteEverything] {
         desk.act(Action::BringOver);
-        desk.send(Input::Tab(tab::Update::BroughtOver(Ok(1), 8)));
+        let import = *desk.world().stenotab_reads.last().unwrap();
+        desk.send(Input::OldWriting(import, Ok((8, Vec::new()))));
+        desk.send(Input::Tab(tab::Update::BroughtOver(Ok(1), import)));
+        assert_eq!(desk.state().old_writing, Some(OldWriting::Done(1)));
         desk.act(action);
         assert_eq!(desk.state().old_writing, Some(OldWriting::Waits(3)), "Tab knows nothing of it any more");
+    }
+}
+
+#[test]
+fn deleting_ends_an_import_that_runs() {
+    let given =
+        |desk: &Desk| desk.world().tabs.iter().filter(|input| matches!(input, tab::Input::BringOver(..))).count();
+    for action in [Action::ForgetWriting, Action::DeleteEverything] {
+        for is_with_tab in [false, true] {
+            let mut desk = Desk::empty();
+            desk.get_models();
+            desk.stenotab = vec![3, 5];
+            desk.start();
+            desk.act(Action::BringOver);
+            let answer = |import| Input::OldWriting(import, Ok((5, Vec::new())));
+            if is_with_tab {
+                desk.send(answer(0));
+                desk.act(action.clone());
+                // Tab gets to the texts first, and then to the deletion.
+                let is_last = matches!(desk.world().tabs.last(), Some(tab::Input::Forget));
+                assert!(is_last && given(&desk) == 1, "{action:?}");
+                desk.send(Input::Tab(tab::Update::BroughtOver(Ok(2), 0)));
+            } else {
+                // The owner still thinks about the key.
+                desk.act(action.clone());
+                desk.send(answer(0));
+                desk.send(Input::OldWriting(0, Err(Error::KeyLocked("no".into()))));
+                assert_eq!(given(&desk), 0, "{action:?}");
+            }
+            assert_eq!(desk.state().old_writing, Some(OldWriting::Waits(2)), "{action:?}, {is_with_tab}");
+            desk.restart();
+            assert_eq!(desk.state().old_writing, Some(OldWriting::Waits(2)), "{action:?}, {is_with_tab}");
+
+            // The next one counts again, also when the old one still answers.
+            desk.act(Action::BringOver);
+            desk.act(Action::ForgetWriting);
+            desk.act(Action::BringOver);
+            desk.send(answer(0));
+            assert_eq!((desk.state().old_writing, given(&desk)), (Some(OldWriting::Running), 0));
+            desk.send(answer(1));
+            desk.send(Input::Tab(tab::Update::BroughtOver(Ok(2), 1)));
+            assert_eq!(desk.state().old_writing, Some(OldWriting::Done(2)));
+            desk.restart();
+            assert_eq!(desk.state().old_writing, None);
+        }
     }
 }

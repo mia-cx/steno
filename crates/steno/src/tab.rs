@@ -67,8 +67,8 @@ pub enum Input<P = Destination> {
     },
     /// What was too old is deleted from the store.
     Cleared,
-    /// What the owner wrote with StenoTab, and the number of the last of it.
-    BringOver(Vec<Written>, i64),
+    /// What the owner wrote with StenoTab, and the number of the import.
+    BringOver(Vec<Written>, u64),
     /// Deletes everything that it learned.
     Forget,
     Tick,
@@ -309,7 +309,7 @@ impl<P: Parts> Tabs<P> {
             // It looks at every start, and mostly nothing was too old.
             Input::Cleared if self.store.count_learned().is_ok_and(|count| count == self.count) => {}
             Input::Cleared => self.start_over(),
-            Input::BringOver(texts, last) => self.bring_over(texts, last),
+            Input::BringOver(texts, import) => self.bring_over(texts, import),
             Input::Forget => self.forget(),
             Input::Tick | Input::Quit => {}
         }
@@ -655,7 +655,7 @@ impl<P: Parts> Tabs<P> {
     }
 
     /// Keeps all of it or nothing. What is there already doesn't come twice.
-    fn bring_over(&mut self, texts: Vec<Written>, last: i64) {
+    fn bring_over(&mut self, texts: Vec<Written>, import: u64) {
         let seconds = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
         let learned = texts.into_iter().filter_map(|text| {
             let at = text.parts.last()?.at;
@@ -670,7 +670,7 @@ impl<P: Parts> Tabs<P> {
         if result.is_ok() {
             self.remember();
         }
-        self.parts.tell(Update::BroughtOver(result, last));
+        self.parts.tell(Update::BroughtOver(result, import));
     }
 
     /// Something that it learned is gone from the disk, so nothing of it may stay: not here, not on its way, and not in

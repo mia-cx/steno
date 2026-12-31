@@ -497,11 +497,11 @@ impl World for Mac {
         }));
     }
 
-    fn read_stenotab(&mut self, since: SystemTime) {
+    fn read_stenotab(&mut self, import: u64, since: SystemTime) {
         let Some((stenotab, keys)) = self.stenotab.clone() else { return };
         let inbox = self.inbox.clone();
         // On a thread of its own, or a question of macOS that nobody answers would hold up all other chores.
-        thread::spawn(move || drop(inbox.send(Input::OldWriting(stenotab.read(&*keys, since)))));
+        thread::spawn(move || drop(inbox.send(Input::OldWriting(import, stenotab.read(&*keys, since)))));
     }
 
     fn start_agents(&mut self, store: Store, settings: agents::Settings) {

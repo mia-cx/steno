@@ -75,7 +75,7 @@ pub trait World {
     /// [`Input::OldWritingFound`] when that works.
     fn look_for_stenotab(&mut self, since: SystemTime, after: i64);
     /// Reads all of it. macOS can ask the owner first, and that can take minutes. Gives [`Input::OldWriting`].
-    fn read_stenotab(&mut self, since: SystemTime);
+    fn read_stenotab(&mut self, import: u64, since: SystemTime);
     /// Lets the owner's agents in as long as these settings have a key.
     fn start_agents(&mut self, store: Store, settings: agents::Settings);
     fn tell_agents(&mut self, settings: agents::Settings);

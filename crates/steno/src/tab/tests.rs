@@ -1120,7 +1120,7 @@ fn only_what_steno_may_keep_comes_over_from_stenotab() {
         desk.fake().answers.push_back(Input::BringOver(all(), 7));
         desk.settle();
         desk.fake().updates.iter().rev().find_map(|update| match update {
-            Update::BroughtOver(result, last) => Some((*result.as_ref().unwrap(), *last)),
+            Update::BroughtOver(result, import) => Some((*result.as_ref().unwrap(), *import)),
             _ => None,
         })
     };
@@ -1154,4 +1154,10 @@ fn writing_from_stenotab_also_comes_over_while_stenotab_runs() {
     desk.fake().has_rival = false;
     desk.wait(5_000);
     assert_eq!(desk.tabs.passages.len(), 1);
+
+    // A deletion right behind it takes all of it away again.
+    let more = vec![old("com.apple.Notes", "trellis", true, 3)];
+    desk.fake().answers.extend([Input::BringOver(more, 2), Input::Forget]);
+    desk.settle();
+    assert_eq!((desk.learned(), desk.tabs.passages.len()), (vec![], 0));
 }

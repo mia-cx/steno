@@ -100,7 +100,7 @@ impl World for Real {
 
     fn look_for_stenotab(&mut self, _: SystemTime, _: i64) {}
 
-    fn read_stenotab(&mut self, _: SystemTime) {}
+    fn read_stenotab(&mut self, _: u64, _: SystemTime) {}
 
     fn start_agents(&mut self, _: Store, _: crate::agents::Settings) {}
 

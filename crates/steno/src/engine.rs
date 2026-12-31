@@ -147,8 +147,8 @@ pub enum Input {
     Tab(tab::Update),
     /// How many texts StenoTab has that Steno never looked at.
     OldWritingFound(usize),
-    /// What the owner wrote with StenoTab, and the number of the last of it.
-    OldWriting(steno_store::Result<(i64, Vec<Written>)>),
+    /// What the owner wrote with StenoTab, and the number of the last of it, for the import with this number.
+    OldWriting(u64, steno_store::Result<(i64, Vec<Written>)>),
     /// The open apps that a Call can hear changed.
     CallApps(Vec<CallApp>),
     /// With how many recordings it had to leave out, because they are damaged.
@@ -205,6 +205,11 @@ pub struct Engine<W> {
     call_settings: Option<calls::Settings>,
     /// What the Engine of Tab knows. `None` until that runs.
     tab_settings: Option<tab::Settings>,
+    /// The number of the import from StenoTab that counts. It goes up when the owner deletes what Tab learned, which ends
+    /// the one that runs: macOS can wait for minutes on their answer about the key.
+    import: u64,
+    /// The number of the last text in it, for StenoTab.
+    last_old_writing: i64,
     /// What those know who answer agents. `None` until they are there.
     agent_settings: Option<agents::Settings>,
     /// The dictation that the microphone records now.
@@ -295,6 +300,8 @@ impl<W: World> Engine<W> {
             has_calls: false,
             call_settings: None,
             tab_settings: None,
+            import: 0,
+            last_old_writing: 0,
             agent_settings: None,
             recording: None,
             leaves: None,
@@ -464,8 +471,13 @@ impl<W: World> Engine<W> {
                 self.state.old_writing = (count > 0).then_some(OldWriting::Waits(count));
                 self.is_changed = true;
             }
-            Input::OldWriting(Ok((last, texts))) => self.world.tell_tabs(tab::Input::BringOver(texts, last)),
-            Input::OldWriting(Err(error)) => {
+            // The owner deleted what Tab learned meanwhile, so nothing may come back.
+            Input::OldWriting(import, _) if import != self.import => {}
+            Input::OldWriting(import, Ok((last, texts))) => {
+                self.last_old_writing = last;
+                self.world.tell_tabs(tab::Input::BringOver(texts, import));
+            }
+            Input::OldWriting(_, Err(error)) => {
                 self.folders.log.write(&format!("nothing came over from StenoTab: {error}"));
                 let is_key = matches!(error, Error::KeyLocked(_) | Error::KeyMissing | Error::KeyWrong);
                 self.state.old_writing = Some(if is_key { OldWriting::NoKey } else { OldWriting::Failed });
@@ -945,7 +957,7 @@ impl<W: World> Engine<W> {
             }
             Action::BringOver if self.state.old_writing != Some(OldWriting::Running) => {
                 self.state.old_writing = Some(OldWriting::Running);
-                self.world.read_stenotab(self.keeps_writing_since());
+                self.world.read_stenotab(self.import, self.keeps_writing_since());
             }
             Action::Set(Switch::LaunchAtLogin, is_on) => self.world.launch_at_login(*is_on),
             _ => {}
@@ -1054,14 +1066,15 @@ impl<W: World> Engine<W> {
         self.world.look_for_stenotab(self.keeps_writing_since(), after);
     }
 
-    /// Tab starts afresh, so the owner can also bring everything over once more.
+    /// Tab starts afresh, so the owner can also bring everything over once more. An import that runs ends here. Tab gets to
+    /// the deletion after the texts that it was given already, so those go too.
     fn offer_old_writing_again(&mut self) {
         if let Some(store) = &self.store {
             let _ = store.set_setting(OLD_WRITING, &0);
         }
-        if self.state.old_writing != Some(OldWriting::Running) {
-            self.look_for_old_writing();
-        }
+        self.import += 1;
+        self.state.old_writing = None;
+        self.look_for_old_writing();
     }
 
     /// Remembers what an earlier version knew of texts that miss a part.
@@ -1181,9 +1194,11 @@ impl<W: World> Engine<W> {
             tab::Update::Doing(now) => drop(self.state.modes.insert(Mode::Tab, now)),
             tab::Update::Learned(count) => self.state.learned = count,
             tab::Update::ClipboardClosed(is_closed) => self.state.is_clipboard_closed = is_closed,
-            tab::Update::BroughtOver(Ok(count), last) => {
+            tab::Update::BroughtOver(_, import) if import != self.import => {}
+            tab::Update::BroughtOver(Ok(count), _) => {
                 self.state.old_writing = Some(OldWriting::Done(count));
                 // Without this it is only offered again, and then nothing comes twice.
+                let last = self.last_old_writing;
                 if let Some(Err(error)) = self.store.as_ref().map(|store| store.set_setting(OLD_WRITING, &last)) {
                     self.store_failed(&error);
                 }
