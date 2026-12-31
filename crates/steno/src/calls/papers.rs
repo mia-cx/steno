@@ -323,9 +323,7 @@ impl Papers {
             let project = Project { is_missing: answer.misses_project, ..project };
             desk.change(call, Change::Project(Some(project)));
         }
-        if reads_project {
-            paper.misses_project = answer.misses_project;
-        }
+        paper.misses_project = reads_project && answer.misses_project;
         if let Err(error) = paper.sheet.take(&request, &answer.text, answer.is_cut_off) {
             desk.log.write(&format!("an answer for a document is of no use: {error}"));
         }
