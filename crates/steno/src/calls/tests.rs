@@ -1935,12 +1935,14 @@ fn a_dictation_during_a_call_stays_out_of_it() {
     room.talk("address ...", "", "");
     let muted_by = |room: &Room| room.seen.as_ref().unwrap().status.as_ref().unwrap().muted_by;
     assert_eq!(muted_by(&room), Some(MutedBy::Dictation));
+    room.gate().key_up();
     room.gate().dictates(false);
     room.talk("at ten ...", "", "");
     assert_eq!(muted_by(&room), None);
     // This key ended up as nothing.
     room.gate().key_down();
     room.talk("with the", "", "");
+    room.gate().key_up();
     room.gate().key_is_known();
     room.talk("team ...", "", "");
     room.wish(Wish::Stop);
@@ -1949,6 +1951,40 @@ fn a_dictation_during_a_call_stays_out_of_it() {
     assert_eq!(kept, ["we", "meet", "at", "ten", "with", "the", "team"]);
     assert!(words(&room.said(call)).contains(&"friday") && !words(&room.said(call)).contains(&"address"));
     assert_eq!(room.page(call).gaps, []);
+}
+
+#[test]
+fn a_press_for_another_key_leaves_the_owner_in_the_call() {
+    // As if nobody pressed anything.
+    let kept = |presses: bool| {
+        let mut room = Room::new();
+        room.wish(teams());
+        let call = room.last().id;
+        room.talk("we meet", "", "");
+        for words in ["on friday", "at ten", "with the"] {
+            if presses {
+                // Talk records at once, and then the arrow comes.
+                room.gate().key_down();
+                room.gate().dictates(true);
+                room.gate().key_is_known();
+            }
+            room.talk(words, "", "");
+            if presses {
+                room.gate().key_combined();
+                room.gate().dictates(false);
+            }
+        }
+        room.talk("team ...", "", "");
+        room.wish(Wish::Stop);
+        room.wait(seconds(10));
+        assert_eq!(room.page(call).gaps, []);
+        let (sound, count) = room.sound(call, 0);
+        (count, sound, words(&room.said(call)).join(" "))
+    };
+    let (quiet, pressed) = (kept(false), kept(true));
+    assert!(quiet.0 > 0 && pressed.0 == quiet.0, "{} of {} samples", pressed.0, quiet.0);
+    assert!(pressed.1 == quiet.1, "the same samples in the same places");
+    assert_eq!(pressed.2, "we meet on friday at ten with the team");
 }
 
 #[test]
@@ -2264,6 +2300,97 @@ fn a_call_opens_at_the_moment_that_a_search_found() {
     // Opened from the list, it begins as always.
     room.wish(Wish::Open(call));
     assert_eq!(room.seen.as_ref().unwrap().opens_at, None);
+}
+
+/// The folder with files that the owner picked for a Call.
+#[test]
+fn only_a_document_from_a_harness_reads_the_folder_of_its_call() {
+    let folder = || Some(std::path::PathBuf::from("/Users/mara/garden-site"));
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::Codex);
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.wish(Wish::SetProject(call, folder()));
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wait(seconds(60));
+    room.wish(Wish::Board(call, "who does what".into()));
+    assert_eq!(room.fake().projects, [None], "a whiteboard doesn't");
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    assert_eq!(room.fake().projects.last().unwrap(), &folder());
+
+    // It is still there after a new start, belongs to this Call alone, and the last pass has it too.
+    room.restart();
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert_eq!(room.page(call).project, folder().map(Project::at));
+    let fake = room.fake();
+    let asked: Vec<_> = fake.asked.iter().zip(&fake.projects).collect();
+    assert!(asked.iter().any(|(_, project)| project.is_some()) && asked.iter().any(|(_, project)| project.is_none()));
+    for (text, project) in asked {
+        assert_eq!(project.is_some(), text.contains("a mail to Sam"), "the Notes and the whiteboard don't: {text}");
+    }
+    room.wish(teams());
+    let next = room.last().id;
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Draft(next, "a mail to Noor".into()));
+    assert_eq!((room.page(next).project, room.fake().projects.last().unwrap()), (None, &None));
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+
+    // A model that can't read files gets nothing of it.
+    room.settings.drafts = Some(TextModel::Local("notes.gguf".into()));
+    room.restart();
+    room.wish(Wish::Draft(call, "a spec".into()));
+    assert_eq!(room.fake().projects.last().unwrap(), &None);
+}
+
+#[test]
+fn a_folder_that_is_gone_is_said_and_one_that_is_taken_away_is_not_read_any_more() {
+    let mut room = Room::new();
+    room.settings.drafts = Some(TextModel::ClaudeCode);
+    room.restart();
+    room.wish(teams());
+    let call = room.last().id;
+    room.wish(Wish::Open(call));
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::SetProject(call, Some("/Users/mara/garden-site".into())));
+    let missing = |room: &Room| {
+        let page = room.seen.as_ref().unwrap();
+        let papers: Vec<_> = page.papers.iter().map(|paper| paper.misses_project).collect();
+        (page.project.as_ref().unwrap().is_missing, papers)
+    };
+    // Each draft says it about itself, and the folder says how the last try went.
+    room.wish(Wish::Draft(call, "a list".into()));
+    assert_eq!(missing(&room), (false, vec![false]));
+    room.fake().misses_project = true;
+    room.wish(Wish::Draft(call, "a mail to Sam".into()));
+    assert_eq!(missing(&room), (true, vec![false, true]));
+    let text = room.seen.as_ref().unwrap().papers[1].sheet.text();
+    assert!(text.contains("friday"), "the draft is there all the same: {text}");
+    room.fake().misses_project = false;
+    room.wish(Wish::Draft(call, "a spec".into()));
+    assert_eq!(missing(&room), (false, vec![false, true, false]));
+
+    // A model is still reading when the owner takes the folder away.
+    room.fake().thinks = false;
+    room.wish(Wish::Draft(call, "a plan".into()));
+    assert!(matches!(&room.fake().waiting[..], [(_, question)] if question.project.is_some()));
+    room.wish(Wish::SetProject(call, None));
+    assert!(
+        matches!(&room.fake().waiting[..], [(_, question)] if question.project.is_none()),
+        "it begins again without"
+    );
+    room.think();
+    assert!(room.seen.as_ref().unwrap().papers[3].sheet.text().contains("friday"));
+
+    // The last pass has no folder any more, so no draft has anything to say about one.
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    assert!(room.seen.as_ref().unwrap().papers.iter().all(|paper| !paper.misses_project));
+    room.restart();
+    assert_eq!(room.page(call).project, None);
 }
 
 /// How long the thread of the Calls is busy with one letter on a board with three photos. It also handles the sound of the Call.

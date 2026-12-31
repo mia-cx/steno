@@ -650,7 +650,8 @@ impl Live {
             }
         }
         if let Some(at) = unknown_from.map(|at| self.place(at)).filter(|_| is_owner && leaves_dictations_out) {
-            doors.retain(|(place, _)| *place <= at);
+            // Talk may have begun at the same moment, and that also waits.
+            doors.retain(|(place, _)| *place < at);
             doors.push((at, Door::Waits));
         }
         let is_closed = |door: Door| match door {
@@ -783,6 +784,7 @@ impl Live {
             text,
             schema: request.schema.clone(),
             max_tokens: request.max_tokens,
+            project: None,
         };
         self.noting = Some((ask, request, way_back));
         desk.parts.ask(self.tag(ask), &model, question);

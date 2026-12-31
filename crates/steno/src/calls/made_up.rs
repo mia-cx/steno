@@ -42,10 +42,14 @@ pub struct Fake {
     pub pressure: Pressure,
     /// The text model answers.
     pub thinks: bool,
+    /// The folder of the Call can't be read.
+    pub misses_project: bool,
+    /// The folders that were in the questions.
+    pub projects: Vec<Option<PathBuf>>,
     /// It answers that it can't.
     pub fails: bool,
     /// Questions that got no answer yet.
-    waiting: Vec<(u64, Question)>,
+    pub waiting: Vec<(u64, Question)>,
     /// A stream that has to finish gives nothing any more.
     pub is_stuck: bool,
     /// Every stream breaks off as soon as it gets sound.
@@ -119,7 +123,11 @@ impl Stream {
 impl Fake {
     fn think(&mut self, ask: u64, question: &Question) {
         let said = self.says.and_then(|says| says(question));
-        let answer = Answer { text: said.unwrap_or_else(|| think(question)), is_cut_off: false };
+        let answer = Answer {
+            text: said.unwrap_or_else(|| think(question)),
+            is_cut_off: false,
+            misses_project: self.misses_project,
+        };
         self.answers.push_back(Input::Answered { ask, answer: Ok(answer) });
     }
 }
@@ -231,6 +239,7 @@ impl Parts for Fake {
 
     fn ask(&mut self, ask: u64, _: &TextModel, question: Question) {
         self.asked.push(question.text.clone());
+        self.projects.push(question.project.clone());
         if self.fails {
             self.answers.push_back(Input::Answered { ask, answer: Err(Failure::Other) });
         } else if self.thinks {
@@ -240,7 +249,9 @@ impl Parts for Fake {
         }
     }
 
-    fn stop(&mut self, _: u64) {}
+    fn stop(&mut self, ask: u64) {
+        self.waiting.retain(|(waits, _)| *waits != ask);
+    }
 
     fn use_servers(&mut self, servers: Vec<String>) {
         self.servers = servers;
@@ -369,6 +380,8 @@ impl Room {
             is_slow: false,
             pressure: Pressure::None,
             thinks: true,
+            misses_project: false,
+            projects: Vec::new(),
             fails: false,
             waiting: Vec::new(),
             is_stuck: false,
@@ -508,14 +521,21 @@ impl Room {
         }
     }
 
-    /// Every word on the disk, and in which tenth of a second of the Call it begins.
-    pub fn kept(&self, call: CallId, source: u32) -> Vec<(&'static str, u64)> {
+    /// Every sample on the disk, and 0 where there is none. And how many there are.
+    pub fn sound(&self, call: CallId, source: u32) -> (Vec<f32>, usize) {
         let store = Store::open(&self.store, &*self.keys).unwrap();
         let mut sound = store.listen(steno_store::Audio::Call(call, SourceId(source))).unwrap().unwrap();
-        let mut line = vec![0.; sound.end() as usize];
+        let (mut line, mut count) = (vec![0.; sound.end() as usize], 0);
         for piece in sound.pieces_from(0).map(Result::unwrap) {
             line[piece.start as usize..][..piece.samples.len()].copy_from_slice(&piece.samples);
+            count += piece.samples.len();
         }
+        (line, count)
+    }
+
+    /// Every word on the disk, and in which tenth of a second of the Call it begins.
+    pub fn kept(&self, call: CallId, source: u32) -> Vec<(&'static str, u64)> {
+        let (line, _) = self.sound(call, source);
         hear(&line).into_iter().map(|(word, start, _)| (word, (start as u64 + 800) / 1_600)).collect()
     }
 

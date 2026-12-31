@@ -305,12 +305,11 @@ impl Thinker {
                         Err(error) => Err(error),
                     };
                     local.leave_later();
-                    answer
+                    answer.map(|answer| Answer { text: answer.text, is_cut_off: answer.cut_off, misses_project: false })
                 }
                 TextModel::ClaudeCode => ask_harness(Harness::claude(texts.tools().await), question).await,
                 TextModel::Codex => ask_harness(Harness::codex(texts.tools().await), question).await,
             };
-            let answer = answer.map(|answer| Answer { text: answer.text, is_cut_off: answer.cut_off });
             let answer = answer.map_err(|error| {
                 log.write(&format!("a text model gives no answer: {error}"));
                 if matches!(error, steno_text::Error::TooLong) { Failure::TooLong } else { Failure::Other }
@@ -328,21 +327,28 @@ impl Thinker {
     }
 }
 
-fn request(Question { system, text, schema, max_tokens }: Question) -> Request {
+fn request(Question { system, text, schema, max_tokens, .. }: Question) -> Request {
     let messages = vec![Message { role: Role::User, text }];
     Request { prompt: Prompt::Chat { system, messages, schema }, max_tokens }
 }
 
-/// Asks the owner's own coding agent. It gets two empty folders, because everything that it needs is in the question.
+/// Asks the owner's own coding agent. Without a folder that the owner picked it gets two empty ones, because everything that it
+/// needs is in the question.
 async fn ask_harness(
     harness: Result<Harness, steno_text::Error>,
-    Question { system, text, schema, .. }: Question,
-) -> Result<steno_text::Answer, steno_text::Error> {
+    Question { system, text, schema, project: picked, .. }: Question,
+) -> Result<Answer, steno_text::Error> {
     let harness = harness?;
     let folder = tempfile::tempdir()?;
-    let [project, drafts] = ["project", "drafts"].map(|name| folder.path().join(name));
-    fs::create_dir(&project)?;
+    let [empty, drafts] = ["project", "drafts"].map(|name| folder.path().join(name));
+    fs::create_dir(&empty)?;
     fs::create_dir(&drafts)?;
+    let is_picked = picked.is_some();
+    let project = match picked {
+        Some(picked) => readable(picked, folder.path().canonicalize()?).await,
+        None => None,
+    };
+    let misses_project = is_picked && project.is_none();
     let how = match &schema {
         Some(schema) => {
             // Asked to follow a schema, some models put their answer inside a copy of it.
@@ -352,11 +358,31 @@ async fn ask_harness(
         }
         None => "Answer with nothing but the document itself.".into(),
     };
-    let prompt = format!("{system}\n\nUse no tools and write no files. {how}\n\n{text}");
-    let task = Task { prompt, project, drafts, model: None, conversation: None };
-    let mut answer = harness.ask(task).finish().await?;
-    answer.text = without_fence(&answer.text, schema.is_some()).to_owned();
-    Ok(answer)
+    let tools = match &project {
+        Some(project) => format!(
+            "The folder {} has the files of the project that this is about. You can use them as well. Read only what the document \
+             needs, and write no files.",
+            project.display()
+        ),
+        None => "Use no tools and write no files.".into(),
+    };
+    let prompt = format!("{system}\n\n{tools} {how}\n\n{text}");
+    let task = Task { prompt, project: project.unwrap_or(empty), drafts, model: None, conversation: None };
+    let answer = harness.ask(task).finish().await?;
+    let text = without_fence(&answer.text, schema.is_some()).to_owned();
+    Ok(Answer { text, is_cut_off: answer.cut_off, misses_project })
+}
+
+/// The real place of a folder, when it can be read. A disk elsewhere can take for ever to say that. One with `ours` in it, such
+/// as the whole disk, would also let the agent write there, so it doesn't count.
+async fn readable(folder: PathBuf, ours: PathBuf) -> Option<PathBuf> {
+    const PATIENCE: Duration = Duration::from_secs(5);
+    let look = tokio::task::spawn_blocking(move || {
+        let folder = folder.canonicalize().ok()?;
+        fs::read_dir(&folder).ok()?;
+        (!ours.starts_with(&folder)).then_some(folder)
+    });
+    tokio::time::timeout(PATIENCE, look).await.ok()?.ok()?
 }
 
 /// The answer without the code fence or the words that an agent likes to put around it.
@@ -390,6 +416,48 @@ mod tests {
         assert_eq!(without_fence("Here it is:\n```json\n{\"a\": {}}\n```", true), "{\"a\": {}}");
         assert_eq!(without_fence("```markdown\n# Mail\n\nHi\n```\n", false), "# Mail\n\nHi");
         assert_eq!(without_fence("Use `x`.\n\n```\ncode\n```", false), "Use `x`.\n\n```\ncode\n```");
+    }
+
+    /// A made-up agent that says in which folder it is, what is there and what it was told.
+    fn asked(project: Option<PathBuf>) -> (Answer, String) {
+        let folder = tempfile::tempdir().unwrap();
+        let (text, program) = (folder.path().join("text"), folder.path().join("claude"));
+        let play = r#"#!/bin/sh
+read -r line; printf "%s" "$line" > "$(dirname "$0")/told"
+printf '{"type":"stream_event","event":{"delta":{"text":"%s: %s"}}}\n' "$(pwd -P)" "$(ls | tr '\n' ' ')"
+echo '{"type":"result","is_error":false}'; read -r line"#;
+        fs::write(&text, play).unwrap();
+        // Another program makes it, so that no other test has it open for writing when it starts.
+        let made = std::process::Command::new("install").args(["-m", "755"]).args([&text, &program]).status();
+        assert!(made.unwrap().success());
+        let tools = steno_text::Tools::new(format!("{}:/usr/bin:/bin", folder.path().display()));
+        let question = Question { system: "Write".into(), text: "Hi".into(), schema: None, max_tokens: 9, project };
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let answer = runtime.block_on(ask_harness(Harness::claude(&tools), question)).unwrap_or_else(|e| panic!("{e}"));
+        (answer, fs::read_to_string(folder.path().join("told")).unwrap())
+    }
+
+    #[test]
+    fn an_agent_is_in_the_folder_that_the_owner_picked_or_in_an_empty_one() {
+        let project = tempfile::tempdir().unwrap();
+        fs::write(project.path().join("plan.txt"), "Tuesday").unwrap();
+        let (answer, told) = asked(Some(project.path().into()));
+        let place = project.path().canonicalize().unwrap();
+        assert_eq!((answer.text, answer.misses_project), (format!("{}: plan.txt", place.display()), false));
+        assert!(told.contains("Read only what") && !told.contains("Use no tools"), "{told}");
+        assert_eq!(fs::read_dir(project.path()).unwrap().count(), 1, "nothing new is in it");
+
+        let gone = project.path().join("gone");
+        let locked = project.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        // The whole disk has the folder for drafts in it, so the agent could write there.
+        for (picked, misses) in [(None, false), (Some(gone), true), (Some(locked), true), (Some("/".into()), true)] {
+            let (answer, told) = asked(picked.clone());
+            assert!(answer.text.ends_with("/project:"), "{picked:?}: {}", answer.text);
+            assert_eq!(answer.misses_project, misses, "{picked:?}");
+            assert!(told.contains("Use no tools"), "{told}");
+        }
     }
 
     #[test]

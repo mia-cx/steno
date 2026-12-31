@@ -12,6 +12,7 @@ use std::{
     },
     thread,
 };
+use steno_mac::Globe;
 use steno_store::{CallId, Sure};
 
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;
@@ -46,9 +47,35 @@ struct Inside {
     first: Allowed,
     /// When something changed, and how it was from then on. In order.
     changes: Vec<(u64, Change)>,
-    /// When the key to talk went down, for every time that Talk hasn't said yet whether a dictation comes of it.
-    keys: VecDeque<u64>,
+    /// Every press of the key to talk that can still mean something else, or whose release nobody heard yet.
+    keys: VecDeque<Key>,
     mark: Option<Arc<dyn Mark>>,
+}
+
+/// A press of the key to talk.
+struct Key {
+    at: u64,
+    /// Talk said whether a dictation comes of it.
+    is_known: bool,
+    fate: Fate,
+    /// Where its dictation begins in the list.
+    began: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fate {
+    /// It is still down, and another key can come.
+    Open,
+    Alone,
+    /// It was for another key, such as 🌐 with an arrow.
+    Combined,
+}
+
+impl Key {
+    /// Nobody waits for another key longer than one can come, so no voice waits for good.
+    fn is_clear(&self, now: u64) -> bool {
+        self.is_known && (self.fate != Fate::Open || now >= self.at + OPEN)
+    }
 }
 
 /// What may be heard at some moment.
@@ -161,26 +188,52 @@ impl Gate {
         self.doubt_for_now();
     }
 
-    /// The key to talk went down. Until [`key_is_known`](Self::key_is_known), the voice of the owner has to wait. It can go
-    /// down again before Talk got to the last time, so each of them waits for its own answer.
+    /// The key to talk went down. The voice of the owner has to wait until Talk [knows](Self::key_is_known) what comes of
+    /// it, and until no other key can come any more. It can go down again before Talk got to the last time, so each of
+    /// them waits for its own answers.
     pub fn key_down(&self) {
-        self.change(|inside, now| inside.keys.push_back(now));
+        self.change(|inside, now| {
+            inside.keys.push_back(Key { at: now, is_known: false, fate: Fate::Open, began: None });
+        });
+    }
+
+    /// It came up, and it was for Steno.
+    pub fn key_up(&self) {
+        self.inside().settle(Fate::Alone);
+    }
+
+    /// Another key came, so this press never was a dictation. Its voice belongs to the Call, whatever Talk made of it.
+    pub fn key_combined(&self) {
+        self.inside().settle(Fate::Combined);
     }
 
     /// Talk heard the key, for the first time that it doesn't know yet. When it records because of that, it said so before
     /// this.
     pub fn key_is_known(&self) {
-        self.inside().keys.pop_front();
+        let mut inside = self.inside();
+        inside.unknown().into_iter().for_each(|key| key.is_known = true);
+        inside.forget_keys();
     }
 
     /// Talk records from now on, or since the key went down, or it stopped that.
     pub fn dictates(&self, dictates: bool) {
         self.change(|inside, now| {
-            let since = inside.keys.front().copied().filter(|_| dictates).unwrap_or(now);
+            if !dictates && !inside.now().dictates {
+                // The press was for another key. As an end, this would cut off what the next one dictates before it.
+                return;
+            }
             // The key can have gone down before Talk heard that the last dictation is over.
             let is_dictation = |(_, change): &&(u64, Change)| matches!(change, Change::Dictates(_));
             let last = inside.changes.iter().rfind(is_dictation).map_or(0, |(at, _)| *at);
-            inside.add(since.max(last), Change::Dictates(dictates));
+            let mut since = now.max(last);
+            if let Some(key) = inside.unknown().filter(|_| dictates) {
+                if key.fate == Fate::Combined {
+                    return;
+                }
+                since = key.at.max(last);
+                key.began = Some(since);
+            }
+            inside.add(since, Change::Dictates(dictates));
         });
     }
 
@@ -193,7 +246,13 @@ impl Gate {
         while self.coming.load(Ordering::SeqCst) > 0 {
             thread::yield_now();
         }
-        self.inside().since(moment)
+        let inside = self.inside();
+        // Without a key nothing depends on the time.
+        let now = if inside.keys.is_empty() { 0 } else { (self.clock)() };
+        View {
+            unknown_from: inside.keys.iter().find(|key| !key.is_clear(now)).map(|key| key.at),
+            ..inside.since(moment)
+        }
     }
 
     /// Where it is written that the store knows what the owner wants.
@@ -234,7 +293,32 @@ impl Gate {
 /// Sound of an earlier Call doesn't come later than this, in nanoseconds: a minute.
 const LATEST: u64 = 60_000_000_000;
 
+/// For how long another key can still change what a press meant, in nanoseconds. Steno needs a moment to notice one that
+/// came at the very end.
+const OPEN: u64 = Globe::RIGHT_AFTER.as_nanos() as u64 + 100_000_000;
+
 impl Inside {
+    /// The first press that Talk hasn't got to yet.
+    fn unknown(&mut self) -> Option<&mut Key> {
+        self.keys.iter_mut().find(|key| !key.is_known)
+    }
+
+    /// The press that is down now is over.
+    fn settle(&mut self, fate: Fate) {
+        if let Some(key) = self.keys.iter_mut().rfind(|key| key.fate == Fate::Open) {
+            key.fate = fate;
+            if let Some(began) = key.began.filter(|_| fate == Fate::Combined) {
+                let is_its = |(at, change): &(u64, Change)| *at == began && matches!(change, Change::Dictates(true));
+                self.changes.iter().rposition(is_its).map(|place| self.changes.remove(place));
+            }
+        }
+        self.forget_keys();
+    }
+
+    fn forget_keys(&mut self) {
+        self.keys.retain(|key| !key.is_known || key.fate == Fate::Open);
+    }
+
     fn now(&self) -> Allowed {
         self.changes.iter().fold(self.first, |state, (_, change)| state.after(*change))
     }
@@ -250,7 +334,7 @@ impl Inside {
                 changes.push((*at, state));
             }
         }
-        View { first, changes, unknown_from: self.keys.front().copied() }
+        View { first, changes, unknown_from: None }
     }
 
     /// Changes don't always come in order: a dictation begins when its key went down, and a click can wait for this list.
@@ -284,9 +368,12 @@ mod tests {
         at(25, &|gate| gate.hear(&Wish::Mute(true)));
         at(30, &|gate| gate.dictates(true));
         at(31, &Gate::key_is_known);
+        assert_eq!(gate.since(15).unknown_from, Some(20), "another key can still come");
+        at(38, &Gate::key_up);
         at(40, &|gate| gate.dictates(false));
         // This key ends something else.
         at(50, &Gate::key_down);
+        at(52, &Gate::key_up);
         at(55, &Gate::key_is_known);
         at(60, &Gate::end);
         at(70, &|gate| gate.begin(false));
@@ -396,6 +483,87 @@ mod tests {
         click.join().unwrap();
     }
 
+    /// What happens to a gate, and when.
+    type Acts<'a> = &'a [(u64, Act<'a>)];
+    type Act<'a> = &'a dyn Fn(&Gate);
+
+    /// Whether the owner dictated at a moment, and from when on nobody knows, as somebody sees it who looks at the end.
+    fn after(acts: Acts, ends: u64) -> (impl Fn(u64) -> bool, Option<u64>) {
+        let time = Arc::new(AtomicU64::new(0));
+        let clock = time.clone();
+        let gate = Gate::new(move || clock.load(Ordering::Relaxed));
+        gate.begin(false);
+        for (now, act) in acts {
+            time.store(*now, Ordering::Relaxed);
+            act(&gate);
+        }
+        time.store(ends, Ordering::Relaxed);
+        let unknown_from = gate.since(0).unknown_from;
+        (move |moment| gate.since(moment).first.dictates, unknown_from)
+    }
+
+    #[test]
+    fn a_press_for_another_key_takes_no_voice_from_the_call() {
+        let starts: Act = &|gate| gate.dictates(true);
+        let stops: Act = &|gate| gate.dictates(false);
+        // Talk heard of the press before the other key came, or after that, or when both were over.
+        let orders: [Acts; 3] = [
+            &[(20, &Gate::key_down), (22, starts), (23, &Gate::key_is_known), (30, &Gate::key_combined), (35, stops)],
+            &[(20, &Gate::key_down), (22, starts), (25, &Gate::key_combined), (26, &Gate::key_is_known), (35, stops)],
+            &[(20, &Gate::key_down), (25, &Gate::key_combined), (30, starts), (31, &Gate::key_is_known), (35, stops)],
+        ];
+        for (order, acts) in orders.into_iter().enumerate() {
+            let combined = acts.iter().position(|(now, _)| [25, 30].contains(now)).unwrap();
+            assert_eq!(after(&acts[..combined], 24).1, Some(20), "{order}: its voice waits");
+            let (dictates, unknown_from) = after(acts, 40);
+            assert_eq!(unknown_from, None, "{order}");
+            assert!((0..45).all(|moment| !dictates(moment)), "{order}");
+        }
+        // A dictation right after it is private from its own press on, though Talk gets to all of it later.
+        let next: Acts = &[
+            (20, &Gate::key_down),
+            (22, starts),
+            (23, &Gate::key_is_known),
+            (25, &Gate::key_combined),
+            (30, &Gate::key_down),
+            (35, stops),
+            (40, starts),
+            (41, &Gate::key_is_known),
+            (50, &Gate::key_up),
+            (51, stops),
+        ];
+        let (dictates, _) = after(next, 60);
+        assert!(!dictates(29) && (30..51).all(&dictates) && !dictates(51));
+        // During hands-free it changes nothing about the dictation.
+        let hands_free: Acts = &[
+            (20, &Gate::key_down),
+            (22, starts),
+            (23, &Gate::key_is_known),
+            (25, &Gate::key_up),
+            (50, &Gate::key_down),
+            (51, &Gate::key_is_known),
+            (55, &Gate::key_combined),
+            (80, stops),
+        ];
+        let (dictates, unknown_from) = after(hands_free, 90);
+        assert!(unknown_from.is_none() && (20..80).all(&dictates) && !dictates(19) && !dictates(80));
+    }
+
+    #[test]
+    fn no_voice_waits_for_good() {
+        let press: Acts = &[(20, &Gate::key_down), (22, &|gate| gate.dictates(true)), (23, &Gate::key_is_known)];
+        assert_eq!(after(press, 20 + OPEN - 1).1, Some(20));
+        let (dictates, unknown_from) = after(press, 20 + OPEN);
+        assert!(
+            unknown_from.is_none() && dictates(20) && !dictates(19),
+            "the key is still down, and it is a dictation"
+        );
+        // Quitting, or a Call that ends and one that begins, leave the same wait.
+        let ends: Acts =
+            &[(20, &Gate::key_down), (21, &Gate::key_is_known), (30, &Gate::end), (40, &|gate| gate.begin(false))];
+        assert_eq!((after(ends, 50).1, after(ends, 20 + OPEN).1), (Some(20), None));
+    }
+
     #[test]
     fn a_second_press_waits_until_its_own_dictation_is_known() {
         let time = Arc::new(AtomicU64::new(0));
@@ -411,15 +579,18 @@ mod tests {
         at(11, &|gate| gate.dictates(true));
         at(12, &Gate::key_is_known);
         // Up at 20 and down again at 25, and Talk gets to neither before 30.
+        at(20, &Gate::key_up);
         at(25, &Gate::key_down);
         at(30, &|gate| gate.dictates(false));
         assert_eq!(gate.since(5).unknown_from, Some(25));
         // And up and down once more.
+        at(32, &Gate::key_up);
         at(33, &Gate::key_down);
         at(35, &|gate| gate.dictates(true));
         at(35, &Gate::key_is_known);
         assert_eq!(gate.since(5).unknown_from, Some(33));
         assert!([10, 25, 29, 30, 31, 34, 40].into_iter().all(dictates));
+        at(44, &Gate::key_up);
         at(45, &|gate| gate.dictates(false));
         // This one was nothing.
         at(50, &Gate::key_is_known);

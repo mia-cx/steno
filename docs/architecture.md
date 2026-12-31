@@ -61,6 +61,15 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 - Tab has one thread that reads fields, and one write at a time. Every look has a rising number, and so has every text that a suggestion is for. An answer, a key or a look with an older number counts for nothing. A new setting makes everything older.
 - Every write has a permission of its own, and one that was taken back stays that way. A key only takes what showed when it was pressed, and waits at most half a second behind something that hangs.
 
+## Drafts
+
+- A draft can be made with the files of one folder that the owner picked for the Call. Only Claude Code or Codex reads it, and nothing hides what is in the files. The Notes and whiteboards never get it, because they only say what was said.
+- The agent reads that folder and writes in another one, which is empty. Each tool guards this itself and goes by where a link really leads. Tried with the real tools and a made-up model on the same Mac, Claude Code 2.1.358 and Codex 0.180.0:
+  - **Claude Code** gets `--restricted` and no tool that runs commands. It took nothing of a project that wanted more: no hook, `apiKeyHelper`, `statusLine`, MCP server, skill, command, agent or `CLAUDE.md`. It refused every link out of the folder, in reads, searches and writes.
+  - **Codex** starts in the folder for drafts. When the owner trusts a project, Codex takes `.codex/config.toml` from the folder that it starts in, with limits, servers and `AGENTS.md`. Its limits get a new name every time, because it adds up all limits of one name. The sandbox of macOS refused every link, and also held for commands that the owner's own rules allow.
+  - Codex answers a start with the limits that count. When they are wider than Steno's, it gets no question.
+- When the owner takes the folder away, a model that still reads it stops at once.
+
 ## Whiteboards
 
 - The owner and a model change the same board, and neither waits for the other. So a change never travels as a whole board. It only says which things are different, with how they were. Undo gives way to whatever is newer.
