@@ -7,6 +7,10 @@ publish = false
 # On its own, so that nothing here is built with Steno.
 [workspace]
 
+# Looking for examples in thousands of texts is slow without this.
+[profile.dev]
+opt-level = 2
+
 [dependencies]
 serde_json = "1"
 steno-tab = { path = "../../../../crates/steno-tab" }

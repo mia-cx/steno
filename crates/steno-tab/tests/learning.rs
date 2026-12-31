@@ -22,18 +22,20 @@ fn model(passages: &[(How, &str, &str, &str)]) -> WordModel {
 }
 
 #[test]
-fn finishes_words_and_phrases_the_owner_repeats() {
+fn finishes_words_the_owner_repeats_and_guesses_no_other() {
     use How::*;
     let phrase = (Typed, "can you open a ", "pull request for this", "chat");
     let name = (Typed, "open ", "StenoTab", "chat");
     let accent = (Typed, "nog ", "één keer", "chat");
+    let chinese = (Typed, "", "我们明天去公园。我用StenoTab", "chat");
     type Case<'a> = (&'a str, Vec<(How, &'a str, &'a str, &'a str)>, &'a str, Option<&'a str>);
-    let cases: [Case; 10] = [
-        ("half a word", vec![phrase; 3], "can you open a pull req", Some("uest for this")),
-        ("the next word", vec![phrase; 3], "can you open a pull", Some(" request for this")),
-        ("after a space", vec![phrase; 3], "can you open a ", Some("pull request for this")),
+    let cases: [Case; 13] = [
+        ("half a word", vec![phrase; 3], "can you open a pull req", Some("uest")),
+        ("in another sentence", vec![phrase; 3], "that is my own req", Some("uest")),
+        ("a whole word", vec![phrase; 3], "can you open a pull", None),
+        ("after a space", vec![phrase; 3], "can you open a ", None),
         ("capitals", vec![name; 3], "open steno", Some("Tab")),
-        ("accents", vec![accent; 2], "nog ee", Some("n keer")),
+        ("accents", vec![accent; 2], "nog ee", Some("n")),
         ("only once", vec![(Typed, "hi ", "oneoffname", "chat")], "hi one", None),
         ("taken once", vec![(Taken, "hi ", "oneoffname", "chat")], "hi one", Some("offname")),
         (
@@ -44,7 +46,10 @@ fn finishes_words_and_phrases_the_owner_repeats() {
         ),
         // The model learns "request", not the letters that were added.
         ("the end of a word", vec![(Taken, "pull req", "uest", "chat"); 2], "a pull re", Some("quest")),
-        ("nothing to go on", vec![phrase; 3], "something new ", None),
+        // Nobody can see where a word starts there, so a whole sentence would count as one.
+        ("a language without spaces", vec![chinese; 3], "我们明天", None),
+        ("a name in a language without spaces", vec![chinese; 3], "我用Sten", Some("oTab")),
+        ("nothing to go on", vec![phrase; 3], "something new", None),
     ];
     for (name, passages, before, expected) in cases {
         assert_eq!(model(&passages).complete(before, &place("chat"), 1.0).as_deref(), expected, "{name}");

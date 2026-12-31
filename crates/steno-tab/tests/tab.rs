@@ -498,7 +498,7 @@ fn deleting_a_suggestion_right_away_refuses_it() {
 }
 
 #[test]
-fn suggests_the_owners_own_phrase_without_asking_the_model() {
+fn finishes_the_owners_own_word_and_leaves_the_rest_to_the_model() {
     let mut tab = Tab::default();
     let phrase = Passage {
         how: How::Typed,
@@ -510,8 +510,16 @@ fn suggests_the_owners_own_phrase_without_asking_the_model() {
     for _ in 0..3 {
         tab.words.learn(&phrase);
     }
-    assert_eq!(tab.read(focus("can you open a pull req"), 1.0).ask, None);
-    assert_eq!(tab.suggestion(), Some("uest for this"));
+    assert!(tab.read(focus("can you open a "), 1.0).ask.is_some(), "the first word after a space");
+    assert!(tab.read(focus("can you open a pull"), 2.0).ask.is_some(), "a whole word");
+    assert_eq!(tab.read(focus("can you open a pull req"), 3.0).ask, None);
+    assert_eq!(tab.suggestion(), Some("uest"));
+    assert!(tab.take_all(3.1).unwrap().ask.is_some(), "what comes after the word");
+
+    let in_the_middle = |after| focus_in("editor", Kind::Text, "can you open a pull req", after);
+    assert_eq!(tab.read(in_the_middle(" please"), 9.0).ask, None);
+    assert_eq!(tab.suggestion(), Some("uest"));
+    assert!(tab.read(in_the_middle("uest please"), 19.0).ask.is_some(), "the word is there already");
 }
 
 #[test]

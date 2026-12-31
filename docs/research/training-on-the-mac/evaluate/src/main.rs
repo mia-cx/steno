@@ -194,7 +194,7 @@ async fn main() {
             let is_start = rest.starts_with(' ');
             let can_ask = before.chars().filter(|c| c.is_alphanumeric()).count() >= LEAST_LETTERS;
             if can_ask && suggestion.is_empty() {
-                let own = known.uses.contains('w').then(|| known.words.complete(before, &place(), known.now)).flatten();
+                let own = known.words.complete(before, &place(), known.now);
                 suggestion = if let Some(own) = own {
                     from_words += 1;
                     own

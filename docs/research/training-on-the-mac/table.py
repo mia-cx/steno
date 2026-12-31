@@ -44,6 +44,6 @@ for writer in dict.fromkeys(key[0] for key in found):
             gaps.append(score([rows[i] for i in draw])[1] - score([cases[plain][i] for i in draw])[1])
         gaps.sort()
         parts = found[writer, adapter, count, uses].values()
-        wait = sum(part["first_ms"] for part in parts) / 2
+        wait = sum(part["first_ms"] for part in parts) / len(parts)
         print(f"{adapter or '-':>8} {uses:>5} {count if set(uses) & set('ew') else '-':>6} | {word:15.1%} | {keys:10.1%} | "
               f"{keys - score(cases[plain])[1]:+6.1%} ({gaps[50]:+.1%} to {gaps[1949]:+.1%}) | {wait:.0f} ms to the first letters")

@@ -1,4 +1,4 @@
-//! The owner's own words and phrases, learned by counting. Fast enough to answer before a model is asked.
+//! The owner's own words, learned by counting. Fast enough to finish one before a model is asked.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -7,7 +7,6 @@ use unicode_normalization::char::is_combining_mark;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Time;
-use crate::clean::MAX_WORDS;
 use crate::field::Place;
 use crate::history::{How, Passage};
 use crate::text::tail;
@@ -22,10 +21,10 @@ const LEAST_EVIDENCE: f64 = 2.0;
 const LEAST_LEAD: f64 = 0.25;
 const WEEK: Time = 7.0 * 24.0 * 60.0 * 60.0;
 
-/// Learns which word the owner writes after which.
+/// Learns which word the owner writes after which, to finish the one that is half typed.
 ///
 /// It keeps every learned word in the order it was written, and looks through all of them for each suggestion. Half a
-/// million words take 40 MB, a quarter of a second to learn and 2 to 14 ms to look through, so there is nothing to
+/// million words take 40 MB, a quarter of a second to learn and 1 to 25 ms to look through, so there is nothing to
 /// store: build it from the passages in the history at every start, and again after the owner deletes some.
 #[derive(Debug, Default)]
 pub struct WordModel {
@@ -108,30 +107,16 @@ impl WordModel {
         }
     }
 
-    /// How the text goes on, when the owner's own writing leaves little doubt.
+    /// The rest of a half-typed word, when the owner's own writing leaves little doubt. Counting is good at that and bad at
+    /// guessing the next word, so everything else is for the model (`docs/research/training-on-the-mac.md`).
     pub fn complete(&self, before: &str, place: &Place, now: Time) -> Option<String> {
         let before = tail(before, CONTEXT_CHARACTERS);
         let rest = before.trim_end_matches(|character| is_word(character) || is_joiner(character));
-        let half = &before[rest.len()..];
-        let mut context: Vec<Option<usize>> =
-            tokens(rest).iter().map(|(_, token)| self.ids.get(&plain(token)).copied()).collect();
-
-        let mut text = String::new();
-        for index in 0..MAX_WORDS {
-            let half = if index == 0 { half } else { "" };
-            let Some(word) = self.next(&context, &plain(half), place, now) else { break };
-            let spelling = self.words[word].spelling();
-            if !half.is_empty() {
-                let typed = half.graphemes(true).count();
-                text += &spelling.graphemes(true).skip(typed).collect::<String>();
-            } else {
-                let glued = is_punctuation(spelling) || (index == 0 && before.ends_with(char::is_whitespace));
-                text += if glued { "" } else { " " };
-                text += spelling;
-            }
-            context.push(Some(word));
-        }
-        (!text.is_empty()).then_some(text)
+        let half = Some(&before[rest.len()..]).filter(|half| !half.is_empty())?;
+        let context: Vec<_> = tokens(rest).iter().map(|(_, token)| self.ids.get(&plain(token)).copied()).collect();
+        let word = self.words[self.find(&context, &plain(half), place, now)?].spelling();
+        let ending: String = word.graphemes(true).skip(half.graphemes(true).count()).collect();
+        (!ending.is_empty()).then_some(ending)
     }
 
     /// Every word it knows, the strongest first.
@@ -162,12 +147,11 @@ impl WordModel {
         })
     }
 
-    /// The word that follows the longest context that was seen before. Without any context there has to be the start
-    /// of a word to go on.
-    fn next(&self, context: &[Option<usize>], half: &str, place: &Place, now: Time) -> Option<usize> {
+    /// The word with this start that follows the longest context that was seen before.
+    fn find(&self, context: &[Option<usize>], half: &str, place: &Place, now: Time) -> Option<usize> {
         let fits: Vec<bool> = self.words.iter().map(|word| word.plain.starts_with(half)).collect();
         let likeness: Vec<f64> = self.places.iter().map(|other| place.likeness(other)).collect();
-        let mut longest = usize::from(half.is_empty());
+        let mut longest = 0;
         let mut candidates = BTreeMap::<usize, Evidence>::new();
         for (index, written) in self.written.iter().enumerate() {
             let (Some(word), Some(how)) = (written.word, written.how) else { continue };
@@ -247,7 +231,18 @@ fn tokens(text: &str) -> Vec<(usize, &str)> {
 }
 
 fn is_word(character: char) -> bool {
-    character.is_alphanumeric() || character == '_' || is_combining_mark(character)
+    (character.is_alphanumeric() || character == '_' || is_combining_mark(character)) && !is_spaceless(character)
+}
+
+/// Letters of languages that put no spaces between words. A whole sentence would count as one word there, so those are
+/// for the model.
+fn is_spaceless(character: char) -> bool {
+    matches!(character,
+        // Thai and Lao, Burmese, and Khmer.
+        '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+        // Japanese and Chinese.
+        | '\u{3005}'..='\u{3007}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ff9f}' | '\u{20000}'..='\u{3ffff}')
 }
 
 /// Belongs to a word when it comes after a letter, as in "don't" and "e-mail".
