@@ -12,8 +12,9 @@ use crate::text::tail;
 const BEFORE_KEPT: usize = 200;
 /// Writing stops counting as one piece after this many seconds without a key.
 const IDLE: Time = 2.0;
-/// Examples in one prompt. Ten save more keys than five in the first weeks (`docs/research/training-on-the-mac.md`).
-const EXAMPLES: usize = 10;
+/// The most examples in one prompt. Of long texts fewer fit in. More of them save more keys, and most of all with short
+/// messages (`docs/research/training-on-the-mac.md`).
+const EXAMPLES: usize = 20;
 const DAY: Time = 24.0 * 60.0 * 60.0;
 
 /// Something to learn from. The app stores it, so that everything learned can be rebuilt after the owner deletes some.

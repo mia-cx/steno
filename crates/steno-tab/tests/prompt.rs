@@ -106,9 +106,9 @@ fn long_examples_leave_room_for_the_text() {
     let context = Context { recent: examples.iter().collect(), ..Context::default() };
     let with = prompt(&PromptSettings::default(), &context, "hello", "");
     assert!(with.chars().count() < 4_000 && with.matches("Insertion:").count() == 5, "{}", with.chars().count());
-    let short: Vec<_> = (0..10).map(|n| passage("", &format!("short {n}"))).collect();
+    let short: Vec<_> = (0..20).map(|n| passage("", &format!("short {n}"))).collect();
     let context = Context { recent: short.iter().collect(), ..Context::default() };
-    assert_eq!(prompt(&PromptSettings::default(), &context, "hello", "").matches("Insertion:").count(), 10);
+    assert_eq!(prompt(&PromptSettings::default(), &context, "hello", "").matches("Insertion:").count(), 20);
 }
 
 #[test]
