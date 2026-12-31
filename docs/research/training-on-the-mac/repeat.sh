@@ -7,8 +7,10 @@ export HF_HUB_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
 [[ -d .venv ]] || { uv venv --python 3.13 .venv; uv pip install --python .venv/bin/python mlx-lm==0.32.2 gguf numpy; }
 python=.venv/bin/python
 [[ -x heat ]] || clang -fobjc-arc -framework Foundation -framework IOKit "$here/heat.m" -o heat
-[[ -x evaluate ]] || { "$root/scripts/cargo" build --manifest-path "$here/evaluate/Cargo.toml"
-  /bin/cp "${CARGO_TARGET_DIR:-/Volumes/Daedalus/steno-scratch/target}/debug/evaluate" .; }
+# Only scripts/cargo knows which folder it builds in, so cargo has to say where the program is.
+[[ -x evaluate ]] || { built="$("$root/scripts/cargo" build --manifest-path "$here/evaluate/Cargo.toml" \
+    --message-format=json-render-diagnostics | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')"
+  /bin/cp "$built" .; }
 mkdir -p base adapters results
 for file in config.json tokenizer.json; do
   [[ -f base/$file ]] || curl -sfL -o base/$file https://huggingface.co/Qwen/Qwen3-1.7B-Base/resolve/main/$file
