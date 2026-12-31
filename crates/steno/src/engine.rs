@@ -1414,7 +1414,7 @@ fn entry((id, at, app): (u64, SystemTime, String), raw: String, cleaned: String,
     Entry { id, at, kind: Kind::Dictated { app, inserted }, raw, cleaned }
 }
 
-fn entry_of(dictation: Dictation) -> Entry {
+pub fn entry_of(dictation: Dictation) -> Entry {
     let place = (dictation.id.0 as u64, dictation.at, dictation.app);
     entry(place, dictation.raw, dictation.cleaned, dictation.is_inserted)
 }

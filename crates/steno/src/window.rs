@@ -2,9 +2,11 @@
 use crate::{
     look::{self, Look, symbol},
     models::Job,
-    state::{Action, Deleted, Pairs, Server, State, Steno},
+    search::Found,
+    state::{Action, Deleted, Entry, Pairs, Server, State, Steno},
 };
 use gpui_kit::{
+    base::ScrollBounce,
     component::{
         input::{Input, InputEvent, InputState, TextareaState},
         scroll::ScrollableElement,
@@ -12,11 +14,17 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 mod home;
 mod models;
 mod privacy;
+mod search;
 mod settings;
 mod setup;
 mod words;
@@ -77,6 +85,15 @@ pub struct Main {
     open: BTreeSet<u64>,
     /// The most entries that Home shows.
     most: usize,
+    /// What the search on Home found, in this list, and where the keyboard can be in that.
+    found: Vec<Found>,
+    history: Arc<Vec<Entry>>,
+    rows: Vec<FocusHandle>,
+    /// An answer came, also when nothing was found.
+    has_searched: bool,
+    /// The row that the page scrolled to last.
+    shown_row: Rc<RefCell<Option<FocusHandle>>>,
+    scroll: ScrollHandle,
     word: Entity<InputState>,
     pairs: BTreeMap<Pairs, words::Form>,
     job: Job,
@@ -108,9 +125,22 @@ impl Main {
         let pairs: BTreeMap<_, _> =
             [Pairs::Corrections, Pairs::Replacements].map(|list| (list, words::Form::new(list, window, cx))).into();
         let mut changes = vec![
-            cx.observe(&steno.state, |_, _, cx| cx.notify()),
+            cx.observe(&steno.state, |this, state, cx| {
+                // What was found can be gone by now, and there can be more.
+                let history = &state.read(cx).history;
+                if this.is_searching(cx) && !Arc::ptr_eq(&this.history, history) {
+                    this.find(cx);
+                }
+                cx.notify();
+            }),
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
-            cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&search, |this, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.most = home::MOST;
+                    this.find(cx);
+                }
+                cx.notify();
+            }),
             cx.subscribe_in(&word, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.add_word(window, cx),
                 _ => cx.notify(),
@@ -156,6 +186,12 @@ impl Main {
             search,
             open: BTreeSet::new(),
             most: home::MOST,
+            found: Vec::new(),
+            history: Arc::default(),
+            rows: Vec::new(),
+            has_searched: false,
+            shown_row: Rc::default(),
+            scroll: ScrollHandle::new(),
             word,
             pairs,
             job: Job::TalkSpeech,
@@ -184,6 +220,8 @@ impl Main {
 
     fn open_job(&mut self, job: Job, cx: &mut Context<Self>) {
         self.job = job;
+        // Every list starts at the top.
+        self.scroll = ScrollHandle::new();
         self.first_model = self.state(cx).chosen.get(&job).cloned();
         cx.notify();
     }
@@ -297,6 +335,7 @@ impl Render for Main {
             Page::Settings => self.settings(cx),
             Page::Setup => self.setup(cx),
         };
+        let scrolled = div().id("scroll").size_full().track_scroll(&self.scroll).overflow_y_scroll().child(page);
         div()
             .relative()
             .flex()
@@ -314,15 +353,9 @@ impl Render for Main {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    // A new name per list starts it at the top.
-                    .child(
-                        div()
-                            .id("scroll")
-                            .size_full()
-                            .overflow_y_scrollbar()
-                            .id(SharedString::from(format!("{:?} {:?}", self.page, self.job)))
-                            .child(page),
-                    ),
+                    .relative()
+                    .child(ScrollBounce::new("bounce", &self.scroll, scrolled))
+                    .vertical_scrollbar(&self.scroll),
             )
             .children(self.undo(cx))
     }

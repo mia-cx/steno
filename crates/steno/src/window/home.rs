@@ -26,54 +26,35 @@ pub(super) const MOST: usize = 200;
 
 impl Main {
     pub(super) fn home(&self, cx: &mut Context<Self>) -> AnyElement {
-        let search = self.searched(cx);
         let state = self.state(cx);
         let trouble = state.trouble.map(|trouble| self.trouble(trouble));
         if state.history.is_empty() {
             let nothing = self.nothing("waveform", "Nothing Said Yet", "Hold ⌥Space in any app and talk.");
             return self.sections(trouble.into_iter().chain(self.call(cx)).chain([nothing]).collect());
         }
-        let mut shown = 0;
+        let today = ZonedDateTime::now().date();
+        if self.is_searching(cx) {
+            let results = self.results(today, cx);
+            let call = self.call(cx);
+            let above = trouble.into_iter().chain(call).chain([self.home_search(cx)]);
+            return self.sections(above.chain(results).collect());
+        }
         let mut days: Vec<(Date, Vec<AnyElement>)> = vec![];
-        for entry in state.history.iter() {
+        for entry in state.history.iter().take(self.most) {
             let app = match &entry.kind {
                 Kind::Dictated { app, .. } => state.app(app),
                 Kind::Call { .. } => None,
             };
-            if !text_of(entry, app).contains(&search) {
-                continue;
-            }
-            shown += 1;
-            if shown > self.most {
-                break;
-            }
             let day = entry.at.date();
             if days.last().is_none_or(|(last, _)| *last != day) {
                 days.push((day, vec![]));
             }
             days.last_mut().expect("pushed above").1.push(self.entry(entry, app, cx));
         }
-        let nothing = days.is_empty().then(|| self.nothing("magnifyingglass", "No Results", ""));
-        let today = ZonedDateTime::now().date();
         let sections = days.into_iter().map(|(day, rows)| self.look.section(day_name(day, today), rows));
-        let more = (shown > self.most).then(|| {
-            let more = push("show more", "Show More").on_click(cx.listener(|this, _, _, cx| {
-                this.most += MOST;
-                cx.notify();
-            }));
-            div().flex().justify_center().child(more)
-        });
-        let search = div().child(self.search_field());
-        self.sections(
-            trouble
-                .into_iter()
-                .chain(self.call(cx))
-                .chain([search])
-                .chain(sections)
-                .chain(nothing)
-                .chain(more)
-                .collect(),
-        )
+        let more = (state.history.len() > self.most).then(|| self.show_more(cx));
+        let search = self.home_search(cx);
+        self.sections(trouble.into_iter().chain(self.call(cx)).chain([search]).chain(sections).chain(more).collect())
     }
 
     /// The Call that runs, or the way to start one. The likely choice takes one click.
@@ -142,11 +123,9 @@ impl Main {
         let text = entry.cleaned.as_ref().unwrap_or(&entry.raw);
         let time = entry.at.strftime("%H:%M").to_string();
         let (icon, title, about) = match &entry.kind {
-            Kind::Dictated { inserted, .. } => {
-                let name = app.map_or("Unknown app", |app| &app.name);
-                let icon =
-                    app.map_or_else(|| symbol("app.dashed", 28., look.secondary), |app| app_icon(&app.path, 28.));
-                (icon, None, if *inserted { name.into() } else { "Not inserted".to_string() })
+            Kind::Dictated { .. } => {
+                let (icon, about) = self.app_of(entry, cx);
+                (icon, None, about)
             }
             Kind::Call { id, title, minutes, speakers } => (
                 symbol("phone.fill", 22., look.secondary),
@@ -154,29 +133,7 @@ impl Main {
                 format!("{minutes} min, {}", speakers.join(", ")),
             ),
         };
-        let copy = |id: String, what: &str, text: &str| {
-            Clipboard::new(SharedString::from(id))
-                .small()
-                .accessibility_label(format!("Copy {what}, {time}"))
-                .value(text.to_string())
-        };
-        // In the same columns as the text above it.
-        let raw = open.then(|| {
-            div()
-                .flex()
-                .items_start()
-                .gap(px(12.))
-                .pl(px(40.))
-                .pr(px(MENU + 12.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(look.caption("Raw"))
-                        .child(div().text_color(look.secondary).child(entry.raw.clone())),
-                )
-                .child(copy(format!("copy raw {id}"), "raw text", &entry.raw).label("Copy"))
-        });
+        let raw = open.then(|| self.raw(entry, &time));
         let more = entry.cleaned.is_some().then(|| {
             let label = if open { "Hide Raw" } else { "Show Raw" };
             Button::new(("raw", id))
@@ -185,12 +142,7 @@ impl Main {
                 .px_0()
                 .label(label)
                 .accessibility_label(format!("{label}, {time}"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.open.remove(&id) {
-                        this.open.insert(id);
-                    }
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle(id, cx)))
         });
         let row = div()
             .flex()
@@ -222,9 +174,40 @@ impl Main {
                             .children(more),
                     ),
             )
-            .child(copy(format!("copy {id}"), "text", text).label("Copy"))
-            .child(div().flex_none().w(px(MENU)).flex().justify_end().child(self.entry_menu(entry, app, &time)));
+            .children(self.controls(entry, app, &time));
         div().flex().flex_col().gap(px(8.)).child(row).children(raw).into_any_element()
+    }
+
+    /// Shows the whole text and the raw one, or hides them again.
+    pub(super) fn toggle(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.open.remove(&id) {
+            self.open.insert(id);
+        }
+        cx.notify();
+    }
+
+    /// The icon of the app that a text was for, and what to say about that.
+    pub(super) fn app_of(&self, entry: &Entry, cx: &App) -> (Div, String) {
+        let Kind::Dictated { app, inserted } = &entry.kind else { unreachable!("a dictated text") };
+        let app = self.state(cx).app(app);
+        let icon = app.map_or_else(|| symbol("app.dashed", 28., self.look.secondary), |app| app_icon(&app.path, 28.));
+        let name = app.map_or("Unknown app", |app| &app.name);
+        (icon, if *inserted { name.into() } else { "Not inserted".into() })
+    }
+
+    /// The raw text, in the same columns as the text above it.
+    pub(super) fn raw(&self, entry: &Entry, time: &str) -> Div {
+        let text = div().flex_1().min_w_0().child(self.look.caption("Raw"));
+        let text = text.child(div().text_color(self.look.secondary).child(entry.raw.clone()));
+        let row = div().flex().items_start().gap(px(12.)).pl(px(40.)).pr(px(MENU + 12.)).child(text);
+        row.child(copy(format!("copy raw {}", entry.id), "raw text", &entry.raw, time))
+    }
+
+    /// Copy and the menu, behind an entry.
+    pub(super) fn controls(&self, entry: &Entry, app: Option<&AppRule>, time: &str) -> [AnyElement; 2] {
+        let text = entry.cleaned.as_ref().unwrap_or(&entry.raw);
+        let menu = div().flex_none().w(px(MENU)).flex().justify_end().child(self.entry_menu(entry, app, time));
+        [copy(format!("copy {}", entry.id), "text", text, time).into_any_element(), menu.into_any_element()]
     }
 
     fn entry_menu(&self, entry: &Entry, app: Option<&AppRule>, time: &str) -> impl IntoElement + use<> {
@@ -264,13 +247,9 @@ impl Main {
     }
 }
 
-/// Everything a search looks through.
-fn text_of(entry: &Entry, app: Option<&AppRule>) -> String {
-    let about = match &entry.kind {
-        Kind::Dictated { .. } => app.map(|app| app.name.clone()).unwrap_or_default(),
-        Kind::Call { title, speakers, .. } => format!("{title} {}", speakers.join(" ")),
-    };
-    format!("{about} {} {}", entry.raw, entry.cleaned.as_deref().unwrap_or_default()).to_lowercase()
+fn copy(id: String, what: &str, text: &str, time: &str) -> Clipboard {
+    let copy = Clipboard::new(SharedString::from(id)).small().accessibility_label(format!("Copy {what}, {time}"));
+    copy.value(text.to_string()).label("Copy")
 }
 
 pub fn day_name(day: Date, today: Date) -> String {

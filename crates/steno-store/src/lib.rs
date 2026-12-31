@@ -58,7 +58,7 @@ use key::{Id, Key};
 pub use memos::{Delivery, Destination, Memo, StartedMemo};
 pub use notes::{Artifact, NoteLine, NotesText};
 pub use recording::{Audio, Listener, Piece, Recorder};
-pub use search::Hit;
+pub use search::{Found, Hit, find_words};
 
 /// Each one runs once, in order. Never change one that has shipped: add the next.
 const MIGRATIONS: [&str; 12] = [

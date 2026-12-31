@@ -155,6 +155,8 @@ pub enum Wish {
     Reminded,
     /// Shows a Call, and lets go of it.
     Open(CallId),
+    /// The same at a moment, such as one that a search found.
+    OpenAt(CallId, steno_core::transcript::TurnId),
     Close(CallId),
     Title(CallId, String),
     Name(CallId, steno_core::transcript::SpeakerId, String),

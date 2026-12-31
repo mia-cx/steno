@@ -8,6 +8,7 @@ use crate::{
     },
     guard::Guard,
     models::Package,
+    search::Search,
     state::{AppRule, CallApp, Permission},
     tab::{self, Tabs},
     texts::Texts,
@@ -81,6 +82,7 @@ pub struct Mac {
     tabs_inbox: Option<Receiver<tab::Input>>,
     older: Older,
     images: calls::Images,
+    search: Search,
     agents: Option<Agents>,
     log: PathBuf,
     guard: Option<Guard>,
@@ -108,7 +110,7 @@ impl Mac {
         tabs: (Sender<tab::Input>, Receiver<tab::Input>),
         inbox: Sender<Input>,
         window: UnboundedSender<Update>,
-        images: calls::Images,
+        (images, search): (calls::Images, Search),
     ) -> Self {
         let (calls, calls_inbox) = channel();
         let older = Older::default();
@@ -127,6 +129,7 @@ impl Mac {
             tabs_inbox: Some(tabs.1),
             older,
             images,
+            search,
             agents: None,
             log,
             guard: None,
@@ -420,6 +423,7 @@ impl World for Mac {
     }
 
     fn start_calls(&mut self, store: Store, settings: calls::Settings) {
+        self.search.read_from(store.share().ok());
         let Some(texts) = self.texts() else { return };
         let Some(inbox) = self.calls_inbox.take() else { return };
         *self.older.lock().expect("no panic inside") = store.share().ok().map(|store| (store, CallId(0), None));

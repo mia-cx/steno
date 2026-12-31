@@ -15,6 +15,7 @@ mod made_up;
 mod menu;
 mod models;
 mod picture;
+mod search;
 mod state;
 mod tab;
 mod texts;
@@ -31,6 +32,7 @@ use gpui_kit::{component::theme::Theme, *};
 use menu::Line;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSProcessInfo};
+use search::Search;
 use state::{Action, Shown, State, Steno};
 use std::{
     cell::RefCell,
@@ -240,7 +242,8 @@ fn demo(scene: &str, cx: &mut App) -> Steno {
     let state = cx.new(|_| state);
     let shown = cx.new(|_| Shown { bar: demo::bar(scene), level: 0.7, written_in: "Mail".into() });
     let (answers, bar) = (state.clone(), shown.clone());
-    Steno::new(state, shown, move |action, cx| demo::answer(&answers, &bar, action, cx))
+    let steno = Steno::new(state, shown, move |action, cx| demo::answer(&answers, &bar, action, cx));
+    steno.with(calls::Images::default(), Search::made_up(demo::calls::find))
 }
 
 /// Joins the window with the Engine, which runs on a thread of its own until Steno quits.
@@ -254,8 +257,8 @@ fn real(again: u32, cx: &mut App) -> Steno {
     let (inbox, input) = channel();
     let (window, mut updates) = mpsc::unbounded();
     let (answers, for_engine) = (inbox.clone(), gate.clone());
-    let images = calls::Images::default();
-    let for_store = images.clone();
+    let (images, search) = (calls::Images::default(), Search::default());
+    let for_store = (images.clone(), search.clone());
     let tabs = channel();
     let for_tab = tabs.0.clone();
     // Goes away together with the Engine.
@@ -342,7 +345,7 @@ fn real(again: u32, cx: &mut App) -> Steno {
         }
         let _ = inbox.send(Input::Action(action));
     });
-    steno.with_images(images)
+    steno.with(images, search)
 }
 
 /// Tells the Engine to finish. It can still need the main thread, to give the clipboard back.

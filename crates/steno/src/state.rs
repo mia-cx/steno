@@ -5,6 +5,7 @@ use crate::{
     agents::new_key,
     calls::{self, Images, Wish},
     models::{self, Job, Package},
+    search::Search,
 };
 use gpui_kit::{App, Entity, base::dock::PanelState};
 use jiff::ZonedDateTime;
@@ -535,16 +536,18 @@ pub struct Steno {
     pub shown: Entity<Shown>,
     /// For the windows of Calls. Empty in a demo, where every board has its own.
     pub images: Images,
+    /// For Home.
+    pub search: Search,
     send: Rc<Send>,
 }
 
 impl Steno {
     pub fn new(state: Entity<State>, shown: Entity<Shown>, send: impl Fn(Action, &mut App) + 'static) -> Self {
-        Self { state, shown, images: Images::default(), send: Rc::new(send) }
+        Self { state, shown, images: Images::default(), search: Search::default(), send: Rc::new(send) }
     }
 
-    pub fn with_images(self, images: Images) -> Self {
-        Self { images, ..self }
+    pub fn with(self, images: Images, search: Search) -> Self {
+        Self { images, search, ..self }
     }
 
     pub fn send(&self, action: Action, cx: &mut App) {

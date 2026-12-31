@@ -1,6 +1,6 @@
 //! Drives whole Calls with made-up people and models, and with a real store.
 use super::{made_up::*, *};
-use crate::made_up::Disk;
+use crate::{made_up::Disk, state::State};
 use core::prelude::v1::test;
 use serde_json::json;
 use std::fs;
@@ -2239,6 +2239,31 @@ fn a_call_whose_words_come_after_a_restart_still_gets_its_notes() {
     room.send(Input::Settings(Box::new(settings)));
     room.wait(seconds(10));
     assert_eq!(room.page(call).notes.lines().len(), 1);
+}
+
+#[test]
+fn a_call_opens_at_the_moment_that_a_search_found() {
+    let mut room = Room::new();
+    room.wish(teams());
+    let call = room.last().id;
+    room.talk("", "we meet on friday ... ... ...", "");
+    room.wish(Wish::Stop);
+    room.wait(seconds(10));
+    let search = crate::search::Search::default();
+    search.read_from(room.calls.as_ref().unwrap().desk.store.share().ok());
+    let history = entry(&room.calls.as_ref().unwrap().desk.store, call).unwrap().into_iter().collect();
+    let state = State { history: Arc::new(history), ..State::default() };
+    let found = search.find(search.begin(), "friday", &state, 9).unwrap();
+    let turn = found.iter().find_map(|found| match &found.what {
+        crate::search::What::Said { who: Some(_), turn, .. } => *turn,
+        _ => None,
+    });
+    room.wish(Wish::OpenAt(call, turn.expect("a turn")));
+    let seen = room.seen.as_ref().unwrap();
+    assert!(seen.turn(seen.opens_at.unwrap()).unwrap().text.contains("friday"));
+    // Opened from the list, it begins as always.
+    room.wish(Wish::Open(call));
+    assert_eq!(room.seen.as_ref().unwrap().opens_at, None);
 }
 
 /// How long the thread of the Calls is busy with one letter on a board with three photos. It also handles the sound of the Call.

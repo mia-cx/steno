@@ -4,10 +4,11 @@
 //! `call-forbidden`, `call-full`, `call-small`, `call-ending`, `call-tidying`, `call-done`, `call-unfinished`, `call-draft`, `call-writing`,
 //! `call-failed`, `call-board`, `call-studio`, `call-drawing` and `call-no-model`. `call-long` has two hours, and more words every moment.
 use crate::{
-    calls::{Change, Page, Paper, Sheet, Wish, Work},
+    calls::{self, Change, Page, Paper, Sheet, Wish, Work},
     change_call,
     models::Package,
-    state::State,
+    search::{Found, What},
+    state::{self, State},
 };
 use gpui_kit::{App, Entity};
 use serde_json::json;
@@ -23,7 +24,7 @@ use steno_core::{
     transcript::{Checkpoint, SourceId, SpeakerId, Turn, TurnChange, TurnId, Update},
 };
 use steno_notes::{Draft, Kind, Notes, Said, Sketch};
-use steno_store::{CallId, Gap, Source, Speakers};
+use steno_store::{CallId, Gap, Source, Speakers, find_words};
 
 const OWNER: u32 = 0;
 const APP: u32 = 1;
@@ -133,6 +134,7 @@ fn empty(id: CallId, title: &str, took: u64) -> Page {
         is_late: false,
         wants_notes: false,
         people: Vec::new(),
+        opens_at: None,
     }
 }
 
@@ -306,6 +308,42 @@ fn page(id: CallId) -> Page {
     }
 }
 
+fn open_at(call: CallId, opens_at: Option<TurnId>, cx: &mut App) {
+    let page = crate::page_of(call, cx).map_or_else(|| page(call), |page| page.read(cx).clone());
+    change_call(call, Change::Opened(Box::new(Page { opens_at, ..page })), cx);
+}
+
+/// What a search finds in the made-up Calls and texts.
+pub fn find(words: &str, state: &State) -> Vec<Found> {
+    let mut all = Vec::new();
+    for entry in state.history.iter() {
+        let state::Kind::Call { id: call, title, .. } = &entry.kind else {
+            let text = entry.cleaned.as_ref().unwrap_or(&entry.raw).clone();
+            let found = find_words(&text, words);
+            all.extend(found.map(|words| Found {
+                at: entry.at.clone(),
+                what: What::Dictated(entry.clone()),
+                text,
+                words,
+            }));
+            continue;
+        };
+        let page = page(*call);
+        let mut add = |at: u64, text: String, who, turn| {
+            let at = entry.at.clone() + calls::time(at);
+            let what = What::Said { call: *call, title: title.clone(), who, turn };
+            all.extend(find_words(&text, words).map(|words| Found { at, what, text, words }));
+        };
+        for turn in page.turns() {
+            add(turn.start, page.cleaned[&turn.id].clone(), Some(page.name(turn.speaker)), Some(turn.id));
+        }
+        for line in page.notes.lines() {
+            add(line.at, line.to_string(), None, line.turns.first().copied());
+        }
+    }
+    all
+}
+
 /// Opens the window of a Call for a scene that is about one.
 pub fn open(scene: &str, state: &Entity<State>, cx: &mut App) -> bool {
     let Some(moment) = scene.strip_prefix("call") else { return false };
@@ -471,9 +509,8 @@ pub fn answer(state: &Entity<State>, wish: Wish, cx: &mut App) {
             set(|status, is_on| status.muted_by = is_on.then_some(MutedBy::Steno), is_muted, cx);
         }
         Wish::Reminded => set(|status, _| status.reminds = false, true, cx),
-        Wish::Open(call) => {
-            change_call(call, Change::Opened(Box::new(shown(call, cx).unwrap_or_else(|| page(call)))), cx)
-        }
+        Wish::Open(call) => open_at(call, None, cx),
+        Wish::OpenAt(call, turn) => open_at(call, Some(turn), cx),
         Wish::Close(_) => {}
         Wish::Title(call, title) => change_call(call, Change::Title(title), cx),
         Wish::Name(call, speaker, name) => {

@@ -197,6 +197,7 @@ impl CallWindow {
             _changes: changes,
         };
         this.add_papers(false, window, cx);
+        this.go_to_moment(cx);
         window.focus(&focus, cx);
         this
     }
@@ -213,10 +214,18 @@ impl CallWindow {
             // A new one comes to the front, because the owner just asked for it.
             Change::Paper(_) => self.add_papers(true, window, cx),
             Change::NoPaper(paper) => self.remove_paper((**paper).clone(), window, cx),
-            Change::Status(_) | Change::Late(_) | Change::WantsNotes(_) | Change::Opened(_) => {}
+            Change::Opened(_) => self.go_to_moment(cx),
+            Change::Status(_) | Change::Late(_) | Change::WantsNotes(_) => {}
             _ => return,
         }
         cx.notify();
+    }
+
+    /// Shows the moment that the owner opened the Call at.
+    fn go_to_moment(&self, cx: &mut Context<Self>) {
+        if let Some(turn) = self.page.read(cx).opens_at {
+            self.transcript.update(cx, |transcript, cx| transcript.go_to(turn, cx));
+        }
     }
 
     /// The window closes. Whatever the owner is in the middle of goes to the Engine now.
