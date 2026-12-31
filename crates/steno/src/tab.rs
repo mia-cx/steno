@@ -160,6 +160,7 @@ impl<P: Parts> Tabs<P> {
     pub fn new(parts: P, store: Store, settings: Settings, log: Log) -> Self {
         let mut tab = Tab::default();
         tab.reads_only = true;
+        tab.lists = settings.lists.clone();
         Self {
             parts,
             store,
@@ -325,6 +326,7 @@ impl<P: Parts> Tabs<P> {
     fn set(&mut self, new: Settings, now: Duration) {
         let old = std::mem::replace(&mut self.settings, new);
         let new = &self.settings;
+        self.tab.lists = new.lists.clone();
         let asks_for_it = new.prompt.clipboard && !old.prompt.clipboard;
         if old.servers != new.servers {
             self.parts.use_servers(new.servers.clone());

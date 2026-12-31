@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use steno_core::word_lists::WordLists;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Time;
@@ -89,6 +90,8 @@ pub struct Taken {
 pub struct Tab {
     /// What finishes the owner's own words, before the model is asked.
     pub words: WordModel,
+    /// The owner's own names and corrections. Every suggestion follows them.
+    pub lists: WordLists,
     /// Set this when the system gives Steno no keys in this app. Reads then tell what was typed, and [`Tab::key`]
     /// isn't needed.
     pub reads_only: bool,
@@ -439,8 +442,9 @@ impl Tab {
                 continue;
             }
             // Text that is on screen can grow, but never changes.
+            let text = self.lists.correct_ahead(&suggestion.before, text, finished);
             if text.starts_with(&suggestion.text) {
-                suggestion.text = text.into();
+                suggestion.text = text;
             }
             suggestion.finished = finished;
             if finished && suggestion.text.is_empty() {
@@ -503,7 +507,12 @@ impl Tab {
         }
         // A word that goes on behind the cursor is there already.
         let is_open = !focus.field.after.starts_with(char::is_alphanumeric);
-        if let Some(text) = is_open.then(|| self.words.complete(&before, &focus.place, now)).flatten() {
+        let own = || {
+            let text = self.words.complete(&before, &focus.place, now);
+            text.or_else(|| self.words.finish_name(&before, self.lists.terms()))
+        };
+        let own = is_open.then(own).flatten().map(|text| self.lists.correct_ahead(&before, &text, true));
+        if let Some(text) = own.filter(|text| !text.is_empty()) {
             self.current = Some(Suggestion { id: 0, before, text, finished: true, learned: false });
             return;
         }

@@ -19,6 +19,9 @@ const CONTEXT_CHARACTERS: usize = 300;
 const LEAST_EVIDENCE: f64 = 2.0;
 /// How far the best word has to be ahead of the next one. Otherwise the model decides.
 const LEAST_LEAD: f64 = 0.25;
+/// So many letters of a name from the dictionary have to be there before it is likelier than any other word. With its own
+/// capital one less is enough.
+const NAME_LETTERS: usize = 4;
 /// How often a phrase has to be seen, and how much of all that ever followed it has to be this word.
 const PHRASE_EVIDENCE: f64 = 3.0;
 const PHRASE_SHARE: f64 = 0.7;
@@ -143,12 +146,42 @@ impl WordModel {
     }
 
     fn finish(&self, before: &str, place: &Place, now: Time) -> Option<String> {
-        let rest = before.trim_end_matches(|character| is_word(character) || is_joiner(character));
-        let half = Some(&before[rest.len()..]).filter(|half| !half.is_empty())?;
+        let half = Some(half(before)).filter(|half| !half.is_empty())?;
+        let rest = &before[..before.len() - half.len()];
         let context: Vec<_> = tokens(rest).iter().map(|(_, token)| self.ids.get(&plain(token)).copied()).collect();
         let word = self.words[self.find(&context, &plain(half), place, now)?].spelling();
         let ending: String = word.graphemes(true).skip(half.graphemes(true).count()).collect();
         (!ending.is_empty()).then_some(ending)
+    }
+
+    /// The rest of a half-typed name that the owner put in the dictionary. Any word that they really wrote and that begins
+    /// the same way counts more.
+    pub fn finish_name<'a>(&self, before: &str, names: impl Iterator<Item = &'a str>) -> Option<String> {
+        let half = half(before);
+        let (length, start) = (half.chars().count(), plain(half));
+        let has_capital = |name: &str| half.starts_with(char::is_uppercase) && name.starts_with(half);
+        let fits =
+            |name: &&str| plain(name).starts_with(&start) && length + usize::from(has_capital(name)) >= NAME_LETTERS;
+        let endings = names.flat_map(str::split_whitespace).filter(fits);
+        let endings = endings.map(|name| name.graphemes(true).skip(half.graphemes(true).count()).collect::<String>());
+        let endings: Vec<_> = endings.collect();
+        // Of "Noor" and "Noor's" the first one is certain, and then it can be all of it. Of "Noor" and "Noah" none is.
+        let ending = endings.iter().min_by_key(|ending| ending.len()).filter(|ending| !ending.is_empty())?;
+        let is_certain = endings.iter().all(|other| other.starts_with(ending)) && !self.has_written(&start);
+        is_certain.then(|| ending.clone())
+    }
+
+    /// Whether the owner wrote a word that begins like this often enough to suggest it.
+    fn has_written(&self, start: &str) -> bool {
+        let mut evidence = HashMap::<usize, f64>::new();
+        for written in &self.written {
+            if let (Some(word), Some(how)) = (written.word, written.how)
+                && self.words[word].plain.starts_with(start)
+            {
+                *evidence.entry(word).or_default() += how.weight();
+            }
+        }
+        evidence.values().any(|evidence| *evidence >= LEAST_EVIDENCE)
     }
 
     /// The next word, when almost nothing else ever came after the last two, as in "kind regards". With less certainty the
@@ -265,6 +298,11 @@ impl Evidence {
         let freshness = (-(now - self.last_seen).max(0.0) / WEEK).exp();
         self.total.ln_1p() + self.here.ln_1p() * 0.8 + self.bonus + freshness * 0.4
     }
+}
+
+/// The word that the text ends in, as far as it is there.
+fn half(before: &str) -> &str {
+    &before[before.trim_end_matches(|character| is_word(character) || is_joiner(character)).len()..]
 }
 
 /// The words and punctuation in a text, each with the place where it ends.
