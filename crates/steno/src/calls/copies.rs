@@ -283,7 +283,8 @@ mod tests {
         // Now the folder answers. This is somebody else's file, so the copy would go beside it. It looks at the name from
         // the last time and at the one from now.
         for _ in 0..2 {
-            fs::write(&file, "mine").unwrap();
+            // This fails when it meets the end of the look before, and then the next one still waits for it.
+            while fs::write(&file, "mine").is_err() {}
         }
         thread::sleep(Duration::from_millis(300));
         assert_eq!(files(&first), 1);
