@@ -473,7 +473,10 @@ impl<W: World> Engine<W> {
             }
             // The owner deleted what Tab learned meanwhile, so nothing may come back.
             Input::OldWriting(import, _) if import != self.import => {}
-            Input::OldWriting(import, Ok((last, texts))) => {
+            Input::OldWriting(import, Ok((last, mut texts))) => {
+                // The owner can have shortened how long writing is kept while macOS waited for their answer.
+                let since = self.keeps_writing_since();
+                texts.retain(|text| text.at >= since);
                 self.last_old_writing = last;
                 self.world.tell_tabs(tab::Input::BringOver(texts, import));
             }

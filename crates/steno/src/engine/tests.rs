@@ -1677,6 +1677,28 @@ fn writing_from_stenotab_comes_over_after_a_click_and_is_offered_once() {
 }
 
 #[test]
+fn an_import_keeps_to_the_days_that_count_when_it_arrives() {
+    let mut desk = Desk::empty();
+    desk.get_models();
+    desk.stenotab = vec![3, 5];
+    desk.start();
+    desk.act(Action::BringOver);
+    desk.act(Action::Keep(Kept::Writing, 7));
+    let written = |days: u32| Written {
+        at: SystemTime::now() - DAY * days,
+        app: None,
+        website: None,
+        kind: None,
+        is_typed: true,
+        parts: Vec::new(),
+    };
+    desk.send(Input::OldWriting(0, Ok((5, vec![written(30), written(2)]))));
+    let world = desk.world();
+    let Some(tab::Input::BringOver(texts, _)) = world.tabs.last() else { panic!("Tab gets them") };
+    assert_eq!(*texts, [written(2)].map(|text| Written { at: texts[0].at, ..text }));
+}
+
+#[test]
 fn deleting_ends_an_import_that_runs() {
     let given =
         |desk: &Desk| desk.world().tabs.iter().filter(|input| matches!(input, tab::Input::BringOver(..))).count();
