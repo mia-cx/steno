@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use steno_tab::{By, Time};
-use steno_tab::{Edit, Ending, Episode, How, Learned, Passage, Place, WordModel, recent, similar};
+use steno_tab::{Edit, Ending, Episode, How, Learned, Passage, Place, WordModel, recent};
 
 const HOUR: Time = 3_600.0;
 
@@ -138,18 +138,6 @@ fn recent_examples_count_repeats_once_and_prefer_the_same_app() {
     ];
     assert_eq!(recent(&passages, &place("chat"), now), [&passages[1], &passages[2]]);
     assert_eq!(recent(&passages, &place("work"), now), [&passages[2], &passages[1]]);
-}
-
-#[test]
-fn similar_examples_are_about_the_same_thing() {
-    let passages = [
-        (passage(How::Taken, "dinner recipe", " with garlic", "chat", 0.0), vec![0.0, 1.0, 0.0]),
-        (passage(How::Taken, "the permission", " stopped working", "chat", 0.0), vec![1.0, 0.0, 0.0]),
-        (passage(How::Taken, "from another model", "", "chat", 0.0), vec![1.0, 0.0]),
-        (passage(How::Undone, "the permission", " was refused", "chat", 0.0), vec![1.0, 0.0, 0.0]),
-    ];
-    let vectors = passages.iter().map(|(passage, vector)| (passage, vector.as_slice()));
-    assert_eq!(similar(vectors, &[0.95, 0.05, 0.0], &place("chat"), 0.0), [&passages[1].0]);
 }
 
 #[test]

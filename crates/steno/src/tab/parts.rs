@@ -149,7 +149,6 @@ impl Settings {
                 about_me: state.about_me.clone(),
                 // Nothing gives Tab these yet, so the window has no switches for them.
                 screen: false,
-                similar: false,
             },
             learns_suggestions: state.is_on(Switch::LearnSuggestions),
             learns_typing: state.is_on(Switch::LearnTyping),
