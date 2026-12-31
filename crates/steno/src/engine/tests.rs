@@ -1734,6 +1734,33 @@ fn a_key_that_the_password_store_refuses_is_not_used() {
 }
 
 #[test]
+fn the_words_that_tab_learned_show_until_the_owner_hides_or_deletes_them() {
+    let mut desk = Desk::empty();
+    desk.get_models();
+    desk.start();
+    let asks = |desk: &Desk| desk.world().tabs.iter().filter(|input| matches!(input, tab::Input::ShowWords)).count();
+    let answer = |words: &[&str]| Input::Tab(tab::Update::Words(words.iter().map(|&word| word.into()).collect()));
+    desk.act(Action::RemoveLearned("teh".into()));
+    assert_eq!(asks(&desk), 0, "nobody looks at them");
+    desk.act(Action::ShowLearned(true));
+    desk.send(answer(&["dahlia", "Noor"]));
+    assert_eq!(desk.state().learned_words.as_deref(), Some(&vec!["dahlia".to_owned(), "Noor".to_owned()]));
+    // Tab makes the list again without the word, and with it after Undo.
+    desk.act(Action::RemoveLearned("dahlia".into()));
+    desk.act(Action::Undo);
+    assert_eq!(asks(&desk), 3);
+    desk.act(Action::ShowLearned(false));
+    assert_eq!(desk.state().learned_words, None);
+
+    desk.restart();
+    assert_eq!(desk.state().removed_words.keys().collect::<Vec<_>>(), ["teh"]);
+    desk.act(Action::ShowLearned(true));
+    desk.send(answer(&["Noor"]));
+    desk.act(Action::ForgetWriting);
+    assert!(desk.state().learned_words.is_none() && desk.state().removed_words.is_empty());
+}
+
+#[test]
 fn writing_from_stenotab_comes_over_after_a_click_and_is_offered_once() {
     let mut desk = Desk::empty();
     desk.get_models();

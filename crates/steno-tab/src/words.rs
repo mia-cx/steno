@@ -33,6 +33,8 @@ pub struct WordModel {
     ids: HashMap<String, usize>,
     places: Vec<Place>,
     written: Vec<Written>,
+    /// The plain form of each word that the owner removed, and when.
+    removed: HashMap<String, Time>,
 }
 
 #[derive(Debug)]
@@ -83,6 +85,21 @@ impl How {
 }
 
 impl WordModel {
+    /// Learns nothing about these words from before the owner removed them. Whoever writes one again teaches it anew.
+    pub fn without<'a>(removed: impl IntoIterator<Item = (&'a String, &'a Time)>) -> Self {
+        Self { removed: removed.into_iter().map(|(word, at)| (plain(word), *at)).collect(), ..Self::default() }
+    }
+
+    /// Whether the owner removed a word that is in here. Then no model gets to read it either.
+    pub fn is_removed(&self, passage: &Passage) -> bool {
+        let is_removed = |text| tokens(text).iter().any(|(_, token)| self.lacks(token, passage.at));
+        !self.removed.is_empty() && (is_removed(&passage.before) || is_removed(&passage.text))
+    }
+
+    fn lacks(&self, token: &str, at: Time) -> bool {
+        !self.removed.is_empty() && self.removed.get(&plain(token)).is_some_and(|removed| at <= *removed)
+    }
+
     /// Learns the words in a passage. When it finishes a word that was there before, it learns the whole word.
     pub fn learn(&mut self, passage: &Passage) {
         let before = tail(&passage.before, CONTEXT_CHARACTERS);
@@ -99,11 +116,11 @@ impl WordModel {
         self.written.push(Written { word: None, how: None, place, at: passage.at });
         for (index, (_, token)) in tokens.iter().enumerate().skip(new.saturating_sub(CONTEXT)) {
             let how = (index >= new).then_some(passage.how);
-            let word = self.id(token);
-            if let Some(how) = how.filter(|how| *how != How::Undone) {
+            let word = (!self.lacks(token, passage.at)).then(|| self.id(token));
+            if let (Some(word), Some(how)) = (word, how.filter(|how| *how != How::Undone)) {
                 *self.words[word].spellings.entry((*token).into()).or_default() += how.weight();
             }
-            self.written.push(Written { word: Some(word), how, place, at: passage.at });
+            self.written.push(Written { word, how, place, at: passage.at });
         }
     }
 
@@ -119,7 +136,33 @@ impl WordModel {
         (!ending.is_empty()).then_some(ending)
     }
 
-    /// Every word it knows, the strongest first.
+    /// The word after these, when almost nothing else ever came after the last `words` of them.
+    pub fn next(&self, before: &str, words: usize, share: f64, evidence: f64) -> Option<String> {
+        let before = tail(before, CONTEXT_CHARACTERS);
+        let context: Vec<_> = tokens(before).iter().map(|(_, token)| self.ids.get(&plain(token)).copied()).collect();
+        let context: Option<Vec<_>> = context[context.len().checked_sub(words)?..].iter().copied().collect();
+        let context = context?;
+        let mut candidates = BTreeMap::<usize, f64>::new();
+        for end in words..self.written.len() {
+            let same = self.written[end - words..end]
+                .iter()
+                .map(|written| written.word)
+                .eq(context.iter().map(|word| Some(*word)));
+            if let (true, Some(word), Some(how)) = (same, self.written[end].word, self.written[end].how) {
+                *candidates.entry(word).or_default() += how.weight();
+            }
+        }
+        let total: f64 = candidates.values().map(|evidence| evidence.max(0.0)).sum();
+        let (word, best) = candidates.into_iter().max_by(|left, right| left.1.total_cmp(&right.1))?;
+        if best < evidence || best < share * total {
+            return None;
+        }
+        let word = self.words[word].spelling();
+        let is_glued = is_punctuation(word) || before.ends_with(char::is_whitespace);
+        Some(if is_glued { word.into() } else { format!(" {word}") })
+    }
+
+    /// Every word that it would finish, the strongest first.
     pub fn vocabulary(&self) -> Vec<KnownWord> {
         let mut evidence = BTreeMap::<usize, Evidence>::new();
         for written in &self.written {
@@ -132,7 +175,8 @@ impl WordModel {
             evidence: evidence.total,
             last_seen: evidence.last_seen,
         };
-        let mut words: Vec<_> = evidence.into_iter().map(known).filter(|word| !is_punctuation(&word.text)).collect();
+        let is_sure = |word: &KnownWord| word.evidence >= LEAST_EVIDENCE && !is_punctuation(&word.text);
+        let mut words: Vec<_> = evidence.into_iter().map(known).filter(is_sure).collect();
         words.sort_by(|left, right| {
             right.evidence.total_cmp(&left.evidence).then(right.last_seen.total_cmp(&left.last_seen))
         });

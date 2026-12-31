@@ -1,5 +1,7 @@
 //! What Tab learns from the owner's writing.
 
+use std::collections::BTreeMap;
+
 use steno_tab::{By, Time};
 use steno_tab::{Edit, Ending, Episode, How, Learned, Passage, Place, WordModel, describe_voice, recent, similar};
 
@@ -70,10 +72,29 @@ fn lists_the_owners_words_with_their_usual_spelling() {
     let mut model = WordModel::default();
     model.learn(&passage(How::Taken, "use ", "StenoTab.", "chat", 100.0));
     model.learn(&passage(How::Typed, "open ", "stenotab", "chat", 200.0));
+    model.learn(&passage(How::Typed, "open ", "mail once", "chat", 200.0));
     model.learn(&passage(How::Typed, "open ", "mail", "chat", 200.0));
     let words = model.vocabulary();
     assert_eq!(words.len(), 2);
     assert_eq!((words[0].text.as_str(), words[0].evidence, words[0].last_seen), ("StenoTab", 3.5, 200.0));
+}
+
+#[test]
+fn a_removed_word_stays_away_until_somebody_writes_it_again() {
+    let removed = BTreeMap::from([("Dahlia".to_owned(), 10.0)]);
+    let mut model = WordModel::without(&removed);
+    let old = passage(How::Typed, "I grow ", "dahlias and a dahlia", "chat", 5.0);
+    (0..3).for_each(|_| model.learn(&old));
+    let complete = |model: &WordModel, half| model.complete(half, &place("chat"), 20.0);
+    assert_eq!(complete(&model, "one dahl").as_deref(), Some("ias"), "that is another word");
+    assert!(!model.vocabulary().iter().any(|word| word.text == "dahlia"));
+    assert!(model.is_removed(&old) && model.is_removed(&passage(How::Typed, "a DAHLIA", " is red", "chat", 5.0)));
+
+    let new = passage(How::Typed, "this ", "dahlia", "chat", 15.0);
+    assert!(!model.is_removed(&new));
+    (0..2).for_each(|_| model.learn(&new));
+    assert!(model.vocabulary().iter().any(|word| word.text == "dahlia"));
+    assert_eq!(complete(&model, "this dahl").as_deref(), Some("ia"));
 }
 
 #[test]

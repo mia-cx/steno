@@ -346,3 +346,29 @@ fn writing_from_stenotab_is_one_button_and_only_there_with_stenotab(cx: &mut Tes
     let button = shown.elements(cx).into_iter().find(|element| element.label() == Some(name));
     assert_eq!(button.unwrap().disabled(), Some(true));
 }
+
+#[gpui_kit::test]
+fn a_word_that_tab_learned_is_found_removed_and_brought_back_by_keyboard(cx: &mut TestAppContext) {
+    let shown = screen(demo::state(), cx);
+    shown.tab_to("Privacy", cx);
+    shown.press("enter", cx);
+    let has = |shown: &Screen, name: &str, cx: &mut TestAppContext| {
+        shown.elements(cx).iter().any(|element| element.label() == Some(name))
+    };
+    assert!(!has(&shown, "Delete Noor", cx), "they are private until the owner asks");
+    shown.tab_to("Show the words that Tab learned", cx);
+    shown.press("space", cx);
+    assert!(has(&shown, "Delete Noor", cx) && has(&shown, "Delete greenhouse", cx));
+    shown.tab_to("Search words", cx);
+    shown.step(cx, |window, cx| window.input("noo", cx));
+    assert!(!has(&shown, "Delete greenhouse", cx));
+    shown.tab_to("Delete Noor", cx);
+    shown.press("space", cx);
+    assert!(!has(&shown, "Delete Noor", cx));
+    shown.tab_to("Undo", cx);
+    shown.press("enter", cx);
+    assert!(has(&shown, "Delete Noor", cx));
+    shown.tab_to("Hide the words that Tab learned", cx);
+    shown.press("space", cx);
+    assert!(!has(&shown, "Delete Noor", cx));
+}

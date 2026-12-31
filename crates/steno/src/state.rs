@@ -16,6 +16,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::{Arc, LazyLock},
+    time::SystemTime,
 };
 pub use steno_core::talk::{Bar, Notice, Said, Why};
 use steno_mac::GlobeUse;
@@ -60,6 +61,10 @@ pub struct State {
     pub about_me: String,
     /// How many pieces of their writing Tab remembers.
     pub learned: usize,
+    /// The words that Tab learned, the strongest first. `None` until the owner wants to see them.
+    pub learned_words: Option<Arc<Vec<String>>>,
+    /// Words that the owner removed from those, and when, in seconds since 1970.
+    pub removed_words: BTreeMap<String, f64>,
     /// What the owner wrote with StenoTab. `None` when there is nothing to bring over.
     pub old_writing: Option<OldWriting>,
     /// macOS would ask before every look at the clipboard, so Tab leaves it alone.
@@ -315,6 +320,7 @@ pub enum Pairs {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Deleted {
     Word(String),
+    LearnedWord(String),
     Pair(Pairs, String, String),
     Entries(Vec<Entry>),
 }
@@ -409,6 +415,9 @@ pub enum Action {
     StopDownload(Package),
     SetServer(Server),
     SetAboutMe(String),
+    /// Whether the words that Tab learned show.
+    ShowLearned(bool),
+    RemoveLearned(String),
     /// Deletes everything that Tab learned.
     ForgetWriting,
     /// Learns from what the owner wrote with StenoTab.
@@ -605,6 +614,14 @@ impl State {
                 self.dictionary.remove(&word);
                 self.deleted = Some(Deleted::Word(word));
             }
+            Action::ShowLearned(false) => self.learned_words = None,
+            Action::RemoveLearned(word) => {
+                let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+                self.removed_words.insert(word.clone(), now.as_secs_f64());
+                self.deleted = Some(Deleted::LearnedWord(word));
+            }
+            // It is deleted together with everything that it came from.
+            Action::ForgetWriting => (self.learned_words, self.removed_words) = (None, BTreeMap::new()),
             Action::SavePair(list, before, from, to) => {
                 let pairs = self.pairs.entry(list).or_default();
                 if let Some(before) = before {
@@ -623,6 +640,7 @@ impl State {
             }
             Action::Undo => match self.deleted.take() {
                 Some(Deleted::Word(word)) => drop(self.dictionary.insert(word)),
+                Some(Deleted::LearnedWord(word)) => drop(self.removed_words.remove(&word)),
                 Some(Deleted::Pair(list, from, to)) => drop(self.pairs.entry(list).or_default().insert(from, to)),
                 Some(Deleted::Entries(entries)) => {
                     let history = Arc::make_mut(&mut self.history);
@@ -647,6 +665,7 @@ impl State {
                 self.history = Arc::default();
                 self.deleted = None;
                 self.stored_bytes = 0;
+                (self.learned_words, self.removed_words) = (None, BTreeMap::new());
             }
             // Only the Engine can do these.
             Action::Call(_)
@@ -656,7 +675,7 @@ impl State {
             | Action::Correct(_)
             | Action::Export(..)
             | Action::Allow(_)
-            | Action::ForgetWriting
+            | Action::ShowLearned(true)
             | Action::BringOver
             | Action::TryAgain => {}
         }

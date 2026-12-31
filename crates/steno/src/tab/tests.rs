@@ -1161,3 +1161,43 @@ fn writing_from_stenotab_also_comes_over_while_stenotab_runs() {
     desk.settle();
     assert_eq!((desk.learned(), desk.tabs.passages.len()), (vec![], 0));
 }
+
+#[test]
+fn a_word_that_the_owner_removes_is_used_nowhere_until_undo() {
+    let mut desk = Desk::new();
+    after_writing(&mut desk);
+    let words = |desk: &mut Desk| {
+        desk.send(Input::ShowWords);
+        match desk.fake().updates.last() {
+            Some(Update::Words(words)) => words.clone(),
+            update => panic!("{update:?}"),
+        }
+    };
+    let is_used = |desk: &mut Desk| {
+        desk.goes_to(Paper { id: "another".into(), ..Paper::default() });
+        desk.types("This is a gree");
+        let is_known = desk.fake().shown.as_ref().is_some_and(|text| text.starts_with("nhouse"));
+        desk.types("k");
+        let is_in_prompt = desk.prompt().contains("greenhouse");
+        desk.goes_to(away());
+        (is_known, is_in_prompt)
+    };
+    assert!(words(&mut desk).contains(&"greenhouse".into()));
+    assert_eq!(is_used(&mut desk), (true, true));
+
+    let (stored, unloads) = (desk.learned().len(), desk.fake().unloads);
+    desk.set(Action::RemoveLearned("greenhouse".into()));
+    assert_eq!(desk.fake().unloads, unloads + 1, "the model read it");
+    let left = words(&mut desk);
+    assert!(!left.contains(&"greenhouse".into()) && left.contains(&"meet".into()), "{left:?}");
+    assert_eq!(is_used(&mut desk), (false, false));
+    assert!(desk.learned().len() >= stored, "only the word goes");
+
+    desk.set(Action::Undo);
+    assert!(words(&mut desk).contains(&"greenhouse".into()));
+    assert_eq!(is_used(&mut desk), (true, true));
+
+    // The list is also there while Tab doesn't work.
+    desk.set(Action::Set(Switch::Mode(Mode::Tab), false));
+    assert!(words(&mut desk).contains(&"greenhouse".into()));
+}

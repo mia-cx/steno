@@ -24,8 +24,8 @@ use std::{
 use steno_mac::{Around, Destination, Insertion, Take};
 use steno_store::{Error, Store, Written};
 use steno_tab::{
-    Context, Field, How, Kind, Learned, MAX_TOKENS, PAUSE, Passage, Place, Question, Step, Style, Tab, clean,
-    describe_voice, prompt, recent,
+    Context, Field, How, Kind, Learned, MAX_TOKENS, PAUSE, Passage, Place, Question, Step, Style, Tab, WordModel,
+    clean, describe_voice, prompt, recent,
 };
 
 /// The question that only gets the model ready. Its answer goes nowhere.
@@ -69,6 +69,8 @@ pub enum Input<P = Destination> {
     Cleared,
     /// What the owner wrote with StenoTab, and the number of the import.
     BringOver(Vec<Written>, u64),
+    /// The owner wants to see the words that it learned.
+    ShowWords,
     /// Deletes everything that it learned.
     Forget,
     Tick,
@@ -310,6 +312,7 @@ impl<P: Parts> Tabs<P> {
             Input::Cleared if self.store.count_learned().is_ok_and(|count| count == self.count) => {}
             Input::Cleared => self.start_over(),
             Input::BringOver(texts, import) => self.bring_over(texts, import),
+            Input::ShowWords => self.show_words(),
             Input::Forget => self.forget(),
             Input::Tick | Input::Quit => {}
         }
@@ -344,6 +347,9 @@ impl<P: Parts> Tabs<P> {
             self.follow();
         } else if self.is_working() {
             self.since = self.parts.look();
+        }
+        if old.removed_words != self.settings.removed_words {
+            self.start_over();
         }
         if asks_for_it && self.is_working() {
             // The owner wants to know now whether that works.
@@ -633,14 +639,14 @@ impl<P: Parts> Tabs<P> {
 
     fn know(&mut self, passages: Vec<Passage>) {
         passages.iter().for_each(|passage| self.tab.words.learn(passage));
-        self.passages.extend(passages);
+        self.passages.extend(passages.into_iter().filter(|passage| !self.tab.words.is_removed(passage)));
     }
 
     /// Learns again from the last things in the store, and from nothing else. While Tab doesn't work, it knows nothing.
     fn remember(&mut self) {
         self.passages = Vec::new();
         self.preface = None;
-        self.tab.words = Default::default();
+        self.tab.words = WordModel::without(&self.settings.removed_words);
         let read = || Ok((self.store.count_learned()?, self.store.last_learned::<Learned>(MOST)?));
         let (count, all) =
             match if self.is_working() { read() } else { self.store.count_learned().map(|it| (it, vec![])) } {
@@ -652,6 +658,17 @@ impl<P: Parts> Tabs<P> {
         self.know(passages);
         self.count = count;
         self.parts.tell(Update::Learned(count));
+    }
+
+    /// Reads them from the store, because Tab knows none while it doesn't work.
+    fn show_words(&mut self) {
+        let all = match self.store.last_learned::<Learned>(MOST) {
+            Ok(all) => all,
+            Err(error) => return self.log.write(&format!("the words that Tab learned can't be read: {error}")),
+        };
+        let mut words = WordModel::without(&self.settings.removed_words);
+        all.iter().flat_map(|(_, learned)| self.allowed(learned)).for_each(|passage| words.learn(&passage));
+        self.parts.tell(Update::Words(words.vocabulary().into_iter().map(|word| word.text).collect()));
     }
 
     /// Keeps all of it or nothing. What is there already doesn't come twice.

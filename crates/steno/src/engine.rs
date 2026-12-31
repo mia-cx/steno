@@ -979,6 +979,7 @@ impl<W: World> Engine<W> {
                 self.clear_at = now + AGAIN;
                 self.offer_old_writing_again();
             }
+            Action::ShowLearned(true) => self.world.tell_tabs(tab::Input::ShowWords),
             Action::BringOver if self.state.old_writing != Some(OldWriting::Running) => {
                 self.state.old_writing = Some(OldWriting::Running);
                 self.world.read_stenotab(self.import, self.keeps_writing_since());
@@ -1233,8 +1234,12 @@ impl<W: World> Engine<W> {
         }
         let settings = tab::Settings::of(&self.state, &self.folders.models);
         if self.tab_settings.as_ref() != Some(&settings) {
-            self.tab_settings = Some(settings.clone());
+            let old = self.tab_settings.replace(settings.clone());
+            let has_words = old.is_none_or(|old| old.removed_words != settings.removed_words);
             self.world.tell_tabs(tab::Input::Settings(Box::new(settings)));
+            if has_words && self.state.learned_words.is_some() {
+                self.world.tell_tabs(tab::Input::ShowWords);
+            }
         }
     }
 
@@ -1249,6 +1254,7 @@ impl<W: World> Engine<W> {
             }
             tab::Update::Doing(now) => drop(self.state.modes.insert(Mode::Tab, now)),
             tab::Update::Learned(count) => self.state.learned = count,
+            tab::Update::Words(words) => self.state.learned_words = Some(Arc::new(words)),
             tab::Update::ClipboardClosed(is_closed) => self.state.is_clipboard_closed = is_closed,
             tab::Update::BroughtOver(_, import) if import != self.import => {}
             tab::Update::BroughtOver(Ok(count), _) => {

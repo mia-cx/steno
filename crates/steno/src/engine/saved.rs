@@ -30,6 +30,7 @@ struct Saved {
     has_cloud_notes: bool,
     talk_key: TalkKey,
     agent_key: Option<String>,
+    removed_words: BTreeMap<String, f64>,
     /// Whether this was saved by a version that has Calls. An older one has them neither on nor off.
     #[serde(default)]
     knows_calls: bool,
@@ -72,6 +73,7 @@ impl Default for Saved {
             has_cloud_notes: false,
             talk_key: TalkKey::default(),
             agent_key: None,
+            removed_words: BTreeMap::new(),
             knows_calls: false,
             keep_writing: None,
         }
@@ -88,6 +90,7 @@ pub fn load(state: &mut State, store: Option<&Store>) -> Result<()> {
     (state.call_panes, state.drafts, state.sentence) = (saved.call_panes, saved.drafts, saved.sentence);
     (state.agent_key, state.talk_key) = (saved.agent_key, saved.talk_key);
     (state.cloud, state.has_cloud_notes) = (saved.cloud, saved.has_cloud_notes);
+    state.removed_words = saved.removed_words;
     if !saved.knows_calls {
         state.on.insert(Switch::Mode(Mode::Call));
         let is_for_calls = |job: &Job| matches!(job, Job::CallLive | Job::CallVoices | Job::CallNotes);
@@ -132,6 +135,7 @@ pub fn save(state: &State, store: &Store) -> Result<()> {
         has_cloud_notes: state.has_cloud_notes,
         talk_key: state.talk_key,
         agent_key: state.agent_key.clone(),
+        removed_words: state.removed_words.clone(),
         knows_calls: true,
         keep_writing: None,
     };
