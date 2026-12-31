@@ -48,6 +48,8 @@ pub enum Event<'a> {
     /// The key went down, with what the owner set for the app in front.
     Pressed(Press),
     Released,
+    /// Another key came while this one was down, so the press was for that key. No release comes after it.
+    Combined,
     /// The owner throws the dictation away.
     Escaped,
     /// New sound was recorded.
@@ -328,8 +330,12 @@ enum Key {
     Tapped {
         until: Duration,
     },
+    /// The second one, which is still down.
+    TappedTwice,
     /// Goes on until the next press.
     HandsFree,
+    /// The press that ends it, as long as no other key comes.
+    Ending,
     Up,
 }
 
@@ -427,8 +433,8 @@ impl Talk {
             let show = (!dictation.is_shown && !is_tapped).then_some(dictation.began + SHOW_AFTER);
             let key = match dictation.key {
                 Key::Tapped { until } => Some(until),
-                Key::Held { .. } | Key::HandsFree => Some(dictation.began + LONGEST),
                 Key::Up => None,
+                _ => Some(dictation.began + LONGEST),
             };
             [show, key, dictation.clean_until].into_iter().flatten().min()
         });
@@ -440,6 +446,7 @@ impl Talk {
         match event {
             Event::Pressed(press) => self.pressed(press, now, &mut todo),
             Event::Released => self.released(now, &mut todo),
+            Event::Combined => self.combined(now, &mut todo),
             Event::Escaped => self.escaped(now, &mut todo),
             Event::Writing { id } => {
                 self.writing.iter_mut().filter(|writing| writing.id == id).for_each(|writing| writing.is_out = true);
@@ -499,9 +506,9 @@ impl Talk {
         self.load(now, todo);
         if let Some(dictation) = self.spoken_mut() {
             match dictation.key {
-                Key::Tapped { .. } => dictation.key = Key::HandsFree,
-                Key::HandsFree => dictation.let_go(todo),
-                Key::Held { .. } | Key::Up => {}
+                Key::Tapped { .. } => dictation.key = Key::TappedTwice,
+                Key::HandsFree => dictation.key = Key::Ending,
+                _ => {}
             }
             return;
         }
@@ -532,12 +539,28 @@ impl Talk {
 
     fn released(&mut self, now: Duration, todo: &mut Vec<Action>) {
         let Some(dictation) = self.spoken_mut() else { return };
-        if let Key::Held { since } = dictation.key {
-            if now.saturating_sub(since) < TAP {
+        match dictation.key {
+            Key::Held { since } if now.saturating_sub(since) < TAP => {
                 dictation.key = Key::Tapped { until: now + TWICE };
-            } else {
-                dictation.let_go(todo);
             }
+            Key::Held { .. } | Key::Ending => dictation.let_go(todo),
+            Key::TappedTwice => dictation.key = Key::HandsFree,
+            _ => {}
+        }
+    }
+
+    fn combined(&mut self, now: Duration, todo: &mut Vec<Action>) {
+        let Some(dictation) = self.spoken_mut() else {
+            // The press said why it can't start a dictation, but nobody wanted one.
+            if matches!(self.bar, Some(Bar::Notice(_))) {
+                self.hide(todo);
+            }
+            return;
+        };
+        match dictation.key {
+            Key::Ending => dictation.key = Key::HandsFree,
+            Key::Held { .. } | Key::TappedTwice => self.throw_away(now, todo),
+            _ => {}
         }
     }
 
@@ -577,7 +600,8 @@ impl Talk {
         if let Some(dictation) = self.spoken_mut() {
             match dictation.key {
                 Key::Tapped { until } if until <= now => self.throw_away(now, todo),
-                Key::Held { .. } | Key::HandsFree if dictation.began + LONGEST <= now => dictation.let_go(todo),
+                Key::Tapped { .. } => {}
+                _ if dictation.began + LONGEST <= now => dictation.let_go(todo),
                 _ => {}
             }
         } else if self.is_loaded && !self.is_busy() && self.last_used + IDLE <= now {
