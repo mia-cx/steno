@@ -8,7 +8,7 @@ Talk, Calls and Tab work on the Mac with made-up sound and fields, and the owner
 
 The parts and the rules between them are in [docs/architecture.md](docs/architecture.md), and each piece of work is an issue labelled `slice`. Product choices that the owner still has to check are in [QUESTIONS.md](QUESTIONS.md).
 
-The drawing board is in the Call window, and the owner's agents can read Calls, add documents and draw over MCP. Next come boards in the owner's own tldraw, which needs their sign-in, and automatic Speaker names, which need real calls. Four smaller pieces are being built: finding old Calls, a project folder that drafts can read, cloud models with the owner's own key, and bringing over StenoTab's writing history. Training Tab on the owner's writing works on a Mac with 16 GB and helped two of three writers, but only from about 5,000 texts ([study](docs/research/training-on-the-mac.md)). So it comes later, and whether it also comes to the cloud is for the owner to decide ([issue 42](https://github.com/mia-cx/steno/issues/42)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
+The drawing board is in the Call window, and the owner's agents can read Calls, add documents and draw over MCP. Next come boards in the owner's own tldraw and automatic Speaker names, which need real calls. Being built now: 🌐 as the key to talk, a small pill while talking, Tab that learns from typing, a project folder that drafts can read, cloud models with the owner's own key, and bringing over StenoTab's writing history. Training Tab on the owner's writing works on a Mac with 16 GB and helped two of three writers, but only from about 5,000 texts ([study](docs/research/training-on-the-mac.md)). So it comes later, and whether it also comes to the cloud is for the owner to decide ([issue 42](https://github.com/mia-cx/steno/issues/42)). Discord waits for two changes in Textile ([Textile issue 260](https://github.com/mia-cx/textile/issues/260)).
 
 ## Direction
 
@@ -76,6 +76,7 @@ The drawing board is in the Call window, and the owner's agents can read Calls, 
 
 ### Learning
 
+- Tab picks up the owner's words and way of writing without any training, as StenoTab did and as the keyboard of an iPhone does. It learns from what the owner types from the first day, and a switch turns that off ([issue 109](https://github.com/mia-cx/steno/issues/109)). Training an Adapter comes on top of that.
 - Tab learns the owner's style by training a small Adapter on the same Mac. Its model has to be small enough to do that on 8 GB.
 - Training runs only when the Mac is plugged in and idle, between 01:00 and 05:00 unless the owner changes the schedule. Tab pauses meanwhile and returns when the owner starts typing. Settings show the last training and have a "Train now" button.
 - The owner can let Steno wake the Mac for training and put it back to sleep, with clear steps for the permission. Steno never replaces the Mac's own repeating wake and sleep schedule, because macOS keeps only one.
@@ -104,6 +105,8 @@ The drawing board is in the Call window, and the owner's agents can read Calls, 
 ### Talk
 
 - One person speaks, and Steno inserts cleaned text in whichever app has the cursor.
+- Holding 🌐 (Fn) starts it, and letting go inserts the text. Option+Space is the other choice, for keyboards whose Fn never reaches the Mac ([issue 108](https://github.com/mia-cx/steno/issues/108)).
+- While the owner talks, a small pill follows their voice, as in Wispr Flow. It only grows when there is something to read or to choose ([issue 110](https://github.com/mia-cx/steno/issues/110)).
 - Talk has a dictionary, corrections and text replacements, like Wispr Flow and Hex. The dictionary holds names and terms to recognise. Corrections fix words that Steno keeps getting wrong. Text replacements turn a short phrase into a longer text.
 - Call and Tab also use the dictionary and corrections. Steno asks before it saves a correction it noticed.
 
