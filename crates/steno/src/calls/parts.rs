@@ -47,6 +47,8 @@ pub trait Parts {
     fn stop(&mut self, ask: u64);
     /// What is asked already still gets its answer from the server of before.
     fn use_servers(&mut self, servers: Vec<String>);
+    /// For the streams from now on.
+    fn use_speech(&mut self, model: PathBuf);
 
     fn pressure(&self) -> Pressure;
     fn show(&mut self, update: Update);
@@ -137,6 +139,8 @@ pub struct Settings {
     pub lists: WordLists,
     pub cleans: bool,
     pub reminds: bool,
+    /// The model that writes down what people say.
+    pub speech: PathBuf,
     pub notes: Option<TextModel>,
     /// The llama servers on this Mac to look at before Steno starts its own.
     pub servers: Vec<String>,

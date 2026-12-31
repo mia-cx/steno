@@ -43,7 +43,10 @@ struct Fake {
     /// were told.
     live: BTreeMap<Id, (Vec<f32>, u64, usize)>,
     terms: Vec<String>,
-    is_loaded: bool,
+    /// What Talk has in memory.
+    speech_model: Option<PathBuf>,
+    /// What heard the last piece.
+    heard_by: Option<PathBuf>,
     /// Every text that went to a field, and the one that still waits for that.
     written: Vec<String>,
     waiting: Option<(Id, String)>,
@@ -116,13 +119,13 @@ impl World for Fake {
         self.answers.extend(stopped.filter(|_| !self.is_late));
     }
 
-    fn load_speech(&mut self, _: &Path) {
-        self.is_loaded = true;
+    fn load_speech(&mut self, model: &Path) {
+        self.speech_model = Some(model.into());
         self.answers.push_back(Input::SpeechReady);
     }
 
     fn unload_speech(&mut self) {
-        self.is_loaded = false;
+        self.speech_model = None;
     }
 
     fn listen(&mut self, id: Id, _: &Path, from: u64) {
@@ -159,8 +162,8 @@ impl World for Fake {
         self.live.remove(&id);
     }
 
-    fn transcribe(&mut self, id: Id, piece: usize, _: &Path, terms: Vec<String>, samples: &[f32]) {
-        self.terms = terms;
+    fn transcribe(&mut self, id: Id, piece: usize, model: &Path, terms: Vec<String>, samples: &[f32]) {
+        (self.terms, self.heard_by) = (terms, Some(model.into()));
         let text = match self.helper {
             Part::Works => Some(text(&hear(samples))),
             Part::Fails => None,
@@ -381,7 +384,8 @@ impl Desk {
             recorded: 0,
             live: BTreeMap::new(),
             terms: Vec::new(),
-            is_loaded: false,
+            speech_model: None,
+            heard_by: None,
             written: Vec::new(),
             waiting: None,
             places: BTreeMap::new(),
@@ -951,13 +955,13 @@ fn a_new_installation_gets_its_model_and_then_talk_works() {
 #[test]
 fn the_model_leaves_memory_when_nobody_talks() {
     let mut desk = Desk::new();
-    assert!(desk.world().is_loaded);
+    assert!(desk.world().speech_model.is_some());
     desk.wait(6 * 60_000);
-    assert!(!desk.world().is_loaded);
+    assert!(desk.world().speech_model.is_none());
     desk.dictate("we meet");
-    assert!(desk.world().is_loaded && desk.world().written == ["we meet"]);
+    assert!(desk.world().speech_model.is_some() && desk.world().written == ["we meet"]);
     desk.act(Action::Set(Switch::Mode(Mode::Talk), false));
-    assert_eq!((desk.world().is_loaded, desk.world().keys), (false, (None, false)));
+    assert_eq!((desk.world().speech_model.is_some(), desk.world().keys), (false, (None, false)));
 }
 
 #[test]
@@ -1564,6 +1568,35 @@ fn another_model_takes_over_once_it_is_there() {
     desk.act(Action::PickModels);
     assert_eq!(desk.world().downloads.iter().map(|(_, package)| *package).collect::<Vec<_>>(), [tab_model()]);
     assert_eq!((runs(&desk), desk.state().ready(Job::CallNotes)), (new, None));
+}
+
+#[test]
+fn talk_and_calls_each_have_their_own_speech_model() {
+    let mut desk = Desk::new();
+    let models = desk.folder.path().join("models");
+    let small = package(Job::TalkSpeech, "Whisper tiny");
+    let live = package(Job::CallLive, "Nemotron 3.5 ASR Streaming 0.6B");
+    let in_calls = |desk: &Desk| desk.engine.as_ref().unwrap().call_settings.as_ref().unwrap().speech.clone();
+    let use_model = |job, package: Package| Action::UseModel(job, package.model().into());
+    desk.dictate("we meet");
+    assert_eq!(desk.world().heard_by, Some(speech().path(&models)));
+
+    for (job, package) in [(Job::TalkSpeech, small), (Job::CallLive, live)] {
+        desk.act(use_model(job, package));
+        desk.get(package);
+        desk.downloads(Progress::Done);
+    }
+    assert_eq!(desk.world().speech_model, Some(small.path(&models)), "it is ready before the next word");
+    assert_eq!(in_calls(&desk), live.path(&models));
+    desk.dictate("on friday");
+    assert_eq!((desk.world().heard_by.clone(), desk.world().written.len()), (Some(small.path(&models)), 2));
+
+    // Its words so far are from this model, so a Call goes on with it.
+    desk.send(Input::Call(Some(crate::demo::call_now())));
+    desk.act(use_model(Job::CallLive, speech()));
+    assert_eq!(in_calls(&desk), live.path(&models));
+    desk.send(Input::Call(None));
+    assert_eq!(in_calls(&desk), speech().path(&models));
 }
 
 /// The last choice counts, also when the model of an earlier one still comes.

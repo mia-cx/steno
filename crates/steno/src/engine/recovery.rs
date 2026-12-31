@@ -75,7 +75,8 @@ impl<W: World> Engine<W> {
             if let Some(samples) = recovery.next() {
                 recovery.is_waiting = true;
                 let (id, terms) = (recovery.id, saved::terms(&self.state));
-                self.world.transcribe(id, 0, &self.folders.models, terms, &samples);
+                let model = self.speech_model(Job::TalkSpeech);
+                self.world.transcribe(id, 0, &model, terms, &samples);
                 // So the model leaves memory again when all of them are done.
                 return self.tell(Event::TurnedOn, now);
             }

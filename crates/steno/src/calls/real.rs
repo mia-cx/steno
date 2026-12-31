@@ -22,6 +22,7 @@ use std::{
     env,
     fmt::Write as _,
     fs,
+    path::PathBuf,
     process::Command,
     sync::{
         Arc,
@@ -32,7 +33,7 @@ use std::{
 };
 use steno_core::transcript::{SourceId, TurnChange};
 use steno_mac::{call::Event, microphone};
-use steno_speech::{Client, Helper};
+use steno_speech::{Client, Helper, ModelFile};
 
 /// The real models behind two sides that are only files.
 struct Real {
@@ -124,6 +125,10 @@ impl Parts for Real {
         self.mac.use_servers(servers);
     }
 
+    fn use_speech(&mut self, model: PathBuf) {
+        self.mac.use_speech(model);
+    }
+
     fn pressure(&self) -> Pressure {
         self.mac.pressure()
     }
@@ -188,7 +193,7 @@ fn a_real_call_from_two_recordings() {
     let folder = env::var_os("STENO_TRIAL").map_or_else(|| tempfile::tempdir().unwrap().keep(), Into::into);
     let keys = Keys::new(folder.join("keys"));
     let store = Store::open(&folder.join("store"), &keys).unwrap();
-    let models = std::path::PathBuf::from(from("STENO_MODELS"));
+    let models = PathBuf::from(from("STENO_MODELS"));
 
     let (inbox, input) = channel();
     let (engine, _now) = channel();
@@ -213,7 +218,7 @@ fn a_real_call_from_two_recordings() {
         log: Log::to(log.clone()),
     };
     // A server of its own, so nothing of somebody else's is touched.
-    let mac = Mac::new(links, Vec::new());
+    let mac = Mac::new(links, models.join(ModelFile::WORDS.name()), Vec::new());
     let real = Real { mac, inbox: inbox.clone(), sounds, stops: Arc::default() };
     let settings = Settings {
         memory: 16,

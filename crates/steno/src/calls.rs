@@ -326,6 +326,9 @@ impl<P: Parts> Calls<P> {
                 if old.servers != new.servers {
                     self.desk.parts.use_servers(new.servers.clone());
                 }
+                if old.speech != new.speech {
+                    self.desk.parts.use_speech(new.speech.clone());
+                }
                 if old.folder != new.folder {
                     self.desk.copies.use_folder(&self.desk.store, new.folder.clone());
                     self.desk.late.retain(|late| late.what != FILE);

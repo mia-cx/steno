@@ -6,7 +6,7 @@
 //!
 //! A model that Steno can run has `files`, the best one first, in the same order as the memory in its jobs. Each has its
 //! address at one fixed version. `scripts/model-files` looks up its size and checksum. A row without files shows, and can't
-//! be used yet.
+//! be used yet. What a speech model has to be able to do for a job is in `steno_speech`, and only those that were tried are here.
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
@@ -247,8 +247,12 @@ impl Model {
 
 /// Every model that can do a job: the recommended ones first, then by score, and what doesn't fit last.
 pub fn rows(job: Job, memory: u64) -> Vec<Row> {
-    let (macs, models) = &*CATALOG;
-    let mac = macs.iter().rev().find(|mac| mac.ram <= memory).unwrap_or(&macs[0]);
+    let macs = &CATALOG.0;
+    rows_on(job, macs.iter().rev().find(|mac| mac.ram <= memory).unwrap_or(&macs[0]))
+}
+
+fn rows_on(job: Job, mac: &Mac) -> Vec<Row> {
+    let models = &CATALOG.1;
     let mut rows: Vec<(&Option<String>, Row)> = models
         .iter()
         .filter_map(|model| {
@@ -260,8 +264,10 @@ pub fn rows(job: Job, memory: u64) -> Vec<Row> {
                 model,
                 score: model.score(job),
                 gb: fit.gb[file],
-                // Nothing else cleans up what somebody dictates yet.
-                package: model.files.get(file).filter(|_| job != Job::TalkCleanup).map(|file| Package { model, file }),
+                // Only Apple's model cleans up what somebody dictates, and nothing hears a Call a second time yet.
+                package: (!matches!(job, Job::TalkCleanup | Job::CallSecondPass))
+                    .then(|| model.files.get(file).map(|file| Package { model, file }))
+                    .flatten(),
                 fits: best.is_some(),
                 learns: job == Job::Tab && model.training.is_some_and(|gb| gb <= mac.training),
                 recommended: false,
@@ -273,8 +279,9 @@ pub fn rows(job: Job, memory: u64) -> Vec<Row> {
     let rank = |mark: &Option<String>| match mark.as_deref() {
         Some("Default") => 0,
         Some("Runner-up") => 1,
-        // "Limited machines" is for less memory than any Mac has.
-        _ => 2,
+        // For when those take too much, which happens on no Mac that Steno runs on.
+        Some("Limited machines") => 2,
+        _ => 3,
     };
     rows.sort_by(|(mark_a, a), (mark_b, b)| {
         let by_score = match (a.score, b.score) {
@@ -319,6 +326,15 @@ mod tests {
         assert_eq!(chosen[&Job::CallVoices], "Nemotron 3 Diarization");
         assert_eq!(chosen[&Job::Tab], "Qwen3 1.7B Base");
         assert_eq!(chosen.len(), Job::ALL.len());
+    }
+
+    #[test]
+    fn a_machine_that_is_too_small_for_the_default_gets_the_small_one() {
+        let first = |job, free| rows_on(job, &Mac { ram: 0, free, training: 0. }).remove(0).model.name.as_str();
+        for (job, enough, too_little) in [(Job::TalkSpeech, 0.8, 0.6), (Job::CallLive, 1.5, 1.2)] {
+            assert_eq!(first(job, enough), "Nemotron Labs Unified 0.6B");
+            assert_eq!(first(job, too_little), "Cohere Transcribe 2.0 Nano");
+        }
     }
 
     #[test]

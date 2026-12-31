@@ -1,5 +1,5 @@
 //! The speech helper, and which of its jobs belongs to what.
-use super::Input;
+use super::{Input, mac::languages};
 use crate::calls::{
     self,
     mac::{Older, read_older},
@@ -7,7 +7,7 @@ use crate::calls::{
 use std::{
     collections::HashMap,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc::Sender},
 };
 use steno_core::{talk::Id, transcript::SourceId};
@@ -16,9 +16,16 @@ use steno_speech::{Client, Company, Delay, Event, Helper, JobId, ModelFile, Sett
 /// Talk only has the microphone. A Call that runs at the same time numbers its Sources from 0.
 const MICROPHONE: SourceId = SourceId(u32::MAX);
 
+/// The small model that hears whether anybody talks comes with every speech model.
+fn voice(model: &Path) -> PathBuf {
+    model.with_file_name(ModelFile::VOICE.name())
+}
+
 pub struct Speech {
     /// Calls use it too, because one helper has the models for both.
     pub client: Arc<Client>,
+    /// What is in memory for Talk.
+    loaded: Option<PathBuf>,
     live: HashMap<Id, JobId>,
     pieces: HashMap<JobId, (Id, usize)>,
 }
@@ -37,24 +44,28 @@ impl Speech {
             let _ = inbox.send(Input::Speech(event));
         };
         let client = Arc::new(Client::start(helper, older, tell));
-        Self { client, live: HashMap::new(), pieces: HashMap::new() }
+        Self { client, loaded: None, live: HashMap::new(), pieces: HashMap::new() }
     }
 
-    pub fn load(&self, models: &Path) {
-        self.client.load(models.join(ModelFile::WORDS.name()));
+    pub fn load(&mut self, model: &Path) {
+        if self.loaded.as_deref() != Some(model) {
+            self.unload();
+        }
+        self.loaded = Some(model.into());
+        self.client.load(model.into());
     }
 
-    pub fn unload(&self, models: &Path) {
-        self.client.unload(models.join(ModelFile::WORDS.name()));
+    pub fn unload(&mut self) {
+        self.loaded.take().into_iter().for_each(|model| self.client.unload(model));
     }
 
-    pub fn listen(&mut self, id: Id, models: &Path, from: u64) {
+    pub fn listen(&mut self, id: Id, model: &Path, from: u64) {
         let settings = Settings {
-            words: models.join(ModelFile::WORDS.name()),
+            words: model.into(),
             delay: Delay::Long,
-            spoken: Vec::new(),
+            spoken: languages(),
             terms: Vec::new(),
-            company: Company::Alone { voice: models.join(ModelFile::VOICE.name()) },
+            company: Company::Alone { voice: voice(model) },
         };
         self.live.insert(id, self.client.listen(MICROPHONE, settings, from, from));
     }
@@ -81,15 +92,17 @@ impl Speech {
         self.live.iter().find(|(_, live)| **live == job).map(|(id, _)| *id)
     }
 
-    pub fn transcribe(&mut self, id: Id, piece: usize, models: &Path, terms: Vec<String>, samples: &[f32]) {
-        let model = models.join(ModelFile::WORDS.name());
-        let job = self.client.transcribe(MICROPHONE, model, Vec::new(), terms, None, samples.to_vec());
+    pub fn transcribe(&mut self, id: Id, piece: usize, model: &Path, terms: Vec<String>, samples: &[f32]) {
+        let voice = Some(voice(model));
+        let job = self.client.transcribe(MICROPHONE, model.into(), languages(), terms, voice, samples.to_vec());
         self.pieces.insert(job, (id, piece));
     }
 
     /// What an event means for the Engine. Jobs that nobody waits for any more give nothing.
     pub fn input(&mut self, event: Event) -> Vec<Input> {
         match event {
+            // Calls load theirs, and the one of before can still come.
+            Event::Loaded(model) | Event::LoadFailed { model, .. } if self.loaded.as_ref() != Some(model) => Vec::new(),
             Event::Loading(_) => Vec::new(),
             Event::Loaded(_) => vec![Input::SpeechReady],
             Event::LoadFailed { reason, .. } => vec![Input::SpeechBroken(reason)],

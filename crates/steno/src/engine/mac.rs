@@ -297,16 +297,16 @@ impl World for Mac {
         self.is_recording.store(false, Ordering::SeqCst);
     }
 
-    fn load_speech(&mut self, models: &Path) {
-        self.speech.load(models);
+    fn load_speech(&mut self, model: &Path) {
+        self.speech.load(model);
     }
 
     fn unload_speech(&mut self) {
-        self.speech.unload(&self.models);
+        self.speech.unload();
     }
 
-    fn listen(&mut self, id: Id, models: &Path, from: u64) {
-        self.speech.listen(id, models, from);
+    fn listen(&mut self, id: Id, model: &Path, from: u64) {
+        self.speech.listen(id, model, from);
     }
 
     fn hear(&mut self, id: Id, samples: &[f32]) {
@@ -321,8 +321,8 @@ impl World for Mac {
         self.speech.stop_live(id);
     }
 
-    fn transcribe(&mut self, id: Id, piece: usize, models: &Path, terms: Vec<String>, samples: &[f32]) {
-        self.speech.transcribe(id, piece, models, terms, samples);
+    fn transcribe(&mut self, id: Id, piece: usize, model: &Path, terms: Vec<String>, samples: &[f32]) {
+        self.speech.transcribe(id, piece, model, terms, samples);
     }
 
     fn speech(&mut self, event: steno_speech::Event) -> Vec<Input> {
@@ -484,7 +484,7 @@ impl World for Mac {
             log: Log::to(self.log.clone()),
         };
         let log = Log::to(self.log.clone());
-        let parts = calls::mac::Mac::new(links, settings.servers.clone());
+        let parts = calls::mac::Mac::new(links, settings.speech.clone(), settings.servers.clone());
         let gate = self.gate.clone();
         thread::spawn(move || Calls::new(parts, store, settings, log, gate).run(&inbox));
         let inbox = self.inbox.clone();
@@ -648,6 +648,11 @@ fn why(refusal: Refusal) -> Why {
 
 #[link(name = "NaturalLanguage", kind = "framework")]
 unsafe extern "C" {}
+
+/// What the owner speaks, the likeliest first, for a speech model that has to be told.
+pub fn languages() -> Vec<String> {
+    NSLocale::preferredLanguages().iter().map(|language| language.to_string()).collect()
+}
 
 /// The language that most of this text is in, by its English name.
 pub fn language(text: &str) -> Option<String> {
