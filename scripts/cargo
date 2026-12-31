@@ -27,8 +27,8 @@ fi
 
 # Cargo takes a crate in one worktree for the same crate in another, and then tests run code of somebody else. It does tell
 # compilers apart by their path. So each worktree has its own path to the same compiler, for Steno's own crates.
-NAMES="$BUILD_DIR/names/$(cd "$(dirname "$0")/.." && pwd -P | shasum | cut -c1-12)"
 TOOLS="$(rustc --print sysroot)/bin"
+NAMES="$BUILD_DIR/names/$( (cd "$(dirname "$0")/.." && pwd -P; echo "$TOOLS") | shasum | cut -c1-12)"
 mkdir -p "$NAMES"
 wrap() { [[ -x "$NAMES/$1" ]] || { printf '#!/bin/sh\nexec %s"$@"\n' "$2" > "$NAMES/$1.$$"; chmod +x "$NAMES/$1.$$"; /bin/mv -f "$NAMES/$1.$$" "$NAMES/$1"; }; }
 wrap rustc ""
