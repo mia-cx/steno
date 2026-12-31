@@ -25,6 +25,25 @@ pub enum Learned {
 }
 
 impl Learned {
+    /// Writing from before Steno was there, as far as Tab keeps such things: what the owner typed in one field, or a
+    /// suggestion that they accepted. Each part is all that stood before a text, the text itself, and when it came in.
+    pub fn from_before(is_typed: bool, parts: Vec<(String, String, Time)>, place: Place) -> Option<Self> {
+        if !is_typed {
+            let (before, text, at) = parts.into_iter().next()?;
+            return Some(Self::Suggestion(passage(How::Taken, &before, &text, &place, at)));
+        }
+        let edit = |(before, inserted, at): (String, String, Time)| Edit {
+            by: By::Typed,
+            before: kept(&before),
+            deleted: String::new(),
+            inserted,
+            at,
+        };
+        let edits: Vec<_> = parts.into_iter().map(edit).collect();
+        let (start, end) = Default::default();
+        (!edits.is_empty()).then_some(Self::Wrote(Episode { start, end, edits, place, ending: Ending::Left }))
+    }
+
     /// The pieces of text in it, for the [`WordModel`](crate::WordModel) and as examples. Suggestions that were taken
     /// come as a [`Learned::Suggestion`] of their own, so an episode only gives what was typed.
     pub fn passages(&self) -> Vec<Passage> {
