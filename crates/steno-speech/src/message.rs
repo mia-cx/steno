@@ -14,7 +14,7 @@ use steno_core::transcript::{SourceId, Token};
 use crate::{Beginning, Heard, Settings};
 
 /// Goes up with every change to the messages.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// Every attempt at a stream or a recording has its own number, the `run`. After a crash the same job gets a new one, and
 /// answers to an older one don't count.
@@ -32,8 +32,9 @@ pub enum ToHelper {
     Transcribe {
         run: u64,
         model: PathBuf,
-        language: Option<String>,
+        spoken: Vec<String>,
         terms: Vec<String>,
+        voice: Option<PathBuf>,
         length: u64,
     },
     Audio {

@@ -210,21 +210,23 @@ impl Client {
     }
 
     /// Turns a whole recording into words, with times from its start. Recordings go one at a time, in this order, and live
-    /// streams go on meanwhile.
+    /// streams go on meanwhile. The rest is as for [`RecordingModel::transcribe`](crate::RecordingModel::transcribe).
     pub fn transcribe(
         &self,
         source: SourceId,
         model: PathBuf,
-        language: Option<String>,
+        spoken: Vec<String>,
         terms: Vec<String>,
+        voice: Option<PathBuf>,
         samples: Vec<f32>,
     ) -> JobId {
         let job = self.new_job();
         let recording = Recording {
             source,
             model,
-            language,
+            spoken,
             terms,
+            voice,
             samples,
             run: None,
             sent: 0,
@@ -556,8 +558,9 @@ impl Loading {
 struct Recording {
     source: SourceId,
     model: PathBuf,
-    language: Option<String>,
+    spoken: Vec<String>,
     terms: Vec<String>,
+    voice: Option<PathBuf>,
     samples: Vec<f32>,
     /// The attempt at this helper, how much of the sound it was sent, and how much it has.
     run: Option<u64>,
@@ -586,8 +589,9 @@ impl Recording {
         let Some(run) = self.run else {
             *runs += 1;
             (self.run, self.last_sign) = (Some(*runs), Instant::now());
-            let (model, language, terms) = (self.model.clone(), self.language.clone(), self.terms.clone());
-            return Some(ToHelper::Transcribe { run: *runs, model, language, terms, length });
+            let (model, spoken) = (self.model.clone(), self.spoken.clone());
+            let (terms, voice) = (self.terms.clone(), self.voice.clone());
+            return Some(ToHelper::Transcribe { run: *runs, model, spoken, terms, voice, length });
         };
         let until = length.min(self.sent + RECORDING_PIECE);
         if until > self.sent && until <= self.received + RECORDING_AHEAD {

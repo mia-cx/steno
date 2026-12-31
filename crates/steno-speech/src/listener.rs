@@ -8,7 +8,7 @@ use steno_core::{
     turns::Turns,
 };
 
-use crate::{Delay, LiveSpeakers, LiveVoice, LiveWords, Result, Words, attention::Attention, words::WARM_UP};
+use crate::{Delay, Error, LiveSpeakers, LiveVoice, LiveWords, Result, Words, attention::Attention, pieces::Pieces, words::WARM_UP};
 
 /// How to listen to one Source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,8 +16,8 @@ pub struct Settings {
     /// The file of the words model.
     pub words: PathBuf,
     pub delay: Delay,
-    /// Without one the model finds out by itself, also when it changes.
-    pub language: Option<String>,
+    /// The languages of the owner, the likeliest first, for a model that can't find out by itself.
+    pub spoken: Vec<String>,
     /// Names and words to recognise. Nemotron Labs Unified ignores them in live audio, for now.
     pub terms: Vec<String>,
     pub company: Company,
@@ -88,7 +88,7 @@ const VOICE: f32 = 0.5;
 /// Listens to one Source with all the models it needs.
 pub struct Listener {
     source: SourceId,
-    words: LiveWords,
+    words: Ears,
     company: Models,
     /// Sound that doesn't fill a step yet.
     waiting: Vec<f32>,
@@ -109,6 +109,13 @@ pub struct Beginning {
     pub words: u64,
 }
 
+/// How the words model hears live sound.
+enum Ears {
+    Live(Box<LiveWords>),
+    /// Only finished pieces.
+    Pieces(Pieces),
+}
+
 enum Models {
     Alone(LiveVoice, Pauses),
     Several(LiveSpeakers),
@@ -124,16 +131,11 @@ impl Listener {
             Models::Alone(..) => 0,
             Models::Several(_) => WARM_UP,
         };
-        let language = settings.language.as_deref();
-        let words = LiveWords::load(
-            &settings.words,
-            settings.delay,
-            language,
-            &settings.terms,
-            warm_up,
-            from.words_heard,
-            from.words,
-        )?;
+        let Settings { words, delay, spoken, terms, .. } = settings;
+        let words = match LiveWords::load(words, *delay, spoken, terms, warm_up, from.words_heard, from.words) {
+            Err(Error::CantListen) => Ears::Pieces(Pieces::load(words, spoken, terms, from.words)?),
+            words => Ears::Live(Box::new(words?)),
+        };
         Ok(Self {
             source,
             words,
@@ -179,29 +181,52 @@ impl Listener {
     }
 
     fn step(&mut self, samples: &[f32], at: u64, heard: &mut Found) -> Result<()> {
-        let early = (self.words.first_audio().saturating_sub(at) as usize).min(samples.len());
-        let words = self.words.hear(&samples[early..])?;
+        let first = match &self.words {
+            Ears::Live(words) => words.first_audio(),
+            Ears::Pieces(pieces) => pieces.began(),
+        };
+        let new = &samples[(first.saturating_sub(at) as usize).min(samples.len())..];
+        let words = match &mut self.words {
+            Ears::Live(words) => words.hear(new)?,
+            Ears::Pieces(pieces) => {
+                pieces.hear(new);
+                Vec::new()
+            }
+        };
         self.add(words, heard);
+        let now = at + samples.len() as u64;
         let mut is_pause = false;
         match &mut self.company {
             Models::Several(speakers) => {
                 let voices = speakers.hear(samples)?;
-                voices.iter().for_each(|voice| self.attention.hear_voice(voice.start, voice.end));
+                for voice in &voices {
+                    self.attention.hear_voice(voice.start, voice.end);
+                    if let Ears::Pieces(pieces) = &mut self.words {
+                        pieces.hear_voice(voice.start, voice.end);
+                    }
+                }
                 heard.activity.extend(voices);
             }
             Models::Alone(voice, pauses) => {
                 for (start, chance) in voice.hear(samples)? {
                     if chance >= VOICE {
                         self.attention.hear_voice(start, start + LiveVoice::STEP);
+                        if let Ears::Pieces(pieces) = &mut self.words {
+                            pieces.hear_voice(start, start + LiveVoice::STEP);
+                        }
                     }
                     is_pause |= pauses.hear(chance, LiveVoice::STEP);
                 }
             }
         }
-        if let Some(from) = self.attention.is_deaf(at + samples.len() as u64) {
-            let words = self.words.wake(from)?;
-            self.add(words, heard);
-        }
+        let words = match &mut self.words {
+            Ears::Live(words) => self.attention.is_deaf(now).map(|from| words.wake(from)).transpose()?,
+            Ears::Pieces(pieces) => {
+                let known = if let Models::Several(speakers) = &self.company { speakers.known_until() } else { now };
+                Some(pieces.take(known)?)
+            }
+        };
+        self.add(words.unwrap_or_default(), heard);
         if is_pause { self.words_afresh(heard) } else { Ok(()) }
     }
 
@@ -223,7 +248,16 @@ impl Listener {
     }
 
     fn words_afresh(&mut self, heard: &mut Found) -> Result<()> {
-        let words = self.words.start_afresh()?;
+        let words = match &mut self.words {
+            Ears::Live(words) => words.start_afresh()?,
+            Ears::Pieces(pieces) => {
+                if matches!(self.company, Models::Several(_)) {
+                    // The last second has no voices yet.
+                    pieces.hear_voice(pieces.began(), self.heard);
+                }
+                pieces.end(self.heard)?
+            }
+        };
         self.add(words, heard);
         if let Models::Alone(voice, pauses) = &mut self.company {
             voice.start_afresh();
@@ -246,7 +280,10 @@ impl Listener {
             source: self.source,
             words,
             // While a voice waits for its words, waking the stream can still bring them.
-            words_until: self.words.known_until().min(self.attention.waits_since().unwrap_or(u64::MAX)),
+            words_until: match &self.words {
+                Ears::Live(words) => words.known_until().min(self.attention.waits_since().unwrap_or(u64::MAX)),
+                Ears::Pieces(pieces) => pieces.began(),
+            },
             voices_from,
             activity,
             voices_until,

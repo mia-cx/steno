@@ -57,7 +57,7 @@ fn a_whole_recording_becomes_words() {
     let client = Client::start(helper, |_, _, _| unreachable!(), move |event| drop(sender.send(event)));
     let words = models.join(ModelFile::WORDS.name());
     client.load(words.clone());
-    let recording = client.transcribe(SOURCE, words, Some("en".into()), Vec::new(), sound);
+    let recording = client.transcribe(SOURCE, words, Vec::new(), Vec::new(), None, sound);
     let tokens = events.iter().find_map(|event| match event {
         Event::Transcribed { job, tokens, .. } => Some((job, tokens)),
         Event::Failed { reason, .. } => panic!("{reason}"),
@@ -79,7 +79,7 @@ fn moments_are_the_same_in_pieces_of_any_size() {
     let settings = Settings {
         words: models.join(ModelFile::WORDS.name()),
         delay: Delay::Long,
-        language: Some("en".into()),
+        spoken: Vec::new(),
         terms: Vec::new(),
         company: Company::Alone { voice: models.join(ModelFile::VOICE.name()) },
     };
@@ -108,7 +108,7 @@ fn listen(models: &Path, company: Company, sound: &[f32], kill_at: Option<usize>
     let helper = Helper::new(env!("CARGO_BIN_EXE_steno-speech-helper").into());
     let client = Client::start(helper, |_, _, _| unreachable!(), move |event| drop(sender.send(event)));
     let words = models.join(ModelFile::WORDS.name());
-    let settings = Settings { words, delay: Delay::Long, language: None, terms: Vec::new(), company };
+    let settings = Settings { words, delay: Delay::Long, spoken: Vec::new(), terms: Vec::new(), company };
     let job = client.listen(SOURCE, settings, 0, 0);
     let (before, after) = sound.split_at(kill_at.unwrap_or(0));
     client.hear(job, before);

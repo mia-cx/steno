@@ -49,7 +49,8 @@ fn main() -> Result<()> {
     } else {
         (Company::Several { speakers: get(ModelFile::SPEAKERS)? }, Turns::new(SourceId(0)))
     };
-    let settings = Settings { words, delay, language: language.map(Into::into), terms: Vec::new(), company };
+    let settings =
+        Settings { words, delay, spoken: language.into_iter().map(Into::into).collect(), terms: Vec::new(), company };
 
     let start = Instant::now();
     let start_of_sound = Beginning { audio: 0, words_heard: 0, words: 0 };
