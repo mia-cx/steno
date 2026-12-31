@@ -190,7 +190,7 @@ impl<P: Parts> Calls<P> {
         let (redactor, sure) = (settings.redactor(), store.sure());
         gate.doubts(sure.clone());
         let copies = Arc::new(Copies::new(log.clone()));
-        copies.use_folder(&store, settings.folder.clone());
+        copies.start(&store, settings.folder.clone());
         let desk = Desk {
             parts,
             store,
@@ -530,7 +530,7 @@ impl<P: Parts> Calls<P> {
         self.papers.forget(call, &mut self.desk);
         self.desk.shown.remove(&call);
         self.desk.late.retain(|late| late.call != call);
-        self.desk.copies.forget(call);
+        self.desk.copies.forget(&self.desk.store, call);
         self.desk.pages.remove(&call);
     }
 }
@@ -735,8 +735,8 @@ impl<P: Parts> Desk<P> {
     /// The files come after everything that is in them, so they wait in the same queue for their turn.
     fn write_file(&mut self, call: CallId) {
         let copies = self.copies.clone();
-        self.keep(call, FILE.into(), move |_| {
-            copies.add(call);
+        self.keep(call, FILE.into(), move |store| {
+            copies.add(store, call);
             Ok(())
         });
     }
@@ -746,7 +746,7 @@ impl<P: Parts> Desk<P> {
         let copies = self.copies.clone();
         self.keep(call, FILE.into(), move |store| {
             if matches!(store.call(call)?.state, CallState::Complete(_)) {
-                copies.add(call);
+                copies.add(store, call);
             }
             Ok(())
         });
