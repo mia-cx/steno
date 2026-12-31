@@ -1566,6 +1566,25 @@ fn another_model_takes_over_once_it_is_there() {
     assert_eq!((runs(&desk), desk.state().ready(Job::CallNotes)), (new, None));
 }
 
+/// The last choice counts, also when the model of an earlier one still comes.
+#[test]
+fn choosing_for_this_mac_takes_the_place_of_a_model_on_its_way() {
+    let mut desk = Desk::empty();
+    desk.get_models();
+    desk.start();
+    let small = package(Job::Tab, "Qwen3.5 0.8B Base");
+    desk.act(Action::UseModel(Job::Tab, small.model().into()));
+    desk.act(Action::PickModels);
+    assert_eq!(desk.state().next.get(&Job::Tab), Some(&tab_model()));
+    for package in [small, tab_model()] {
+        desk.get(package);
+        desk.downloads(Progress::Done);
+        // Until the last one is there, the job takes what came.
+        assert_eq!(desk.state().ready(Job::Tab), Some(package));
+    }
+    assert_eq!((desk.state().chosen[&Job::Tab].as_str(), desk.state().next.len()), (tab_model().model(), 0));
+}
+
 /// Somebody deletes a file in Finder, or a later version doesn't know a model.
 #[test]
 fn a_choice_that_isnt_there_stops_nothing() {

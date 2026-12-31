@@ -716,8 +716,8 @@ impl State {
             }
             Action::PickModels => {
                 for (job, model) in models::pick(self.memory) {
-                    // A job that has no model yet gets this one when the owner turns it on.
-                    if self.ready(job).is_some() {
+                    // A job that has no model yet, and none on its way, gets this one when the owner turns it on.
+                    if self.ready(job).is_some() || self.next.contains_key(&job) {
                         self.apply(Action::UseModel(job, model));
                     } else {
                         self.chosen.insert(job, model);
