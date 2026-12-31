@@ -66,6 +66,16 @@ async fn every_failure_of_a_server_has_its_own_error() {
     assert!(matches!(failure(nobody).await, Error::Unreachable));
 }
 
+/// The text and the key only go to the address that the owner gave.
+#[tokio::test]
+async fn a_server_that_points_elsewhere_is_not_followed() {
+    let elsewhere = serve(|_| events(&[delta("Hi"), finish("stop")])).await;
+    let kind: &'static str = format!("text/plain\r\nlocation: {}/v1/chat/completions", elsewhere.url).leak();
+    let server = serve(move |_| Response { kind, ..json(307, Value::Null) }).await;
+    assert!(matches!(failure(openai(&server.url).ask(chat("Hi"))).await, Error::Refused(307)));
+    assert!(elsewhere.paths().is_empty());
+}
+
 #[tokio::test]
 async fn a_stop_closes_the_connection() {
     for stopped in [true, false] {

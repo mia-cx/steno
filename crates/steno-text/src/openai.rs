@@ -19,7 +19,7 @@ pub struct Server {
 
 impl Server {
     pub fn new(url: &str, key: Option<&str>, model: &str) -> Result<Self, Error> {
-        Ok(Self::with(http::remote()?, url, key, model))
+        Ok(Self::with(http::service()?, url, key, model))
     }
 
     pub fn with(client: Client, url: &str, key: Option<&str>, model: &str) -> Self {
