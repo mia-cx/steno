@@ -1,6 +1,6 @@
 //! Makes text from dictations that were recorded before the app died. It goes to Home and nowhere else.
 use super::{Engine, count_words, entry_of, saved};
-use crate::{engine::World, state::Switch};
+use crate::{engine::World, models::Job, state::Switch};
 use std::{sync::Arc, time::Duration};
 use steno_core::talk::{Cutter, Draft, Event, Id};
 use steno_mac::microphone::{Chunk, Loudness};
