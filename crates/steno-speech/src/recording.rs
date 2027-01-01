@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use steno_core::{SAMPLE_RATE, transcript::Token};
-use transcribe_cpp::{Backend, Model, RunOptions, Session};
+use transcribe_cpp::{Backend, Model, RunOptions, Session, Transcript};
 
 use crate::{LiveVoice, Result, abilities::Abilities, load, words::samples};
 
@@ -55,19 +55,8 @@ impl RecordingModel {
         let error = if is_short {
             match self.session.run(sound, options) {
                 Ok(heard) => {
-                    let end = sound.len() as u64;
-                    let timed =
-                        heard.words.iter().map(|word| timed(&word.text, samples(word.t0_ms), samples(word.t1_ms)));
-                    let new: Vec<Token> = if heard.words.is_empty() {
-                        let parts = heard.segments.iter().filter(|part| part.text.contains(char::is_alphanumeric));
-                        // Some models don't time anything, and give 0 for it.
-                        let until = |t1_ms| if t1_ms > 0 { samples(t1_ms).min(end) } else { end };
-                        parts.flat_map(|part| spread(&part.text, samples(part.t0_ms), until(part.t1_ms))).collect()
-                    } else {
-                        timed.collect()
-                    };
                     let moved = |word: Token| Token { start: from + word.start, end: from + word.end, ..word };
-                    words.extend(new.into_iter().map(moved));
+                    words.extend(in_words(&heard, sound.len() as u64).into_iter().map(moved));
                     return Ok(());
                 }
                 Err(error) => Some(error),
@@ -93,6 +82,20 @@ pub(crate) fn quietest(sound: &[f32]) -> usize {
     quietest.map_or(sound.len() / 2, |step| step * STEP + STEP / 2)
 }
 
+/// A result for sound of this length, word by word. Some models only give sentences, and GigaAM only the whole text.
+fn in_words(heard: &Transcript, end: u64) -> Vec<Token> {
+    if !heard.words.is_empty() {
+        return heard.words.iter().map(|word| timed(&word.text, samples(word.t0_ms), samples(word.t1_ms))).collect();
+    }
+    if heard.segments.is_empty() {
+        return spread(&heard.text, 0, end);
+    }
+    let parts = heard.segments.iter().filter(|part| part.text.contains(char::is_alphanumeric));
+    // Some models don't time anything, and give 0 for it.
+    let until = |t1_ms| if t1_ms > 0 { samples(t1_ms).min(end) } else { end };
+    parts.flat_map(|part| spread(&part.text, samples(part.t0_ms), until(part.t1_ms))).collect()
+}
+
 /// Some models only time whole sentences. Longer words then get more of that time.
 fn spread(text: &str, start: u64, end: u64) -> Vec<Token> {
     let letters = |text: &str| text.chars().filter(|letter| !letter.is_whitespace()).count() as u64;
@@ -113,6 +116,8 @@ fn timed(word: &str, start: u64, end: u64) -> Token {
 
 #[cfg(test)]
 mod tests {
+    use transcribe_cpp::{Segment, Word};
+
     use super::*;
 
     #[test]
@@ -123,6 +128,30 @@ mod tests {
         sound[25 * STEP..26 * STEP].fill(0.01);
         assert_eq!(quietest(&sound), 25 * STEP + STEP / 2);
         assert_eq!(quietest(&sound[..STEP]), STEP / 2);
+    }
+
+    #[test]
+    fn every_kind_of_result_becomes_words() {
+        let sentence = |text: &str, t0_ms, t1_ms| Segment { text: text.into(), t0_ms, t1_ms, ..Segment::default() };
+        let words = vec![Word { text: "we".into(), t0_ms: 100, t1_ms: 200, ..Word::default() }];
+        let text = || "we meet".to_owned();
+        for (heard, expected) in [
+            (Transcript { words, text: text(), ..Transcript::default() }, vec![(" we", 1_600, 3_200)]),
+            (
+                Transcript { segments: vec![sentence("we meet", 1_000, 2_000)], ..Transcript::default() },
+                vec![(" we", 16_000, 21_333), (" meet", 21_333, 32_000)],
+            ),
+            (
+                Transcript { segments: vec![sentence("we", 0, 0), sentence(" .", 0, 0)], ..Transcript::default() },
+                vec![(" we", 0, 48_000)],
+            ),
+            (Transcript { text: text(), ..Transcript::default() }, vec![(" we", 0, 16_000), (" meet", 16_000, 48_000)]),
+            (Transcript::default(), vec![]),
+        ] {
+            let found = in_words(&heard, 48_000);
+            let found: Vec<_> = found.iter().map(|word| (word.text.as_str(), word.start, word.end)).collect();
+            assert_eq!(found, expected);
+        }
     }
 
     #[test]

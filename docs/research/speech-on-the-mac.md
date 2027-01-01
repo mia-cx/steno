@@ -127,7 +127,7 @@ What differs, and what Steno does about it:
 | Writes words for silence or noise, such as "Thank you." | Whisper, Moonshine, SenseVoice, Granite, Fun ASR, MOSS, Voxtral | Asks the small voice detector first, and gives nothing when nobody talks |
 | Drops or repeats words in longer sound, without an error | Moonshine from 30 s, Canary from 40 s | Cuts it at the quietest moment |
 | Fails on a longer sound | Several, each at its own length | Tries the two halves |
-| Gives no times for words | Moonshine, SenseVoice, Granite, Fun ASR, Qwen3 | Spreads the words over the time of their piece |
+| Gives no times for words | Moonshine, SenseVoice, Granite, Fun ASR, Qwen3, GigaAM | Spreads the words over the time of their piece |
 | Times words 0.3 seconds late, and the turns count on that | The default and its kind | Shifts those of Cohere 2.0, which times them exactly |
 | Streams with times | Nemotron and Parakeet Unified, Nemotron Streaming, Multitalker | Can write down a Call word by word |
 | Doesn't stream, or streams without times | All others | Gets a finished piece after each pause, see [below](#a-call-in-finished-pieces) |
@@ -163,17 +163,18 @@ A model that can't write word by word gets a piece whenever nobody talked for 0.
 
 | | Nemotron Labs Unified, live | Cohere Nano, at most 8 s | Cohere Nano, at most 15 s | Nemotron 3.5 Streaming, live |
 | --- | ---: | ---: | ---: | ---: |
-| TS3003b | 15.7% | 15.2% | 14.9% | 24.8% |
-| ES2004c | 22.3% | 18.9% | 17.0% | 24.2% |
-| TS3003a | 29.4% | 24.5% | 22.9% | 39.4% |
-| IS1009a | 30.6% | 27.0% | 26.0% | 30.3% |
-| **All four meetings** | **24.7%** | **21.5%** | **20.3%** | **29.1%** |
+| TS3003b | 15.7% | 14.6% | 14.9% | 24.8% |
+| ES2004c | 22.3% | 18.8% | 17.0% | 24.2% |
+| TS3003a | 29.4% | 24.2% | 22.9% | 39.4% |
+| IS1009a | 30.6% | 25.1% | 26.0% | 30.3% |
+| **All four meetings** | **24.7%** | **20.7%** | **20.3%** | **29.1%** |
+| All four, no matter who said it | 23.3% | 18.6% | 17.3% | 27.7% |
 | Delay, middle | 1.0 s | 4 to 6 s | 5 to 10 s | 0.6 s |
 | Delay, slowest 5% | 1.2 s | 8 s | 13 to 15 s | 1.0 s |
 
 - **So a machine that can't run the default uses Cohere Nano in Calls too, in pieces of at most 8 seconds.** It makes fewer mistakes than the default. What changes is that the text of a Call comes after each pause, 4 to 8 seconds after the words, and not word by word.
-- Turns and people stay as good: it finds as many Speakers in each meeting, and a word at the wrong Speaker counts as wrong here.
-- The longest that a piece kept the 6 cores without a graphics chip busy was 1.3 seconds. The client gives a stream 10.
+- It finds as many Speakers in each meeting. 2.1 points of its errors are words at the wrong Speaker, and 1.3 of the default's. It was 2.9 before its words were shifted by 0.28 seconds. The column for 15 seconds is without that, so it would come out a little better too.
+- While nothing else ran there, a piece kept the 6 cores without a graphics chip busy for 1.3 seconds at most. The client gives a stream 10.
 - On this Mac, with pieces of at most 15 seconds, one minute of a meeting with Speakers took 7% of the graphics chip and 1% of a processor core. The default took 18% of both.
 - 0.7 seconds and 8 seconds are the only numbers that were tried beside 15.
 
