@@ -220,7 +220,8 @@ fn whoever_leaves_chooses_no_key(cx: &mut TestAppContext) {
         shown.press("space", cx);
         assert!(shown.waits.borrow().is_some());
     };
-    let leaves: [(&str, fn(&Screen, &mut TestAppContext)); 3] = [
+    type Leave = fn(&Screen, &mut TestAppContext);
+    let leaves: [(&str, Leave); 3] = [
         ("the button", |shown, cx| shown.press("space", cx)),
         ("another page", |shown, cx| {
             shown.step(cx, |window, cx| shown.main.update(cx, |main, cx| main.go(Page::Home, window, cx)))
