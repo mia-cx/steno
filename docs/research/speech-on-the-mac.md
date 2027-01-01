@@ -111,7 +111,7 @@ Eight sentences of the Mac's own voices (Samantha and Xander), taking turns, wit
 
 ## Other speech models
 
-transcribe.cpp opens many families of models, and `crates/steno-speech/src/abilities.rs` is the one place that knows how they differ. The library tells most of it about an opened file: its languages, whether it takes a word list, and how it streams. The rest comes from these runs on 31 December 2026: one model of each family, mostly its smallest, on 20 clips of FLEURS in English and 20 in one other language.
+transcribe.cpp opens many families of models, and `crates/steno-speech/src/abilities.rs` is the one place that knows how they differ. The library tells most of it about an opened file: its languages, whether it takes a word list, and how it streams. The rest comes from these runs on 31 December 2026 and 1 January 2027: one model of each family, mostly its smallest, on 20 clips of FLEURS in English and 20 in one other language.
 
 | Model | File | English | Another language | Times real time | Memory |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -147,6 +147,12 @@ transcribe.cpp opens many families of models, and `crates/steno-speech/src/abili
 | Canary 1B v2 (Q4) | 735 MB | 4.5% | Dutch 6.4% | 15 | 2.0 GB |
 | Nemotron Labs Unified 0.6B (Q8) | 740 MB | 5.9% | Dutch 7.7% | 32 | 2.4 GB |
 | Granite Speech 4.1 2B Plus (Q4) | 1490 MB | 5.6% | German 14.0% | 5 | 3.8 GB |
+| Cohere Transcribe 03 2026 (Q4) | 1558 MB | 5.6% | Dutch 3.5% | 11 | 6.0 GB |
+| Granite Speech 4.1 2B NAR (Q4) | 1560 MB | 7.5% | German 11.0% | 9 | 3.7 GB |
+| Granite Speech 4.1 2B (Q4) | 1603 MB | 5.1% | German 8.5% | 5 | 3.7 GB |
+| Canary Qwen 2.5B (Q4) | 1738 MB | 6.1% | – | 6 | 5.6 GB |
+| Voxtral Mini 4B Realtime 2602 (Q4) | 2830 MB | 5.0% | Dutch 5.5% | 1 | 7.2 GB |
+| Voxtral Mini 3B 2507 (Q4) | 2985 MB | 5.0% | Dutch 7.1% | 1 | 6.6 GB |
 
 - The language is only given to the two families that need it, Canary and the older Cohere. Without it, Canary writes German as English.
 - Speed is on 6 cores of a server without a graphics chip, so it only compares the models with each other. Memory is the most that the whole program had there, with the file.
@@ -157,24 +163,23 @@ What differs, and what Steno does about it:
 
 | | Families | Steno |
 | --- | --- | --- |
-| Writes words for silence or noise, such as "Thank you." | Whisper, Moonshine, SenseVoice, Granite, Fun ASR, MOSS, and every family that wasn't tried | Asks the small voice detector first, and gives nothing when nobody talks |
-| Drops or repeats words in longer sound, without an error | Moonshine from 30 s, Canary from 40 s | Cuts it at the quietest moment |
+| Writes words for silence or noise, such as "Thank you." | Every family but Parakeet and Nemotron. Many are quiet for 3 seconds of silence, and then write "Okay." for half a second of it | Asks the small voice detector first, and gives nothing when nobody talks |
+| Drops or repeats words in longer sound, without an error | Moonshine and Granite 4.1 from 30 s, Canary and Canary Qwen from 40 s | Cuts it at the quietest moment |
 | Fails on a longer sound | Several, each at its own length | Tries the two halves |
-| Gives no times for words | Moonshine, SenseVoice, Granite, Fun ASR, Qwen3, GigaAM | Spreads the words over the time of their piece |
+| Gives no times for words | Most | Spreads the words over the time of their piece |
 | Times words 0.3 seconds late, and the turns count on that | The default and its kind | Shifts those of Cohere 2.0, which times them exactly |
 | Streams with times | Nemotron and Parakeet Unified, Nemotron Streaming, Multitalker | Can write down a Call word by word |
 | Doesn't stream, or streams without times | All others | Gets a finished piece after each pause, see [below](#a-call-in-finished-pieces) |
 
 The voice detector may not hold back a sentence. With a limit of 0.5 it let all of 157 clips through, but held back 6 of them at a tenth of their loudness. So the limit is 0.2.
 
-**Still to run, and not offered before that:** Granite Speech 4.1 2B and NAR, Cohere Transcribe 03 2026, Canary Qwen 2.5B, Voxtral Mini 3B and Voxtral Mini 4B Realtime.
-
-**Not run, because the library treats them like a model that was:** the larger and the English Whisper models, Breeze, Moonshine Streaming medium, the other Parakeet models with Orukeet and Primeline, the other GigaAM v3 models, Canary 1B Flash, Cohere Transcribe 2.0 and Arabic, Granite 4.0 1B, Qwen3 ASR 1.7B, and Voxtral Small.
+**Not run, because the library treats them like a model that was:** the larger and the English Whisper models, Breeze, Moonshine Streaming medium, the other Parakeet models with Orukeet and Primeline, the other GigaAM v3 models, Canary 1B Flash, Cohere Transcribe 2.0 and Arabic, Granite 4.0 1B, and Qwen3 ASR 1.7B.
 
 **Left out:**
 
 - Canary 1B and Granite TurboCTC NC may not be used commercially. The 12 Moonshine models for one other language have a licence with conditions of their own.
 - Phonon 2 asks for an account.
+- Voxtral Mini 3B gave an error for a sentence of 1.7 seconds, and short sentences are what Talk is for. Voxtral Small has the same design, so it is left out with it.
 - MedASR only knows medical dictation, and Fun ASR MLT Nano got half of the Dutch words wrong.
 - Confucius4 R2T2, Rumble 2 Flash, TinyASR, VibeVoice and Whistle have no file that the library opens.
 

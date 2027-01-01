@@ -13,7 +13,7 @@ use steno_core::{
     transcript::{SourceId, Transcript},
     turns::Turns,
 };
-use steno_speech::{Beginning, Client, Company, Delay, Event, Helper, Listener, ModelFile, Settings};
+use steno_speech::{Beginning, Client, Company, Delay, Event, Helper, Listener, ModelFile, RecordingModel, Settings};
 
 const SOURCE: SourceId = SourceId(0);
 /// A model that can't listen live, from the table of the app. Tests use it when it lies beside the others.
@@ -85,6 +85,21 @@ fn a_whole_recording_becomes_words() {
     assert_eq!(job, recording);
     let text: String = tokens.into_iter().map(|token| token.text).collect();
     assert!(text.contains(" morning") && text.contains(" deadline"));
+}
+
+/// Talk also gives the silence after a sentence. Some models write "Okay." for it, and a word that nobody said is worse
+/// than none.
+#[test]
+fn silence_gives_no_words() {
+    let Some(models) = models(&[ModelFile::WORDS, ModelFile::VOICE]) else { return };
+    for words in words_of(&models) {
+        let mut model = RecordingModel::load(&words).unwrap();
+        for tenths in [3, 5, 10, 15] {
+            let heard =
+                model.transcribe(&vec![0.; tenths * 1_600], &[], &[], Some(&models.join(ModelFile::VOICE.name())));
+            assert_eq!(heard.unwrap(), [], "{} in {tenths} tenths of a second", words.display());
+        }
+    }
 }
 
 /// One person's pauses restart the models in the middle of a piece. The client sends pieces of half a second, and what
