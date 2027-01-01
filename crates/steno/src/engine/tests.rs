@@ -6,14 +6,14 @@ mod real;
 use super::{noticing, *};
 use crate::{
     made_up::{Disk, Keys, SECOND, hear, say, text},
-    state::{Cloud, TalkKey},
+    state::Cloud,
 };
 use std::{fs, path::PathBuf};
 use steno_core::talk::Bar;
-use steno_mac::microphone::Chunk;
+use steno_mac::{HoldKey, microphone::Chunk};
 use tempfile::TempDir;
 
-const GLOBE: Option<TalkKey> = Some(TalkKey::Globe);
+const GLOBE: Option<HoldKey> = Some(HoldKey::GLOBE);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
@@ -79,7 +79,7 @@ struct Fake {
     state: State,
     bars: Vec<Option<Bar>>,
     /// The key to talk, and whether Escape is Steno's.
-    keys: (Option<TalkKey>, bool),
+    keys: (Option<HoldKey>, bool),
 }
 
 impl Fake {
@@ -613,15 +613,20 @@ fn a_press_for_another_key_leaves_nothing_behind() {
 
 #[test]
 fn another_key_to_talk_works_at_once_and_after_a_restart() {
-    let mut desk = Desk::new();
-    desk.press();
-    desk.talk("we meet on friday");
-    desk.act(Action::SetTalkKey(TalkKey::OptionSpace));
-    assert_eq!(desk.world().keys, (Some(TalkKey::OptionSpace), true), "Escape still throws this one away");
-    desk.release();
-    assert_eq!(desk.world().written, ["we meet on friday"]);
-    desk.restart();
-    assert_eq!(desk.world().keys, (Some(TalkKey::OptionSpace), false));
+    for key in ["right-meta", "F13", "alt+Space", "fn+KeyE", "mouse-3"] {
+        let key: HoldKey = key.parse().unwrap();
+        let mut desk = Desk::new();
+        desk.press();
+        desk.talk("we meet on friday");
+        desk.act(Action::SetTalkKey(key));
+        assert_eq!(desk.world().keys, (Some(key), true), "Escape still throws this one away");
+        desk.release();
+        assert_eq!(desk.world().written, ["we meet on friday"]);
+        desk.restart();
+        assert_eq!(desk.world().keys, (Some(key), false));
+        desk.dictate("at ten");
+        assert_eq!(desk.world().written.last().map(|text| text.trim()), Some("at ten"));
+    }
 }
 
 #[test]
@@ -1743,7 +1748,7 @@ fn tab_gets_its_model_and_says_what_it_does() {
         desk.send(Input::Permissions(now));
         assert_eq!(desk.state().granted.contains(&Permission::QuietMac), is_quiet);
     }
-    assert_eq!((desk.state().status(Mode::Tab), model(&desk)), ("Turned Off", None));
+    assert_eq!((desk.state().status(Mode::Tab), model(&desk)), ("Turned Off".into(), None));
 
     desk.act(Action::Set(Switch::Mode(Mode::Tab), true));
     assert_eq!(desk.world().downloads.last().unwrap().1, tab_model());

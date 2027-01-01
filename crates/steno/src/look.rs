@@ -110,7 +110,17 @@ impl Look {
         controls: impl IntoIterator<Item = AnyElement>,
     ) -> Div {
         let detail = detail.into();
-        let detail = (!detail.is_empty()).then(|| self.caption(detail));
+        let detail = (!detail.is_empty()).then(|| self.caption(detail).into_any_element());
+        self.row_with(title, detail, controls)
+    }
+
+    /// The same with a second line that is more than text.
+    pub fn row_with(
+        &self,
+        title: impl Into<SharedString>,
+        detail: Option<AnyElement>,
+        controls: impl IntoIterator<Item = AnyElement>,
+    ) -> Div {
         div()
             .flex()
             .items_center()

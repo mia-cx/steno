@@ -12,6 +12,7 @@ use jiff::ZonedDateTime;
 use objc2_foundation::NSLocale;
 use serde::{Deserialize, Serialize};
 use std::{
+    any::Any,
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     rc::Rc,
@@ -19,7 +20,7 @@ use std::{
     time::SystemTime,
 };
 pub use steno_core::talk::{Bar, Notice, Said, Why};
-use steno_mac::GlobeUse;
+use steno_mac::{GlobeUse, HoldKey, OnRecorded};
 use steno_store::CallId;
 
 #[derive(Clone, Default)]
@@ -54,8 +55,9 @@ pub struct State {
     pub model_trouble: Option<ModelTrouble>,
     pub trouble: Option<Trouble>,
     pub export: Option<Export>,
-    pub talk_key: TalkKey,
-    /// Another app has Option+Space, and it is the key to talk.
+    /// What the owner holds to talk.
+    pub talk_key: HoldKey,
+    /// Another app has the key to talk.
     pub is_shortcut_taken: bool,
     /// What macOS does at a press of 🌐, besides Steno.
     pub globe_use: Option<GlobeUse>,
@@ -130,24 +132,6 @@ pub struct CallApp {
     pub name: String,
     /// It plays sound and uses the microphone.
     pub is_in_call: bool,
-}
-
-/// What the owner holds to talk.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TalkKey {
-    #[default]
-    Globe,
-    /// For keyboards whose Fn never reaches the Mac.
-    OptionSpace,
-}
-
-impl TalkKey {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Globe => "🌐",
-            Self::OptionSpace => "⌥Space",
-        }
-    }
 }
 
 /// The owner's own coding agent, which Steno can ask for a text.
@@ -408,7 +392,7 @@ pub enum Action {
     SetCloud(Option<(Cloud, Secret)>),
     /// Whether that one makes the Notes.
     SetCloudNotes(bool),
-    SetTalkKey(TalkKey),
+    SetTalkKey(HoldKey),
     /// No agent with the old key gets in any more.
     ReplaceAgentKey,
     AddWord(String),
@@ -582,7 +566,7 @@ impl State {
 
     /// What macOS does when the owner only wants to talk.
     pub fn in_the_way(&self) -> Option<GlobeUse> {
-        self.globe_use.filter(|_| self.talk_key == TalkKey::Globe && self.is_on(Switch::Mode(Mode::Talk)))
+        self.globe_use.filter(|_| self.talk_key.has_globe() && self.is_on(Switch::Mode(Mode::Talk)))
     }
 
     pub fn may_work(&self, mode: Mode) -> bool {
@@ -609,22 +593,19 @@ impl State {
     }
 
     /// What a Mode is doing, in the words of the menu and the Settings page.
-    pub fn status(&self, mode: Mode) -> &'static str {
+    pub fn status(&self, mode: Mode) -> String {
         let now = self.modes.get(&mode).copied().unwrap_or_default();
-        match (mode, now) {
+        let status = match (mode, now) {
             _ if self.later.contains(&mode) => "Comes Later",
             _ if mode == Mode::Call && self.in_call() => "Recording",
             _ if !self.is_on(Switch::Mode(mode)) => "Turned Off",
             _ if self.mode_lacks_permission(mode) => "Needs Permission",
             (_, Now::Loading) => "Loading Model",
-            (Mode::Talk, _) if self.is_shortcut_taken => "Another App Uses ⌥Space",
+            (Mode::Talk, _) if self.is_shortcut_taken => return format!("Another App Uses {}", self.talk_key.name()),
             (Mode::Tab, Now::NoModel) if self.is_coming(Job::Tab) => "Downloading Model",
             (Mode::Tab, Now::NoModel) => "Needs a Model",
             (_, Now::NoModel) => "Needs Speech Model",
-            (Mode::Talk, Now::Ready) => match self.talk_key {
-                TalkKey::Globe => "Ready, Hold 🌐",
-                TalkKey::OptionSpace => "Ready, Hold ⌥Space",
-            },
+            (Mode::Talk, Now::Ready) => return format!("Ready, Hold {}", self.talk_key.name()),
             (Mode::Talk, Now::Busy) => "Listening",
             (Mode::Call, _) => "Not Recording",
             (Mode::Tab, Now::StenoTab) => "Quit StenoTab First",
@@ -632,7 +613,8 @@ impl State {
             (_, Now::Paused) => "Paused, Little Memory",
             (Mode::Tab, _) => "Ready",
             (Mode::Talk, Now::StenoTab) => unreachable!("only Tab has a rival"),
-        }
+        };
+        status.into()
     }
 
     /// The part of every action that only changes what is shown and kept.
@@ -776,16 +758,27 @@ pub struct Steno {
     pub images: Images,
     /// For Home.
     pub search: Search,
+    /// For a row that takes a key.
+    pub record: Record,
     send: Rc<Send>,
 }
 
+/// Waits for a key that the owner presses, until what it gives is dropped.
+pub type Record = Rc<dyn Fn(OnRecorded) -> Box<dyn Any>>;
+
 impl Steno {
     pub fn new(state: Entity<State>, shown: Entity<Shown>, send: impl Fn(Action, &mut App) + 'static) -> Self {
-        Self { state, shown, images: Images::default(), search: Search::default(), send: Rc::new(send) }
+        // In a demo no key ever comes.
+        let record: Record = Rc::new(|on_end| Box::new(on_end));
+        Self { state, shown, images: Images::default(), search: Search::default(), record, send: Rc::new(send) }
     }
 
     pub fn with(self, images: Images, search: Search) -> Self {
         Self { images, search, ..self }
+    }
+
+    pub fn recording(self, record: Record) -> Self {
+        Self { record, ..self }
     }
 
     pub fn send(&self, action: Action, cx: &mut App) {
@@ -866,9 +859,11 @@ mod tests {
         assert_eq!(state.in_the_way(), None);
         state.globe_use = Some(GlobeUse::Emoji);
         assert_eq!(state.in_the_way(), Some(GlobeUse::Emoji));
-        state.apply(Action::SetTalkKey(TalkKey::OptionSpace));
-        assert_eq!(state.in_the_way(), None);
-        state.apply(Action::SetTalkKey(TalkKey::Globe));
+        for (key, does) in [("right-meta", None), ("fn+KeyE", Some(GlobeUse::Emoji)), ("Globe", Some(GlobeUse::Emoji))]
+        {
+            state.apply(Action::SetTalkKey(key.parse().unwrap()));
+            assert_eq!(state.in_the_way(), does, "{key}");
+        }
         state.apply(Action::Set(Switch::Mode(Mode::Talk), false));
         assert_eq!(state.in_the_way(), None);
     }
@@ -877,8 +872,10 @@ mod tests {
     fn a_mode_says_what_is_true() {
         let mut state = demo::state();
         assert_eq!(state.status(Mode::Talk), "Ready, Hold 🌐");
-        state.apply(Action::SetTalkKey(TalkKey::OptionSpace));
-        assert_eq!(state.status(Mode::Talk), "Ready, Hold ⌥Space");
+        state.apply(Action::SetTalkKey("right-meta".parse().unwrap()));
+        assert_eq!(state.status(Mode::Talk), "Ready, Hold Right ⌘");
+        state.is_shortcut_taken = true;
+        assert_eq!(state.status(Mode::Talk), "Another App Uses Right ⌘");
         assert_eq!(state.status(Mode::Call), "Not Recording");
         state.call = Some(demo::call_now());
         assert_eq!(state.status(Mode::Call), "Recording");

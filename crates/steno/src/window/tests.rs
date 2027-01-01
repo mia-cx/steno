@@ -9,15 +9,31 @@ use crate::{
 };
 use gpui_kit::{App, AppContext, Entity, Role, TestAppContext, WindowOptions, open_window, px, test::TestWindowExt};
 use std::{
+    cell::RefCell,
     collections::{BTreeSet, HashMap},
+    rc::Rc,
     sync::Arc,
     time::Instant,
 };
+use steno_mac::{HoldKey, OnRecorded, Owner, Recorded, WrongKey};
 
 struct Screen {
     hands: Hands,
     main: Entity<Main>,
     state: Entity<State>,
+    /// A row waits for a key, and this gives it one.
+    waits: Waits,
+}
+
+type Waits = Rc<RefCell<Option<OnRecorded>>>;
+
+/// The keys do again what they usually do.
+struct Back(Waits);
+
+impl Drop for Back {
+    fn drop(&mut self) {
+        self.0.take();
+    }
 }
 
 fn screen(state: State, cx: &mut TestAppContext) -> Screen {
@@ -32,6 +48,12 @@ fn screen(state: State, cx: &mut TestAppContext) -> Screen {
     let steno =
         Steno::new(state.clone(), shown, move |action: Action, cx: &mut App| demo::answer(&answers, &bar, action, cx))
             .with(Default::default(), Search::made_up(demo::calls::find));
+    let waits = Waits::default();
+    let asked = waits.clone();
+    let steno = steno.recording(Rc::new(move |on_end| {
+        asked.replace(Some(on_end));
+        Box::new(Back(asked.clone()))
+    }));
     let opened = cx.update(|cx| {
         open_window(WindowOptions::default(), cx, move |window, cx| {
             cx.new(|cx| Main::new(steno, Page::Home, window, cx))
@@ -39,7 +61,7 @@ fn screen(state: State, cx: &mut TestAppContext) -> Screen {
     });
     cx.run_until_parked();
     let (window, main) = futures::executor::block_on(opened).expect("a window");
-    Screen { hands: Hands(window), main, state }
+    Screen { hands: Hands(window), main, state, waits }
 }
 
 impl std::ops::Deref for Screen {
@@ -134,6 +156,91 @@ fn words_can_be_added_edited_and_brought_back_by_keyboard(cx: &mut TestAppContex
     shown.tab_to("Launch automatically at login", cx);
     shown.press("space", cx);
     assert!(!shown.state(cx).is_on(Switch::LaunchAtLogin));
+}
+
+impl Screen {
+    /// Presses this while the row waits.
+    fn choose(&self, recorded: Recorded, cx: &mut TestAppContext) {
+        let answer = self.waits.take().expect("it waits");
+        answer(recorded);
+        cx.run_until_parked();
+        assert!(self.waits.borrow().is_none());
+    }
+
+    /// The second line of that row, which VoiceOver reads when it changes.
+    fn detail(&self, cx: &mut TestAppContext) -> String {
+        cx.read(|cx| self.main.read(cx).talk_key.read(cx).detail(cx))
+    }
+}
+
+#[gpui_kit::test]
+fn any_key_to_talk_is_chosen_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    const USUAL: &str = "Press it twice to talk without holding it";
+    let shown = screen(demo::state(), cx);
+    shown.tab_to("Settings", cx);
+    shown.press("enter", cx);
+    shown.tab_to("Hold to talk: 🌐 (Fn)", cx);
+    assert_eq!(shown.detail(cx), USUAL);
+    shown.press("space", cx);
+    assert_eq!(focused(&shown, cx), "Hold to talk: Press a Key…");
+    assert_eq!(shown.detail(cx), "Any key, keys together or an extra mouse button. Escape keeps 🌐.");
+    let right_command: HoldKey = "right-meta".parse().unwrap();
+    shown.choose(Some(Ok(right_command)), cx);
+    assert_eq!(shown.state(cx).talk_key, right_command);
+    assert_eq!(focused(&shown, cx), "Hold to talk: Right ⌘");
+
+    let option_space = "alt+Space".parse().unwrap();
+    for (recorded, says) in [
+        (Some(Err(WrongKey::Taken(option_space, Owner::AnotherApp))), "Another app uses ⌥Space"),
+        (Some(Err(WrongKey::NeedsModifier("KeyA".parse().unwrap()))), "A needs ⌃, ⌥, ⌘ or 🌐 with it"),
+        (Some(Err(WrongKey::CapsLock)), "macOS doesn't say when Caps Lock is let go"),
+        (None, USUAL),
+    ] {
+        shown.press("space", cx);
+        shown.choose(recorded, cx);
+        assert_eq!(shown.detail(cx), says);
+        assert_eq!(shown.state(cx).talk_key, right_command, "the old one stays");
+    }
+
+    shown.tab_to("Hold to talk: Use 🌐", cx);
+    shown.press("enter", cx);
+    assert_eq!(shown.state(cx).talk_key, HoldKey::GLOBE);
+    assert_eq!(focused(&shown, cx), "Hold to talk: 🌐 (Fn)");
+}
+
+#[gpui_kit::test]
+fn whoever_leaves_chooses_no_key(cx: &mut TestAppContext) {
+    let shown = screen(demo::state(), cx);
+    let wait = |cx: &mut TestAppContext| {
+        shown.step(cx, |window, cx| {
+            window.activate_window();
+            shown.main.update(cx, |main, cx| main.go(Page::Settings, window, cx));
+        });
+        shown.tab_to("Hold to talk: 🌐 (Fn)", cx);
+        shown.press("space", cx);
+        assert!(shown.waits.borrow().is_some());
+    };
+    type Leave = fn(&Screen, &mut TestAppContext);
+    let leaves: [(&str, Leave); 3] = [
+        ("the button", |shown, cx| shown.press("space", cx)),
+        ("another page", |shown, cx| {
+            shown.step(cx, |window, cx| shown.main.update(cx, |main, cx| main.go(Page::Home, window, cx)))
+        }),
+        ("another app", |shown, cx| gpui_kit::VisualTestContext::from_window(shown.hands.0, cx).deactivate_window()),
+    ];
+    for (how, leave) in leaves {
+        wait(cx);
+        leave(&shown, cx);
+        cx.run_until_parked();
+        assert!(shown.waits.borrow().is_none(), "{how}");
+        assert_eq!(shown.state(cx).talk_key, HoldKey::GLOBE);
+    }
+    wait(cx);
+    let Screen { hands, main, waits, .. } = shown;
+    drop(main);
+    hands.0.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    assert!(waits.borrow().is_none(), "the window is gone");
 }
 
 #[gpui_kit::test]

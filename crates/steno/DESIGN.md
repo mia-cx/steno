@@ -14,6 +14,8 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The pill for Talk
 - The line under a name says how much a model takes, and why it didn't come: the download stopped, or how much room it needs and how much is free.
 - Whatever is deleted can be brought back with Undo, which floats over the page. Only Delete All and what Tab learned ask first, because those can't be undone.
 
+- A row for a key shows the key in use. A click waits for another one, and its second line says how to keep the old one, or why the last one can't be it. Whoever goes elsewhere keeps the old key.
+
 ## Look
 
 - Colours are in `theme.json`, for light and dark. `Look` names them by what they are for.
