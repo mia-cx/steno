@@ -127,7 +127,7 @@ What differs, and what Steno does about it:
 | Writes words for silence or noise, such as "Thank you." | Whisper, Moonshine, SenseVoice, Granite, Fun ASR, MOSS, Voxtral | Asks the small voice detector first, and gives nothing when nobody talks |
 | Drops or repeats words in longer sound, without an error | Moonshine from 30 s, Canary from 40 s | Cuts it at the quietest moment |
 | Fails on a longer sound | Several, each at its own length | Tries the two halves |
-| Gives no times for words | Moonshine, SenseVoice, Granite, Fun ASR, Qwen3 | Spreads the words over the time of their piece |
+| Gives no times for words | Moonshine, SenseVoice, Granite, Fun ASR, Qwen3, GigaAM | Spreads the words over the time of their piece |
 | Times words 0.3 seconds late, and the turns count on that | The default and its kind | Shifts those of Cohere 2.0, which times them exactly |
 | Streams with times | Nemotron and Parakeet Unified, Nemotron Streaming, Multitalker | Can write down a Call word by word |
 | Doesn't stream, or streams without times | All others | Gets a finished piece after each pause, see [below](#a-call-in-finished-pieces) |
