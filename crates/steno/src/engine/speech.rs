@@ -52,7 +52,7 @@ impl Speech {
         let settings = Settings {
             words: models.join(ModelFile::WORDS.name()),
             delay: Delay::Long,
-            language: None,
+            spoken: Vec::new(),
             terms: Vec::new(),
             company: Company::Alone { voice: models.join(ModelFile::VOICE.name()) },
         };
@@ -83,7 +83,7 @@ impl Speech {
 
     pub fn transcribe(&mut self, id: Id, piece: usize, models: &Path, terms: Vec<String>, samples: &[f32]) {
         let model = models.join(ModelFile::WORDS.name());
-        let job = self.client.transcribe(MICROPHONE, model, None, terms, samples.to_vec());
+        let job = self.client.transcribe(MICROPHONE, model, Vec::new(), terms, None, samples.to_vec());
         self.pieces.insert(job, (id, piece));
     }
 

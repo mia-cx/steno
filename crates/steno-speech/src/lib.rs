@@ -5,12 +5,14 @@
 //!
 //! Everything hears mono audio at [`steno_core::SAMPLE_RATE`]. Nothing here logs what was said.
 
+mod abilities;
 mod attention;
 mod client;
 mod download;
 mod helper;
 mod listener;
 pub mod message;
+mod pieces;
 mod recording;
 mod sound;
 mod speakers;
@@ -36,6 +38,8 @@ pub enum Error {
     Download(#[from] ureq::Error),
     #[error("{0}")]
     File(#[from] std::io::Error),
+    #[error("this model can't listen live")]
+    CantListen,
     #[error("the download was stopped")]
     Stopped,
     /// The file is deleted, so the next try starts from nothing.

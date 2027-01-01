@@ -200,7 +200,7 @@ fn recordings_arrive_whole_and_in_order() {
     let lengths = [3_000_000, 1, 0, 160_000];
     let jobs = lengths.map(|length| {
         let sound = sound(SOURCES[1], 0..length);
-        (client.transcribe(SOURCES[1], "harmless".into(), None, Vec::new(), sound), length)
+        (client.transcribe(SOURCES[1], "harmless".into(), Vec::new(), Vec::new(), None, sound), length)
     });
     for (expected, length) in jobs {
         let Event::Transcribed { job, tokens, .. } = next(&events) else { panic!("it wasn't transcribed") };
@@ -210,15 +210,18 @@ fn recordings_arrive_whole_and_in_order() {
 
 fn a_recording_that_always_crashes_the_helper_fails() {
     let (client, events) = client(0);
-    let deadly = client.transcribe(SOURCES[1], "deadly".into(), None, Vec::new(), sound(SOURCES[1], 0..100));
-    let harmless = client.transcribe(SOURCES[1], "harmless".into(), None, Vec::new(), sound(SOURCES[1], 0..100));
+    let deadly =
+        client.transcribe(SOURCES[1], "deadly".into(), Vec::new(), Vec::new(), None, sound(SOURCES[1], 0..100));
+    let harmless =
+        client.transcribe(SOURCES[1], "harmless".into(), Vec::new(), Vec::new(), None, sound(SOURCES[1], 0..100));
     assert!(matches!(next(&events), Event::Failed { job, .. } if job == deadly));
     assert!(matches!(next(&events), Event::Transcribed { job, .. } if job == harmless));
 }
 
 fn another_version_is_a_clear_error() {
     let (client, events) = client(WRONG_VERSION);
-    let first = client.transcribe(SOURCES[1], "harmless".into(), None, Vec::new(), sound(SOURCES[1], 0..100));
+    let first =
+        client.transcribe(SOURCES[1], "harmless".into(), Vec::new(), Vec::new(), None, sound(SOURCES[1], 0..100));
     assert_eq!(next(&events), Event::WrongHelper);
     // Nobody waits forever, also not for what comes later.
     assert!(matches!(next(&events), Event::Failed { job, .. } if job == first));
@@ -263,7 +266,7 @@ fn settings() -> Settings {
     Settings {
         words: "words".into(),
         delay: Delay::Long,
-        language: None,
+        spoken: Vec::new(),
         terms: Vec::new(),
         company: Company::Several { speakers: "speakers".into() },
     }

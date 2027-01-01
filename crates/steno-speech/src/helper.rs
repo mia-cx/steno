@@ -72,7 +72,7 @@ pub fn serve(mut input: impl Read, mut output: impl Write + Send + 'static) -> i
                     };
                 });
             }
-            ToHelper::Transcribe { run, model, language, terms, length } => {
+            ToHelper::Transcribe { run, model, spoken, terms, voice, length } => {
                 let (work, waiting) = channel();
                 runs.insert(run, work);
                 let models = models.clone();
@@ -81,7 +81,7 @@ pub fn serve(mut input: impl Read, mut output: impl Write + Send + 'static) -> i
                     let ready = models.lock().unwrap().get(&model).cloned();
                     let recording = ready.map_or_else(|| RecordingModel::load(&model), RecordingModel::new);
                     let tokens =
-                        recording.and_then(|mut model| model.transcribe(&samples, language.as_deref(), &terms));
+                        recording.and_then(|mut model| model.transcribe(&samples, &spoken, &terms, voice.as_deref()));
                     let answer = match tokens {
                         Ok(tokens) => FromHelper::Transcribed { run, tokens },
                         Err(error) => FromHelper::Failed { run, reason: error.to_string() },

@@ -170,7 +170,7 @@ impl Parts for Mac {
             Company::Alone { voice: self.file(&ModelFile::VOICE) }
         };
         let words = self.file(&ModelFile::WORDS);
-        let settings = Settings { words, delay: Delay::Long, language: None, terms: Vec::new(), company };
+        let settings = Settings { words, delay: Delay::Long, spoken: Vec::new(), terms: Vec::new(), company };
         self.streams.insert(stream, self.speech.listen(source, settings, from, 0));
     }
 

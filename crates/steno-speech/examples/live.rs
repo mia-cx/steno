@@ -6,7 +6,7 @@
 //!
 //! Settings: `short` for 0.56 seconds of delay instead of 1.12, a language such as `nl`, `alone` for one person, `two`
 //! for a second stream with the same sound, `fast` to not wait for the sound, and `json` to print the turns for a script
-//! instead of for people. It gets the models it misses first.
+//! instead of for people. The path of a `.gguf` file takes another model for the words. It gets the models it misses first.
 
 use std::{
     ops::ControlFlow,
@@ -43,13 +43,15 @@ fn main() -> Result<()> {
         download(&file, Path::new(folder), percent)
     };
 
-    let words = get(ModelFile::WORDS)?;
+    let other = settings.iter().find(|setting| setting.ends_with(".gguf"));
+    let words = other.map_or_else(|| get(ModelFile::WORDS), |other| Ok(other.into()))?;
     let (company, mut turns) = if has("alone") {
         (Company::Alone { voice: get(ModelFile::VOICE)? }, Turns::one_person(SourceId(0)))
     } else {
         (Company::Several { speakers: get(ModelFile::SPEAKERS)? }, Turns::new(SourceId(0)))
     };
-    let settings = Settings { words, delay, language: language.map(Into::into), terms: Vec::new(), company };
+    let settings =
+        Settings { words, delay, spoken: language.into_iter().map(Into::into).collect(), terms: Vec::new(), company };
 
     let start = Instant::now();
     let start_of_sound = Beginning { audio: 0, words_heard: 0, words: 0 };
