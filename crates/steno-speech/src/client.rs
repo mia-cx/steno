@@ -1,8 +1,8 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{self, Write},
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -105,12 +105,33 @@ pub struct Client {
     sounds: Sounds,
 }
 
+/// Keeps a model ready for whoever holds this. Others can want the same one, and it leaves memory with the last of them.
+#[must_use]
+pub struct Ready {
+    model: PathBuf,
+    number: u64,
+    inbox: Sender<Inbox>,
+}
+
+impl Ready {
+    pub fn model(&self) -> &Path {
+        &self.model
+    }
+}
+
+impl Drop for Ready {
+    fn drop(&mut self) {
+        let _ = self.inbox.send(Inbox::Unload(std::mem::take(&mut self.model), self.number));
+    }
+}
+
 /// The sound of every stream. The caller adds to it directly, so that nothing piles up while the client is busy.
 type Sounds = Arc<Mutex<HashMap<JobId, Sound>>>;
 
 enum Inbox {
-    Load(PathBuf),
-    Unload(PathBuf),
+    /// Each has the number of who wants it.
+    Load(PathBuf, u64),
+    Unload(PathBuf, u64),
     Listen {
         job: JobId,
         source: SourceId,
@@ -164,13 +185,13 @@ impl Client {
         Self { inbox, jobs: AtomicU64::new(0), sounds }
     }
 
-    /// Gets a model ready before it is needed, and keeps it ready.
-    pub fn load(&self, model: PathBuf) {
-        self.send(Inbox::Load(model));
-    }
-
-    pub fn unload(&self, model: PathBuf) {
-        self.send(Inbox::Unload(model));
+    /// Gets a model ready before it is needed, and keeps it ready as long as somebody holds what this gives. Streams and
+    /// recordings also work without it, and then start later. [`Event::Loaded`] comes every time, also when it was ready
+    /// already.
+    pub fn load(&self, model: PathBuf) -> Ready {
+        let JobId(number) = self.new_job();
+        self.send(Inbox::Load(model.clone(), number));
+        Ready { model, number, inbox: self.inbox.clone() }
     }
 
     /// Listens to a Source. The words begin at `from`, and so does the audio that follows. When an earlier stream of the
@@ -290,6 +311,8 @@ struct Supervisor<O, E> {
 
 #[derive(Default)]
 struct Loading {
+    /// The numbers of everybody who wants it.
+    wanted_by: BTreeSet<u64>,
     /// Since when this helper loads it, if it isn't ready yet.
     since: Option<Instant>,
     crashes: u32,
@@ -463,19 +486,33 @@ impl<O: FnMut(JobId, SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Eve
         lost.into_iter().for_each(|(job, reason)| self.fail(job, reason));
     }
 
+    fn tell(&self, message: ToHelper) {
+        if let Some(connection) = &self.connection {
+            connection.send(message);
+        }
+    }
+
     fn hear_app(&mut self, message: Inbox) {
         match message {
-            Inbox::Load(model) => {
-                if let Some(connection) = &self.connection {
-                    connection.send(ToHelper::Load(model.clone()));
+            Inbox::Load(path, number) => {
+                if let Some(model) = self.models.get_mut(&path) {
+                    model.wanted_by.insert(number);
+                    if model.since.is_none() {
+                        (self.events)(Event::Loaded(path));
+                    }
+                    return;
                 }
-                self.models.insert(model, Loading { since: Some(Instant::now()), crashes: 0 });
+                let (wanted_by, since) = (BTreeSet::from([number]), Some(Instant::now()));
+                self.tell(ToHelper::Load(path.clone()));
+                self.models.insert(path, Loading { wanted_by, since, crashes: 0 });
             }
-            Inbox::Unload(model) => {
-                if let Some(connection) = &self.connection {
-                    connection.send(ToHelper::Unload(model.clone()));
+            Inbox::Unload(path, number) => {
+                // One that failed isn't in here any more, and somebody can have tried it again since.
+                let Some(model) = self.models.get_mut(&path) else { return };
+                if model.wanted_by.remove(&number) && model.wanted_by.is_empty() {
+                    self.models.remove(&path);
+                    self.tell(ToHelper::Unload(path));
                 }
-                self.models.remove(&model);
             }
             Inbox::Listen { job, source, settings, from, earliest } => {
                 self.streams.insert(job, Live::new(source, settings, from, earliest));
@@ -504,8 +541,11 @@ impl<O: FnMut(JobId, SourceId, Range<u64>) -> io::Result<Vec<f32>>, E: FnMut(Eve
         let event = match message {
             FromHelper::Loading(model) => Event::Loading(model),
             FromHelper::Loaded(path) => {
-                let Some(model) = self.models.get_mut(&path) else { return };
-                *model = Loading::default();
+                let Some(model) = self.models.get_mut(&path) else {
+                    // Nobody wants it any more, and the helper was still loading when it heard that.
+                    return self.tell(ToHelper::Unload(path));
+                };
+                (model.since, model.crashes) = (None, 0);
                 self.crashes = 0;
                 Event::Loaded(path)
             }

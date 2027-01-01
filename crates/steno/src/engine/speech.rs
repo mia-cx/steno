@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, mpsc::Sender},
 };
 use steno_core::{talk::Id, transcript::SourceId};
-use steno_speech::{Client, Company, Delay, Event, Helper, JobId, ModelFile, Settings, Words};
+use steno_speech::{Client, Company, Delay, Event, Helper, JobId, ModelFile, Ready, Settings, Words};
 
 /// Talk only has the microphone. A Call that runs at the same time numbers its Sources from 0.
 const MICROPHONE: SourceId = SourceId(u32::MAX);
@@ -25,7 +25,7 @@ pub struct Speech {
     /// Calls use it too, because one helper has the models for both.
     pub client: Arc<Client>,
     /// What is in memory for Talk.
-    loaded: Option<PathBuf>,
+    loaded: Option<Ready>,
     live: HashMap<Id, JobId>,
     pieces: HashMap<JobId, (Id, usize)>,
 }
@@ -48,15 +48,11 @@ impl Speech {
     }
 
     pub fn load(&mut self, model: &Path) {
-        if self.loaded.as_deref() != Some(model) {
-            self.unload();
-        }
-        self.loaded = Some(model.into());
-        self.client.load(model.into());
+        self.loaded = Some(self.client.load(model.into()));
     }
 
     pub fn unload(&mut self) {
-        self.loaded.take().into_iter().for_each(|model| self.client.unload(model));
+        self.loaded = None;
     }
 
     pub fn listen(&mut self, id: Id, model: &Path, from: u64) {
@@ -102,7 +98,9 @@ impl Speech {
     pub fn input(&mut self, event: Event) -> Vec<Input> {
         match event {
             // Calls load theirs, and the one of before can still come.
-            Event::Loaded(model) | Event::LoadFailed { model, .. } if self.loaded.as_ref() != Some(&model) => {
+            Event::Loaded(model) | Event::LoadFailed { model, .. }
+                if self.loaded.as_ref().map(Ready::model) != Some(&model) =>
+            {
                 Vec::new()
             }
             Event::Loading(_) => Vec::new(),
