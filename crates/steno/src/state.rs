@@ -223,6 +223,8 @@ pub enum Now {
 pub enum Switch {
     Mode(Mode),
     LaunchAtLogin,
+    /// The menu bar has an icon for each Mode that is on, instead of one for all.
+    IconForEachMode,
     /// The owner's agents may read Calls and add documents, with the key in [`State::agent_key`].
     Agents,
     CleanUp,
@@ -579,7 +581,7 @@ impl State {
         !self.mode_lacks_permission(mode)
     }
 
-    fn mode_lacks_permission(&self, mode: Mode) -> bool {
+    pub fn mode_lacks_permission(&self, mode: Mode) -> bool {
         !mode.needs().iter().all(|permission| self.granted.contains(permission))
     }
 
@@ -596,6 +598,13 @@ impl State {
         // Home says what is wrong with the store.
         let can_keep = self.trouble.is_none_or(|trouble| trouble == Trouble::DiskFull);
         can_keep && self.status(Mode::Call) == "Not Recording"
+    }
+
+    /// Whether a Mode that is on does its work, or could at once.
+    pub fn works(&self, mode: Mode) -> bool {
+        let is_ready = matches!(self.modes.get(&mode), Some(Now::Ready | Now::Busy));
+        let is_blocked = self.mode_lacks_permission(mode) || mode == Mode::Talk && self.is_shortcut_taken;
+        mode == Mode::Call && self.in_call() || is_ready && !is_blocked
     }
 
     /// What a Mode is doing, in the words of the menu and the Settings page.

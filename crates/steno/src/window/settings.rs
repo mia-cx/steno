@@ -36,7 +36,13 @@ impl Main {
             None => "",
         };
         let mut sections = vec![
-            look.section("General", [self.switch("Launch automatically at login", "", Switch::LaunchAtLogin, cx)]),
+            look.section(
+                "General",
+                [
+                    self.switch("Launch automatically at login", "", Switch::LaunchAtLogin, cx),
+                    self.switch("Show an icon for each Mode in the menu bar", "", Switch::IconForEachMode, cx),
+                ],
+            ),
             look.section("Modes", modes),
             look.section(
                 "Talk",

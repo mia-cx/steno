@@ -1408,6 +1408,15 @@ fn call_entry(desk: &Desk, title: &str) -> (steno_store::CallId, Option<Entry>) 
 }
 
 #[test]
+fn the_choice_of_the_icons_is_off_at_first_and_stays_after_a_restart() {
+    let mut desk = Desk::new();
+    assert!(!desk.state().is_on(Switch::IconForEachMode));
+    desk.act(Action::Set(Switch::IconForEachMode, true));
+    desk.restart();
+    assert!(desk.state().is_on(Switch::IconForEachMode));
+}
+
+#[test]
 fn agents_get_in_with_the_key_of_now_and_by_the_rules_for_cloud_models() {
     let mut desk = Desk::new();
     let told = |desk: &Desk| desk.world().agent_settings.clone().unwrap();
