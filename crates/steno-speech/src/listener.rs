@@ -169,17 +169,22 @@ impl Listener {
     /// Gives the words that were still waiting, and forgets the words before now. Do this in a silence.
     pub fn start_afresh(&mut self) -> Result<Heard> {
         let mut heard = Found::default();
-        self.end_words(&mut heard)?;
+        self.hear_rest(&mut heard)?;
+        self.words_afresh(&mut heard)?;
         Ok(self.report(heard))
     }
 
     /// Gives everything up to the end of the audio.
     pub fn finish(mut self) -> Result<Heard> {
         let mut heard = Found::default();
-        self.end_words(&mut heard)?;
+        self.hear_rest(&mut heard)?;
         if let Models::Several(speakers) = &mut self.company {
-            heard.activity.extend(speakers.finish()?);
+            // The voices of the last second only come now, and a model that gets pieces needs them.
+            let last = speakers.finish()?;
+            self.hear_voices(last.iter().map(|voice| (voice.start, voice.end)));
+            heard.activity.extend(last);
         }
+        self.words_afresh(&mut heard)?;
         Ok(self.report(heard))
     }
 
@@ -212,12 +217,7 @@ impl Listener {
                 }
             }
         }
-        for (start, end) in voices {
-            match &mut self.words {
-                Ears::Live(_) => self.attention.hear_voice(start, end),
-                Ears::Pieces(pieces) => pieces.hear_voice(start, end),
-            }
-        }
+        self.hear_voices(voices);
         let words = match &mut self.words {
             Ears::Live(words) => self.attention.is_deaf(now).map(|from| words.wake(from)).transpose()?,
             Ears::Pieces(pieces) => {
@@ -227,6 +227,15 @@ impl Listener {
         };
         self.add(words.unwrap_or_default(), heard);
         if is_pause { self.words_afresh(heard) } else { Ok(()) }
+    }
+
+    fn hear_voices(&mut self, voices: impl IntoIterator<Item = (u64, u64)>) {
+        for (start, end) in voices {
+            match &mut self.words {
+                Ears::Live(_) => self.attention.hear_voice(start, end),
+                Ears::Pieces(pieces) => pieces.hear_voice(start, end),
+            }
+        }
     }
 
     fn add(&mut self, words: Vec<Words>, heard: &mut Found) {
@@ -240,22 +249,15 @@ impl Listener {
         heard.words.extend(words);
     }
 
-    fn end_words(&mut self, heard: &mut Found) -> Result<()> {
+    fn hear_rest(&mut self, heard: &mut Found) -> Result<()> {
         let rest = std::mem::take(&mut self.waiting);
-        self.step(&rest, self.heard - rest.len() as u64, heard)?;
-        self.words_afresh(heard)
+        self.step(&rest, self.heard - rest.len() as u64, heard)
     }
 
     fn words_afresh(&mut self, heard: &mut Found) -> Result<()> {
         let words = match &mut self.words {
             Ears::Live(words) => words.start_afresh()?,
-            Ears::Pieces(pieces) => {
-                if matches!(self.company, Models::Several(_)) {
-                    // The last second has no voices yet.
-                    pieces.hear_voice(pieces.began(), self.heard);
-                }
-                pieces.end(self.heard)?
-            }
+            Ears::Pieces(pieces) => pieces.end(self.heard)?,
         };
         self.add(words, heard);
         if let Models::Alone(voice, pauses) = &mut self.company {
