@@ -46,3 +46,54 @@ The most that each part took at one moment, with everything running.
 - macOS reported no shortage of memory at any moment.
 - The window of Steno isn't in here, and Talk didn't dictate meanwhile. It uses the same speech helper.
 - On a Mac with less than 16 GB, the Notes wait until the Call is over. That wasn't measured.
+
+## The text in the window
+
+Measured on 1 January 2027 on the same Mac, for [issue 127](https://github.com/mia-cx/steno/issues/127). Tab reads the text around the field from a picture of its window. The 20 windows are made up, in English and Dutch: a message, a mail, an issue or an advertisement with its answer, older lines above it, and a sidebar. They are in [`tab-window/windows.json`](tab-window/windows.json).
+
+**With 1,000 letters from around the field, Tab saves 38.6 keys in 100 there, and 13.1 without them.** It helped in all 20 windows. The range of chance is +20 to +32. That is Tab's own code: `evaluate windows` in [`training-on-the-mac`](training-on-the-mac). The answers repeat names and words from the window on purpose, so real writing will gain less, and nothing at all where nobody answers anything.
+
+How much of the window, and which part? These rows come from a simpler script with the same prompt and model, but without the word model and the names, so they only compare with each other.
+
+| What the model gets of the window | Keys saved | Next word right | Time to read it |
+| --- | ---: | ---: | ---: |
+| Nothing | 12.1% | 16.7% | |
+| The nearest 500 letters | 35.2% | 36.0% | 0.4 s |
+| **The nearest 1,000, as Tab has it** | **35.8%** | **37.2%** | **0.5 to 0.7 s** |
+| The nearest 2,000 | 36.3% | 37.9% | 1.4 s |
+| The nearest 4,000 | 37.1% | 38.7% | 2.7 s |
+| The first 1,000 from the top | 13.4% | 17.7% | |
+| The first 4,000 from the top, as StenoTab cut it | 13.2% | 16.7% | |
+| The nearest 1,000, at the start of the prompt | 36.0% | 37.2% | |
+
+- **Which text counts more than how much.** What stands right above the field is nearly all of the gain. Text beside the field, such as a list of conversations, comes last.
+- **It stands right before the owner's text.** At the start of the prompt it helps as much, but then the model has to read everything again after each look.
+- **The model reads it in a pause** of 0.7 seconds. While somebody types on, they get suggestions without it.
+- **No suggestion gets slower.** Through the whole Engine, with a picture that takes half a second:
+
+| From the last letter to the grey text | Without a window | With one |
+| --- | ---: | ---: |
+| The first, a second after the cursor came: 9 of 10 within | 76 ms | 79 ms |
+| The first, typing at once: 9 of 10 within | 71 ms | 73 ms |
+| The next ones: half within | 65 to 67 ms | 62 to 64 ms |
+| The next ones: 9 of 10 within | 74 to 76 ms | 76 to 77 ms |
+| The slowest of each field: 9 of 10 within | 98 to 102 ms | 102 to 104 ms |
+
+- Who types on just while the model reads the new text waits for the rest of that, at most the time in the table above, and once for each look.
+- **It looks again** at the first letter after three seconds of rest, when the last look is 30 seconds old, or when the field was sent. So the model reads for at most half a second in 30.
+
+### Reading the picture
+
+Apple's text recognition has a fast and an accurate way. Tab uses the fast one.
+
+| | Fast | Accurate |
+| --- | ---: | ---: |
+| One window | 30 ms | 170 ms |
+| The first one after a new version of Steno | 30 ms | 8 to 42 s |
+| Words right on a Retina screen, 13 points | 98 to 99% | 100% |
+| Worked, with 3 GB free on the disk | always | mostly not |
+
+- The accurate way runs on the Neural Engine. macOS prepares it for every program and keeps the result in a cache. Here it often failed right after it had worked. The full disk is the likely reason, because macOS clears its caches then, but that isn't proven.
+- The fast way knows English, German, French, Spanish, Italian and Portuguese, and reads Dutch well. When all of them are asked for, accents come out right in two of three words, instead of one of three. It can't read other alphabets, such as Greek, Russian or Japanese.
+- Small, grey and white-on-dark text is read as well as black on white. On a screen without Retina it reads 82% at 13 points, and 97% when the picture is made twice as large, so Tab asks for that. At 11 points it is 69% there.
+- Taking the picture itself wasn't measured, because no test takes one of a real window.

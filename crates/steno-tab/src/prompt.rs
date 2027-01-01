@@ -90,6 +90,7 @@ impl Default for PromptSettings {
 #[derive(Debug, Clone, Default)]
 pub struct Context<'a> {
     pub place: Place,
+    /// From [`around`](crate::around).
     pub screen: &'a str,
     pub clipboard: &'a str,
     /// From [`recent`](crate::recent).
@@ -119,7 +120,7 @@ pub fn prompt(settings: &PromptSettings, context: &Context, before: &str, after:
         section(settings.recent, RECENT, &examples(&context.recent)),
         section(true, ABOUT_ME, head(&settings.about_me, 2_000)),
         Some(PERSPECTIVE.into()),
-        section(settings.screen, SCREEN, head(context.screen, 4_000)),
+        section(settings.screen, SCREEN, context.screen),
         section(settings.clipboard, CLIPBOARD, head(context.clipboard, 2_000)),
         Some(BOUNDARY.into()),
         Some(writing),

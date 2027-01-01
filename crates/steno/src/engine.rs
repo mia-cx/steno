@@ -448,6 +448,9 @@ impl<W: World> Engine<W> {
                 if matches!(permissions.app_sound, AppSound::Allowed | AppSound::Unknown) {
                     granted.insert(Permission::AppSound);
                 }
+                if permissions.screen {
+                    granted.insert(Permission::Screen);
+                }
                 if permissions.control != Control::Nowhere {
                     granted.insert(Permission::Apps);
                 }
@@ -965,7 +968,10 @@ impl<W: World> Engine<W> {
                 Ok(()) => self.state.trouble = None,
                 Err(error) => self.store_failed(&error),
             },
-            Action::Allow(permission) => self.world.ask_for(*permission),
+            Action::Allow(permission) => {
+                self.state.needs_new_start |= *permission == Permission::Screen;
+                self.world.ask_for(*permission);
+            }
             Action::Export(file, password) => {
                 let (file, password) = (file.clone(), password.clone());
                 self.state.export = Some(Export::Running);

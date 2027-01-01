@@ -22,6 +22,7 @@ mod notices;
 pub mod pdf;
 pub mod permissions;
 mod record;
+mod screen;
 mod shortcuts;
 mod sound;
 mod suggestion;
@@ -42,6 +43,7 @@ pub use key::{HoldKey, Shortcut};
 pub use keys::{paste_events, printed};
 pub use notices::FieldWatch;
 pub use record::{OnRecorded, Owner, Recorded, Recording, WrongKey};
+pub use screen::Line;
 pub use shortcuts::{Press, Shortcuts};
 pub use suggestion::{Suggestion, Taken};
 

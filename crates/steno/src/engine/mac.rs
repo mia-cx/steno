@@ -591,6 +591,8 @@ impl World for Mac {
                 permissions::ask_for_app_sound();
             }
             Permission::AppSound => Pane::AppSound.open(),
+            Permission::Screen if permissions::ask_for_screen() => {}
+            Permission::Screen => Pane::Screen.open(),
             _ => Pane::Control.open(),
         }
     }

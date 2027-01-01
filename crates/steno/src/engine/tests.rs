@@ -1673,7 +1673,7 @@ fn a_choice_that_isnt_there_stops_nothing() {
 fn allowed() -> Permissions {
     use steno_mac::permissions::{AppSound, Control, Microphone};
     let (microphone, app_sound, control) = (Microphone::Allowed, AppSound::Allowed, Control::Everywhere);
-    Permissions { microphone, app_sound, control, is_quiet: true }
+    Permissions { microphone, app_sound, screen: true, control, is_quiet: true }
 }
 
 #[test]
@@ -1768,6 +1768,25 @@ fn whatever_the_key_meant_is_said_at_once() {
     assert_eq!(desk.world().known_keys, [true, false]);
 }
 
+/// Tab works without it, and a Call never needs it. macOS only tells a new start of Steno that the owner allowed it.
+#[test]
+fn tab_reads_windows_once_macos_allows_it() {
+    let mut desk = Desk::new();
+    let reads = |desk: &Desk| desk.world().tab_settings.as_ref().expect("Tab runs").rules.reads_windows;
+    desk.send(Input::Permissions(Permissions { screen: false, ..allowed() }));
+    desk.act(Action::Set(Switch::Mode(Mode::Tab), true));
+    assert!(!reads(&desk) && !desk.state().needs_new_start && !desk.state().lacks_permission());
+    assert!([Mode::Tab, Mode::Call].iter().all(|mode| desk.state().may_work(*mode)));
+    desk.act(Action::Allow(Permission::Screen));
+    assert!(desk.state().needs_new_start && desk.world().asked_for == [Permission::Screen]);
+
+    desk.restart();
+    desk.send(Input::Permissions(allowed()));
+    assert!(reads(&desk) && !desk.state().needs_new_start);
+    desk.act(Action::Set(Switch::Read(crate::state::Context::Screen), false));
+    assert!(!reads(&desk));
+}
+
 #[test]
 fn tab_gets_its_model_and_says_what_it_does() {
     use steno_mac::permissions::{AppSound, Control, Microphone, Permissions};
@@ -1777,7 +1796,7 @@ fn tab_gets_its_model_and_says_what_it_does() {
     let model = |desk: &Desk| desk.world().tab_settings.as_ref().expect("Tab runs").model.clone();
     for is_quiet in [false, true] {
         let (microphone, app_sound, control) = (Microphone::Allowed, AppSound::Allowed, Control::Everywhere);
-        let now = Permissions { microphone, app_sound, control, is_quiet };
+        let now = Permissions { microphone, app_sound, screen: false, control, is_quiet };
         desk.send(Input::Permissions(now));
         assert_eq!(desk.state().granted.contains(&Permission::QuietMac), is_quiet);
     }

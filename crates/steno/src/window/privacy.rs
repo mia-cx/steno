@@ -2,7 +2,7 @@
 use super::Main;
 use crate::{
     look::{BODY, choice, field, push, toggle},
-    state::{Action, Context as Read, Detail, Export, Kept, Mode, Switch},
+    state::{Action, Context as Read, Detail, Export, Kept, Mode, Permission, Switch},
 };
 use gpui_kit::{
     component::{
@@ -35,8 +35,14 @@ impl Main {
         } else {
             ""
         };
+        let screen = if state.granted.contains(&Permission::Screen) {
+            "Read on this Mac, and never saved"
+        } else {
+            "macOS has to allow it first, in Setup"
+        };
         let read = [
             (Read::Place, "Where I'm typing", "App, website and kind of text field"),
+            (Read::Screen, "Text in the window I'm typing in", screen),
             (Read::Clipboard, "Clipboard", clipboard),
             (Read::Recent, "What I wrote recently", ""),
         ];

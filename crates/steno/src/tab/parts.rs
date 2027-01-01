@@ -1,7 +1,7 @@
 //! Everything outside the Engine of Tab: the field with the cursor, the grey text, the model and the owner's keys.
 use crate::engine::word_lists;
 use crate::models::Job;
-use crate::state::{AppRule, AppSwitch, Context, Mode, Now, State, Switch};
+use crate::state::{AppRule, AppSwitch, Context, Mode, Now, Permission, State, Switch};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -24,6 +24,9 @@ pub trait Parts {
     fn follow(&mut self, rules: Option<Rules>) -> u64;
     /// Gives [`Input::Seen`](super::Input::Seen) once more, with this number or a higher one.
     fn look(&mut self) -> u64;
+    /// Takes a picture of the window with the cursor, and gives [`Input::Window`](super::Input::Window) with its text. Nothing
+    /// comes for a password field, or in an app where Tab may not be.
+    fn look_around(&mut self);
     /// Shows this behind the cursor, or nothing. Then the keys that take it belong to their apps again. Their presses come
     /// with this number.
     fn show(&mut self, text: Option<(String, Box<Around>)>, number: u64);
@@ -108,6 +111,8 @@ pub enum What<P = Destination> {
 pub struct Rules {
     pub others: bool,
     pub apps: BTreeMap<String, bool>,
+    /// Whether it may read what is around the field in those.
+    pub reads_windows: bool,
 }
 
 impl Rules {
@@ -138,6 +143,8 @@ impl Settings {
     pub fn of(state: &State, models: &Path) -> Self {
         let set = |app: &AppRule| Some((app.id.clone(), *app.set.get(&AppSwitch::Suggest)?));
         let reads = |what| state.is_on(Switch::Read(what));
+        // The model is always on this Mac, see `servers`, so the text never leaves it.
+        let reads_windows = reads(Context::Screen) && state.granted.contains(&Permission::Screen);
         Self {
             is_on: state.is_on(Switch::Mode(Mode::Tab)) && state.may_work(Mode::Tab),
             model: state.ready(Job::Tab).map(|package| package.path(models)),
@@ -145,14 +152,14 @@ impl Settings {
             rules: Rules {
                 others: state.is_on(Switch::OtherApps(AppSwitch::Suggest)),
                 apps: state.apps.iter().filter_map(set).collect(),
+                reads_windows,
             },
             prompt: PromptSettings {
                 place: reads(Context::Place),
                 clipboard: reads(Context::Clipboard),
                 recent: reads(Context::Recent),
+                screen: reads_windows,
                 about_me: state.about_me.clone(),
-                // Nothing gives Tab these yet, so the window has no switches for them.
-                screen: false,
             },
             learns_suggestions: state.is_on(Switch::LearnSuggestions),
             learns_typing: state.is_on(Switch::LearnTyping),

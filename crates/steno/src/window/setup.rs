@@ -20,6 +20,7 @@ impl Permission {
             Self::Apps => "Write in other apps",
             Self::Microphone => "Microphone",
             Self::AppSound => "Record an app's sound",
+            Self::Screen => "See the window I'm typing in",
             Self::QuietMac => "macOS text suggestions",
         }
     }
@@ -29,6 +30,7 @@ impl Permission {
             Self::Apps => "For Talk and Tab",
             Self::Microphone => "For Talk and Call",
             Self::AppSound => "For Call",
+            Self::Screen => "For Tab, so it knows what I'm answering",
             Self::QuietMac => "They get in the way of Tab",
         }
     }
@@ -38,6 +40,7 @@ impl Permission {
             Self::Apps => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
             Self::Microphone => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
             Self::AppSound => "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
+            Self::Screen => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
             Self::QuietMac => KEYBOARD,
         }
     }
@@ -49,10 +52,10 @@ impl Main {
         let state = self.state(cx);
         let has = |mode| !state.later.contains(&mode);
         // Only what the Modes in this version need.
-        let needed = [Microphone, Apps, AppSound, QuietMac].into_iter().filter(|permission| match permission {
+        let needed = [Microphone, Apps, AppSound, Screen, QuietMac].into_iter().filter(|permission| match permission {
             Microphone | Apps => true,
             AppSound => has(Mode::Call),
-            QuietMac => has(Mode::Tab),
+            Screen | QuietMac => has(Mode::Tab),
         });
         // Everything else is of no use without the first one.
         let jobs = [Job::TalkSpeech, Job::CallVoices, Job::CallNotes, Job::Tab];
@@ -139,11 +142,18 @@ impl Main {
         } else {
             ("exclamationmark.circle.fill", look.secondary)
         };
+        // Nobody can end a Call with this by accident.
+        let needs_new_start = self.state(cx).needs_new_start && !granted;
+        let can_restart = needs_new_start && permission == Permission::Screen && !self.state(cx).in_call();
+        let restart = can_restart.then(|| {
+            push("open again", "Reopen Steno").primary().on_click(|_, _, cx| crate::open_again(cx)).into_any_element()
+        });
         let (yes, no, ask) = match permission {
             // Only the owner changes the settings of their Mac.
             Permission::QuietMac => ("Turned off", "Turned on", None),
             // macOS 27.3 has no pop-up for this one, so the owner adds Steno to a list.
             Permission::Apps => ("Allowed", "Not allowed", None),
+            Permission::Screen if needs_new_start => ("Allowed", "Once it's allowed, Steno has to open again", None),
             _ => ("Allowed", "Not allowed", Some("Allow")),
         };
         let title = permission.title();
@@ -179,6 +189,7 @@ impl Main {
                     ),
             )
             .children(ask)
+            .children(restart)
             .child(open)
             .into_any_element()
     }

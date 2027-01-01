@@ -92,6 +92,8 @@ pub struct Tab {
     pub words: WordModel,
     /// The owner's own names and corrections. Every suggestion follows them.
     pub lists: WordLists,
+    /// Names around the field, from [`names`](crate::names). They finish a half-typed one too.
+    pub names: Vec<String>,
     /// Set this when the system gives Steno no keys in this app. Reads then tell what was typed, and [`Tab::key`]
     /// isn't needed.
     pub reads_only: bool,
@@ -509,7 +511,8 @@ impl Tab {
         let is_open = !focus.field.after.starts_with(char::is_alphanumeric);
         let own = || {
             let text = self.words.complete(&before, &focus.place, now);
-            text.or_else(|| self.words.finish_name(&before, self.lists.terms()))
+            let names = || self.lists.terms().chain(self.names.iter().map(String::as_str));
+            text.or_else(|| self.words.finish_name(&before, names()))
         };
         let own = is_open.then(own).flatten().map(|text| self.lists.correct_ahead(&before, &text, true));
         if let Some(text) = own.filter(|text| !text.is_empty()) {

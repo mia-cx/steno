@@ -8,7 +8,7 @@ use std::sync::{
     PoisonError, RwLock, RwLockReadGuard,
     atomic::{AtomicU64, Ordering},
 };
-use steno_mac::{App, Around, Refusal};
+use steno_mac::{App, Around, Line, Refusal};
 use steno_tab::{Field, Focus, Place, Role, field_kind};
 
 /// Where macOS itself asks for passwords. No rule lets Tab in there.
@@ -25,6 +25,10 @@ pub trait Fields: Send + Sync + 'static {
     fn app_of(&self, field: &Self::Field) -> App;
     /// The text at the cursor. An error when it is a password field, right before its text is read and right after.
     fn read(&self, field: &mut Self::Field) -> Result<Around, Refusal>;
+    /// Tells this field from every other one, as in [`Around::field`].
+    fn name(&self, field: &Self::Field) -> String;
+    /// The text in the window around it, from a picture.
+    fn read_window(&self, field: &Self::Field) -> Result<Vec<Line>, Refusal>;
 }
 
 pub struct Eyes<F> {
@@ -78,6 +82,23 @@ impl<F: Fields> Eyes<F> {
             _ => What::Elsewhere,
         };
         self.is_current(number).then_some(Seen { number, app, what })
+    }
+
+    /// The text in the window around the field with the cursor, and the name of that field. A password field, an app where Tab
+    /// is off and Steno itself get no picture. That is asked again after the picture, because it can all change meanwhile.
+    pub fn look_around(&self) -> Option<(String, Vec<Line>)> {
+        let number = self.count.load(Ordering::SeqCst);
+        let may_read =
+            |app: &str| self.gate().rules.as_ref().is_some_and(|rules| rules.reads_windows) && self.may_see(app);
+        let field = || {
+            let app = self.fields.front().filter(|app| may_read(&app.id))?;
+            let field = self.fields.find().ok()?;
+            let is_allowed = self.fields.app_of(&field).id == app.id && self.is_current(number) && may_read(&app.id);
+            is_allowed.then(|| ((app.id, self.fields.name(&field)), field))
+        };
+        let (place, before) = field()?;
+        let lines = self.fields.read_window(&before).ok()?;
+        field().filter(|(now, _)| *now == place).map(|_| (place.1, lines))
     }
 
     /// Whether a look with this number still goes by the rules of now.

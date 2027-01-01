@@ -58,6 +58,7 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The pill for Talk
 - The menu says why nothing comes: no permission, no model, little memory, a Call that needs it, or StenoTab that still runs.
 - What Tab learned is private, so the window only shows how many texts that are, with a button to delete them. That asks first, because it can't be undone.
 - The words that Tab learned show after a click on Show Words, 60 at a time. The ones that save the most letters come first, and the search finds the rest. Each can be deleted, with Undo.
+- Setup asks for a look at the window as a permission of its own, and Tab works without it. macOS gives it only to a new start of Steno, so after the click the row says that, with a button that does it.
 - macOS can write grey text of its own at the same place. Setup says whether that is on, and only the owner turns it off.
 - When there is writing from StenoTab, Setup offers to bring it over: one row, one button, and in the same line how far it is or why nothing came. Without it there is no row.
 

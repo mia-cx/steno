@@ -37,6 +37,9 @@ struct Saved {
     /// Whether this was saved by a version that has Calls. An older one has them neither on nor off.
     #[serde(default)]
     knows_calls: bool,
+    /// The same for the text in the window around a field, which is on until the owner turns it off.
+    #[serde(default)]
+    knows_screen: bool,
     /// How many days to keep what Tab learned from. Before Tab came, this was the place for it.
     #[serde(skip_serializing)]
     keep_writing: Option<u16>,
@@ -69,6 +72,7 @@ impl Default for Saved {
             Switch::OtherApps(AppSwitch::Suggest),
             Switch::OtherApps(AppSwitch::CleanUp),
             Switch::Read(Context::Place),
+            Switch::Read(Context::Screen),
             Switch::Read(Context::Recent),
         ];
         Self {
@@ -87,6 +91,7 @@ impl Default for Saved {
             agent_key: None,
             removed_words: BTreeMap::new(),
             knows_calls: false,
+            knows_screen: false,
             keep_writing: None,
         }
     }
@@ -110,6 +115,9 @@ pub fn load(state: &mut State, store: Option<&Store>) -> Result<()> {
         if !state.chosen.is_empty() {
             state.chosen.extend(models::pick(state.memory).into_iter().filter(|(job, _)| is_for_calls(job)));
         }
+    }
+    if !saved.knows_screen {
+        state.on.insert(Switch::Read(Context::Screen));
     }
     let mut keep = store.map(Store::keep).transpose()?.unwrap_or_default();
     if let (Some(days), Some(store)) = (saved.keep_writing, store) {
@@ -149,6 +157,7 @@ pub fn save(state: &State, store: &Store) -> Result<()> {
         agent_key: state.agent_key.clone(),
         removed_words: state.removed_words.clone(),
         knows_calls: true,
+        knows_screen: true,
         keep_writing: None,
     };
     store.set_setting(NAME, &saved)?;
@@ -239,6 +248,23 @@ mod tests {
             // Under the old name, the first versions would open nothing at all because of it.
             assert_eq!((kept["hold_to_talk"].as_str(), kept.get("talk_key")), (Some(key), None));
         }
+    }
+
+    /// Whoever had Steno before there was a switch for it gets it turned on, once.
+    #[test]
+    fn tab_reads_the_window_until_the_owner_turns_that_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("store"), &Keys::new(folder.path().join("keys"))).unwrap();
+        let switch = Switch::Read(Context::Screen);
+        let older = OLDER.replace(r#"{"Read":"Screen"},"#, "");
+        store.set_setting(NAME, &serde_json::from_str::<serde_json::Value>(&older).unwrap()).unwrap();
+        let mut state = new_installation(16);
+        assert!(state.on.remove(&switch));
+        load(&mut state, Some(&store)).unwrap();
+        assert!(state.on.remove(&switch));
+        save(&state, &store).unwrap();
+        load(&mut state, Some(&store)).unwrap();
+        assert!(!state.on.contains(&switch));
     }
 
     #[test]
