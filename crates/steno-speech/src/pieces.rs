@@ -7,8 +7,9 @@ use crate::{RecordingModel, Result, Words, recording::quietest};
 const SECOND: u64 = SAMPLE_RATE as u64;
 /// A piece ends when nobody talked for this long,
 const PAUSE: u64 = SECOND * 7 / 10;
-/// or at the quietest moment, when that doesn't come for this long.
-const LONGEST: u64 = 15 * SECOND;
+/// or at the quietest moment, when that doesn't come for this long. Longer ones have fewer wrong words, and come later. The
+/// numbers are in `docs/research/speech-on-the-mac.md`.
+const LONGEST: u64 = 8 * SECOND;
 /// How much of the silence around a piece the model hears too.
 const EDGE: u64 = SECOND * 35 / 100;
 
@@ -60,7 +61,8 @@ impl Pieces {
         if let Some((first, last)) = self.voices.take().filter(|_| end - began > EDGE) {
             let from = first.saturating_sub(EDGE).max(began);
             let new = self.model.transcribe(&sound[(from - began) as usize..], &self.spoken, &self.terms, None)?;
-            let moved = |word: Token| Token { start: from + word.start, end: from + word.end, ..word };
+            let later = from + self.model.abilities.early;
+            let moved = |word: Token| Token { start: later + word.start, end: later + word.end, ..word };
             words.push(Words::Heard(new.into_iter().map(moved).collect()));
             self.voices = (last > end).then_some((end, last));
         }
@@ -97,10 +99,9 @@ mod tests {
         };
         assert_eq!(end(Some((10, 40)), 46), None, "somebody can still go on");
         assert_eq!(end(Some((10, 40)), 47), Some(at(40) + EDGE));
-        assert_eq!(end(Some((10, 159)), 159), None);
-        assert_eq!(end(Some((10, 160)), 160), Some(at(90) + SECOND / 20));
         // The silence before the first voice doesn't count.
-        assert_eq!((end(Some((60, 180)), 180), end(Some((40, 190)), 190)), (None, Some(at(90) + SECOND / 20)));
-        assert_eq!((end(None, 149), end(None, 150)), (None, Some(at(150) - EDGE)));
+        assert_eq!(end(Some((60, 139)), 139), None);
+        assert_eq!(end(Some((60, 140)), 140), Some(at(90) + SECOND / 20));
+        assert_eq!((end(None, 79), end(None, 80)), (None, Some(at(80) - EDGE)));
     }
 }

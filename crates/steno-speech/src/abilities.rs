@@ -19,6 +19,8 @@ pub(crate) struct Abilities {
     pub takes_terms: bool,
     /// Writes words where nobody talks, such as "Thank you.".
     pub imagines_words: bool,
+    /// How much earlier it times words than the models that listen live. Those are late, and `Turns` counts on that.
+    pub early: u64,
     /// The longest sound that it can take at once.
     pub longest: Option<u64>,
     listens: Option<Listens>,
@@ -50,6 +52,8 @@ const AGAIN: u32 = u32::from_le_bytes(*b"PKBS");
 const NEED_LANGUAGE: [&str; 2] = ["canary", "cohere_asr"];
 /// They give nothing for silence and for noise.
 const HONEST: [&str; 5] = ["parakeet", "gigaam", "canary", "cohere_v2", "qwen3_asr"];
+/// It gives a word 0.02 seconds after it began, and Nemotron 0.30.
+const EXACT: (&str, i64) = ("cohere_v2", 280);
 /// Families that lose words in longer sound and don't say so, and how many seconds they do take.
 const SHORT: [(&str, i64); 3] = [("canary", 40), ("moonshine", 30), ("moonshine_streaming", 30)];
 
@@ -64,6 +68,7 @@ impl Abilities {
             languages: told.languages,
             takes_terms: model.supports(Feature::Vocabulary),
             imagines_words: !HONEST.contains(&&*family),
+            early: if family == EXACT.0 { samples(EXACT.1) } else { 0 },
             longest: longest.map(samples),
             listens: [(AGAIN, Listens::Again), (ONCE, Listens::Once)]
                 .into_iter()
