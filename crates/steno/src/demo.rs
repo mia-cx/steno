@@ -14,7 +14,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use steno_core::call::Phase;
-use steno_mac::GlobeUse;
+use steno_mac::{GlobeUse, Owner, WrongKey};
 use steno_store::CallId;
 
 /// The words that Tab learned.
@@ -207,6 +207,15 @@ pub fn call_now() -> crate::calls::Now {
         muted_by: None,
         offers_mute: true,
     }
+}
+
+/// A row that takes a key gets one that another app has.
+pub fn taken() -> Record {
+    let key = "alt+Space".parse().expect("a shortcut");
+    std::rc::Rc::new(move |on_end| {
+        on_end(Some(Err(WrongKey::Taken(key, Owner::AnotherApp))));
+        Box::new(())
+    })
 }
 
 /// A new installation, while the speech model comes in.

@@ -1,9 +1,9 @@
 //! What each Mode does, where text models run, and what is on in which app.
-use super::Main;
+use super::{Main, key_row::KeyRow};
 use crate::{
     agents::command,
     look::{app_icon, choice, field, push, symbol, toggle},
-    state::{Action, AppRule, AppSwitch, Cloud, Mode, ModelTrouble, Server, Service, Switch, TalkKey},
+    state::{Action, AppRule, AppSwitch, Cloud, Mode, ModelTrouble, Server, Service, Steno, Switch},
 };
 use gpui_kit::{
     component::{Sizable, clipboard::Clipboard},
@@ -12,6 +12,11 @@ use gpui_kit::{
 
 /// The widths of the two columns with switches.
 const COLUMN: f32 = 84.;
+
+pub(super) fn talk_key(steno: &Steno, cx: &mut App) -> KeyRow {
+    let now = |steno: &Steno, cx: &App| steno.state.read(cx).talk_key;
+    KeyRow::new("Hold to talk", "Press it twice to talk without holding it", now, Action::SetTalkKey, steno.clone(), cx)
+}
 
 impl Main {
     pub(super) fn settings(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -33,7 +38,13 @@ impl Main {
         let mut sections = vec![
             look.section("General", [self.switch("Launch automatically at login", "", Switch::LaunchAtLogin, cx)]),
             look.section("Modes", modes),
-            look.section("Talk", [self.talk_key(cx), self.switch("Clean up what I say", model, Switch::CleanUp, cx)]),
+            look.section(
+                "Talk",
+                [
+                    self.talk_key.clone().into_any_element(),
+                    self.switch("Clean up what I say", model, Switch::CleanUp, cx),
+                ],
+            ),
         ];
         let (has_call, has_tab) = (!state.later.contains(&Mode::Call), !state.later.contains(&Mode::Tab));
         if has_call {
@@ -50,15 +61,6 @@ impl Main {
         }
         sections.push(self.apps(cx));
         self.sections(sections)
-    }
-
-    fn talk_key(&self, cx: &App) -> AnyElement {
-        let name = |key: TalkKey| if key == TalkKey::Globe { "🌐 (Fn)" } else { key.name() };
-        let options =
-            [TalkKey::Globe, TalkKey::OptionSpace].map(|key| (name(key).to_string(), Action::SetTalkKey(key)));
-        let title = "Hold to talk";
-        let choice = choice(title, name(self.state(cx).talk_key), &self.steno, options.into());
-        self.look.row(title, "Press it twice to talk without holding it", [choice]).into_any_element()
     }
 
     fn agents(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

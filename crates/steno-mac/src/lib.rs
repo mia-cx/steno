@@ -9,15 +9,19 @@ pub mod apple_model;
 mod ax;
 pub mod call;
 mod clipboard;
+mod event;
 mod field;
 mod ghost;
 mod globe;
+mod hold;
 mod insert;
+mod key;
 mod keys;
 pub mod microphone;
 mod notices;
 pub mod pdf;
 pub mod permissions;
+mod record;
 mod screen;
 mod shortcuts;
 mod sound;
@@ -31,13 +35,16 @@ pub use field::Hands;
 #[doc(hidden)]
 pub use field::stretch;
 pub use field::{App, Around, Caret, Destination, Refusal, Role, WebCursor, Writing};
-pub use globe::{Globe, GlobePress, GlobeUse};
+pub use globe::GlobeUse;
+pub use hold::HoldPress;
 pub use insert::{Insertion, Permit, Trace};
+pub use key::{HoldKey, Shortcut};
 #[doc(hidden)]
-pub use keys::paste_events;
+pub use keys::{paste_events, printed};
 pub use notices::FieldWatch;
+pub use record::{OnRecorded, Owner, Recorded, Recording, WrongKey};
 pub use screen::Line;
-pub use shortcuts::{Press, Shortcut, Shortcuts};
+pub use shortcuts::{Press, Shortcuts};
 pub use suggestion::{Suggestion, Taken};
 
 /// What went wrong in macOS. It never holds text, or the name of an app or a window.

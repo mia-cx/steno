@@ -35,7 +35,7 @@ use menu::Line;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSProcessInfo};
 use search::Search;
-use state::{Action, Shown, State, Steno, TalkKey};
+use state::{Action, Record, Shown, State, Steno};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -47,7 +47,7 @@ use std::{
     },
     time::Duration,
 };
-use steno_mac::{Globe, GlobePress, GlobeUse, Press, Shortcut, Shortcuts, permissions::Permissions};
+use steno_mac::{GlobeUse, HoldKey, HoldPress, Press, Shortcut, Shortcuts, permissions::Permissions};
 use steno_store::{CallId, PasswordStore, StenoTabKey};
 use window::{Main, Page};
 
@@ -248,7 +248,12 @@ fn demo(scene: &str, cx: &mut App) -> Steno {
     }
     let (answers, bar) = (state.clone(), shown.clone());
     let steno = Steno::new(state, shown, move |action, cx| demo::answer(&answers, &bar, action, cx));
-    steno.with(calls::Images::default(), Search::made_up(demo::calls::find))
+    let steno = steno.with(calls::Images::default(), Search::made_up(demo::calls::find));
+    if scene != "key-taken" {
+        return steno;
+    }
+    steno.send(Action::SetTalkKey("right-meta".parse().expect("a key")), cx);
+    steno.recording(demo::taken())
 }
 
 /// Joins the window with the Engine, which runs on a thread of its own until Steno quits.
@@ -314,6 +319,10 @@ fn real(again: u32, cx: &mut App) -> Steno {
     let state = cx.new(|_| State::default());
     let shown = cx.new(|_| Shown::default());
     let mut keys = TalkKeys::new(inbox.clone(), gate.clone(), for_tab);
+    let record = keys.recorder();
+    // The key to talk has the name that is printed on the keyboard in use.
+    let named = state.clone();
+    cx.on_keyboard_layout_change(move |cx| named.update(cx, |_, cx| cx.notify())).detach();
     let (for_state, for_bar) = (state.clone(), shown.clone());
     let watch = {
         let inbox = inbox.clone();
@@ -373,7 +382,11 @@ fn real(again: u32, cx: &mut App) -> Steno {
         }
         let _ = inbox.send(Input::Action(action));
     });
-    steno.with(images, search)
+    let steno = steno.with(images, search);
+    match record {
+        Some(record) => steno.recording(record),
+        None => steno,
+    }
 }
 
 /// Tells the Engine to finish. It can still need the main thread, to give the clipboard back.
@@ -485,90 +498,80 @@ fn close(cx: &mut App) {
 /// The keys that Steno hears in every app. They belong to the main thread.
 struct TalkKeys {
     shortcuts: Option<Rc<Shortcuts>>,
-    /// Is there while 🌐 is the key to talk.
-    globe: Option<Globe>,
-    key: Option<TalkKey>,
+    key: Option<HoldKey>,
+    is_taken: bool,
     inbox: Sender<Input>,
     gate: Arc<calls::Gate>,
 }
 
 impl TalkKeys {
     fn new(inbox: Sender<Input>, gate: Arc<calls::Gate>, for_tab: Sender<tab::Input>) -> Self {
-        let (send, for_calls) = (inbox.clone(), gate.clone());
+        let send = inbox.clone();
         let on_press = move |shortcut, press| {
-            if tab::mac::hear_key(shortcut, press) {
-                return;
-            }
-            match press {
-                Press::Down if shortcut == escape() => drop(send.send(Input::Escape)),
-                Press::Up if shortcut == escape() => {}
-                Press::Down => hear_talk_key(GlobePress::Down, &for_calls, &send),
-                Press::Up => hear_talk_key(GlobePress::Up, &for_calls, &send),
+            if !tab::mac::hear_key(shortcut, press) && (shortcut, press) == (Shortcut::ESCAPE, Press::Down) {
+                let _ = send.send(Input::Escape);
             }
         };
         let mtm = MainThreadMarker::new().expect("the app starts on the main thread");
-        let shortcuts = Shortcuts::new(on_press, mtm).ok().map(Rc::new);
         // A test never takes a key from the person who works on this Mac, and shows nothing over their apps.
-        let shortcuts = shortcuts.filter(|_| !is_driven());
+        let shortcuts = (!is_driven()).then(|| Rc::new(Shortcuts::new(on_press, mtm)));
         if let Some(shortcuts) = shortcuts.clone() {
             tab::mac::open_screen(shortcuts, for_tab, mtm);
         }
-        Self { shortcuts, globe: None, key: None, inbox, gate }
+        Self { shortcuts, key: None, is_taken: false, inbox, gate }
     }
 
-    fn talk_with(&mut self, key: Option<TalkKey>) {
-        // Without shortcuts this is a test, which doesn't listen to 🌐 either.
-        let Some(shortcuts) = self.shortcuts.as_ref().filter(|_| self.key != key) else { return };
-        match self.key {
-            Some(TalkKey::Globe) => self.globe = None,
-            Some(TalkKey::OptionSpace) => shortcuts.turn_off(option_space()),
-            None => {}
-        }
+    fn talk_with(&mut self, key: Option<HoldKey>) {
+        // Without shortcuts this is a test. One that was taken can be free by now.
+        let Some(shortcuts) = self.shortcuts.as_ref().filter(|_| self.key != key || self.is_taken) else { return };
         self.key = key;
-        if key == Some(TalkKey::Globe) {
-            let mtm = MainThreadMarker::new().expect("the keys belong to the main thread");
-            let (inbox, gate) = (self.inbox.clone(), self.gate.clone());
-            self.globe = Some(Globe::new(move |press| hear_talk_key(press, &gate, &inbox), mtm));
-        }
-        let is_taken = key == Some(TalkKey::OptionSpace) && shortcuts.turn_on(option_space()).is_err();
-        let _ = self.inbox.send(Input::ShortcutTaken(is_taken));
+        self.is_taken = match key {
+            Some(key) => {
+                let (inbox, gate) = (self.inbox.clone(), self.gate.clone());
+                shortcuts.hold(key, move |press| hear_talk_key(press, &gate, &inbox)).is_err()
+            }
+            None => {
+                shortcuts.let_go();
+                false
+            }
+        };
+        let _ = self.inbox.send(Input::ShortcutTaken(self.is_taken));
     }
 
     fn take_escape(&self, is_on: bool) {
         let Some(shortcuts) = &self.shortcuts else { return };
         if is_on {
             // When another app has it, the owner can't throw a dictation away.
-            let _ = shortcuts.turn_on(escape());
+            let _ = shortcuts.turn_on(Shortcut::ESCAPE);
         } else {
-            shortcuts.turn_off(escape());
+            shortcuts.turn_off(Shortcut::ESCAPE);
         }
+    }
+
+    /// For a row in Settings that takes a key.
+    fn recorder(&self) -> Option<Record> {
+        let shortcuts = self.shortcuts.clone()?;
+        let own = [tab::mac::ALL, tab::mac::WORD].map(|keys| keys.parse().expect("a shortcut"));
+        Some(Rc::new(move |on_end| Box::new(shortcuts.record(&own, on_end))))
     }
 }
 
-fn hear_talk_key(press: GlobePress, gate: &calls::Gate, inbox: &Sender<Input>) {
+fn hear_talk_key(press: HoldPress, gate: &calls::Gate, inbox: &Sender<Input>) {
     let input = match press {
-        GlobePress::Down => {
+        HoldPress::Down => {
             gate.key_down();
             Input::Press
         }
-        GlobePress::Up => {
+        HoldPress::Up => {
             gate.key_up();
             Input::Release
         }
-        GlobePress::Combined => {
+        HoldPress::Combined => {
             gate.key_combined();
             Input::Combined
         }
     };
     let _ = inbox.send(input);
-}
-
-fn option_space() -> Shortcut {
-    "alt+space".parse().expect("a shortcut")
-}
-
-fn escape() -> Shortcut {
-    "escape".parse().expect("a shortcut")
 }
 
 /// The speech helper, inside the bundle or beside the bare program during development.
