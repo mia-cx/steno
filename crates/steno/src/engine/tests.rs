@@ -1566,6 +1566,38 @@ fn another_model_takes_over_once_it_is_there() {
     assert_eq!((runs(&desk), desk.state().ready(Job::CallNotes)), (new, None));
 }
 
+#[test]
+fn a_call_that_runs_keeps_its_model_for_notes() {
+    let mut desk = Desk::empty();
+    desk.get_models();
+    desk.get(notes());
+    desk.start();
+    let makes_notes = |desk: &Desk| {
+        let told = desk.world().calls.iter().rev().find_map(|input| match input {
+            calls::Input::Settings(settings) => Some(&**settings),
+            _ => None,
+        });
+        match told.or(desk.world().calls_settings.as_ref()).unwrap().notes.clone() {
+            Some(calls::TextModel::Local(file)) => file,
+            other => panic!("{other:?}"),
+        }
+    };
+    let other = package(Job::CallNotes, "Qwen3.5 4B");
+    let models = desk.folder.path().join("models");
+    desk.send(Input::Call(Some(crate::demo::call_now())));
+    desk.act(Action::UseModel(Job::CallNotes, other.model().into()));
+    desk.get(other);
+    desk.downloads(Progress::Done);
+    assert_eq!(desk.state().ready(Job::CallNotes), Some(other));
+    assert_eq!(makes_notes(&desk), notes().path(&models));
+    desk.act(Action::DeleteModel(notes()));
+    assert!(notes().path(&models).exists(), "the Call still needs it");
+    desk.send(Input::Call(None));
+    assert_eq!(makes_notes(&desk), other.path(&models));
+    desk.act(Action::DeleteModel(notes()));
+    assert!(!notes().path(&models).exists());
+}
+
 /// The last choice counts, also when the model of an earlier one still comes.
 #[test]
 fn choosing_for_this_mac_takes_the_place_of_a_model_on_its_way() {
