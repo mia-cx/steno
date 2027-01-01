@@ -30,6 +30,8 @@ pub struct State {
     /// Switches that are on. A Mode that is off is not in here.
     pub on: BTreeSet<Switch>,
     pub granted: BTreeSet<Permission>,
+    /// The owner went to allow something that only a new start of Steno gets.
+    pub needs_new_start: bool,
     /// The app in front, by the ID it has in `apps`.
     pub front: Option<String>,
     pub apps: Vec<AppRule>,
@@ -260,6 +262,8 @@ pub enum AppSwitch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Context {
     Place,
+    /// The text in the window around the field.
+    Screen,
     Clipboard,
     Recent,
 }
@@ -284,6 +288,8 @@ pub enum Permission {
     Apps,
     Microphone,
     AppSound,
+    /// Pictures of other windows, for the text around a field. Tab works without it.
+    Screen,
     /// Not a permission, but handled like one: macOS shows no suggestions of its own beside Tab's.
     QuietMac,
 }

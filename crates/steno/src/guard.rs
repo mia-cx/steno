@@ -44,6 +44,12 @@ impl Guard {
     }
 }
 
+/// Opens Steno again once it has quit, because macOS gives some permissions only to a new start.
+pub fn open_after_this() -> io::Result<()> {
+    // The pipe closes with this process, and never says that all is well.
+    Guard::start(0).map(std::mem::forget)
+}
+
 fn bundle(program: &Path) -> Option<PathBuf> {
     let app = program.ancestors().nth(3)?;
     app.extension().is_some_and(|extension| extension == "app").then(|| app.to_owned())

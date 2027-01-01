@@ -59,6 +59,7 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 - The destination is fixed when Talk starts or a suggestion shows. Right before writing, the app, the field, the selection and the password check have to be the same still. For a suggestion, the text beside the cursor too.
 - Writing ends as confirmed, refused or uncertain, and never happens twice. After an uncertain one, Talk offers Copy. Tab doesn't, because a suggestion is a few words that the owner can type.
 - Tab has one thread that reads fields, and one write at a time. Every look has a rising number, and so has every text that a suggestion is for. An answer, a key or a look with an older number counts for nothing. A new setting makes everything older.
+- No suggestion waits for the text around a field. The model reads it in the next pause, because it comes before the owner's text in the prompt, and everything after it has to be read again.
 - Every write has a permission of its own, and one that was taken back stays that way. A key only takes what showed when it was pressed, and waits at most half a second behind something that hangs.
 
 ## Model files
@@ -114,6 +115,8 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 
 - Everything that goes to a cloud model or a Harness passes `steno-redact` first: transcript, dictionary, examples, attachments and earlier messages. A Harness never gets a path to the original text.
 - Tab reads nothing in a password field or in an app that the owner turned off, and asks that again after reading.
+- For the text around a field, Tab takes a picture of that one window, reads it with Apple's own text recognition on this Mac, and throws it away. The same rules decide about it before the picture and again after it. The text is only in memory, for as long as the cursor is in the field. It is never stored, logged, learned or sent to another machine: Tab's model only runs on this Mac.
+- What stands in a window comes from strangers. It only goes into the prompt for a suggestion, and nothing is written before the owner presses a key.
 - With "Suggestions I accept", Tab keeps an accepted text once it is certainly in the field and still there five seconds later, or when the owner leaves the field before that. With it go at most 200 characters before it from the same line.
 - With "Everything I type", Tab keeps what the owner typed, with at most 200 characters before it from the same line. It never keeps the rest of the field, because that can be from anybody. In a field with an uncertain write it learns nothing any more.
 - What Tab learned in an app that is turned off now stays in the store, and nothing uses it.

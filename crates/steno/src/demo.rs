@@ -141,12 +141,20 @@ pub fn state() -> State {
         OtherApps(AppSwitch::Suggest),
         OtherApps(AppSwitch::CleanUp),
         Read(Context::Place),
+        Read(Context::Screen),
         Read(Context::Recent),
     ];
     State {
         modes: super::state::Mode::ALL.map(|mode| (mode, Now::Ready)).into(),
         on: switches.into_iter().chain(details.map(Hide)).collect(),
-        granted: [Permission::Apps, Permission::Microphone, Permission::AppSound, Permission::QuietMac].into(),
+        granted: [
+            Permission::Apps,
+            Permission::Microphone,
+            Permission::AppSound,
+            Permission::Screen,
+            Permission::QuietMac,
+        ]
+        .into(),
         front: Some("com.apple.mail".into()),
         apps: vec![
             app("com.apple.mail", "Mail", "/System/Applications", &[]),
@@ -292,8 +300,11 @@ pub fn answer(state: &Entity<State>, shown: &Entity<Shown>, action: Action, cx: 
         });
     }
     state.update(cx, |state, cx| {
-        if let Action::Allow(permission) = action {
-            state.granted.insert(permission);
+        match action {
+            // As on a Mac, where only a new start of Steno has it.
+            Action::Allow(Permission::Screen) => state.needs_new_start = true,
+            Action::Allow(permission) => _ = state.granted.insert(permission),
+            _ => {}
         }
         if let Action::BringOver = action {
             state.old_writing = Some(OldWriting::Running);

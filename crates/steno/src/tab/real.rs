@@ -30,6 +30,28 @@ struct Real {
     desk: Desk,
     inbox: Receiver<Input>,
     began: Instant,
+    /// When the picture of the window comes that somebody asked for.
+    picture_at: Option<Instant>,
+}
+
+/// About what macOS takes for a picture of a window and its text.
+const PICTURE: Duration = Duration::from_millis(500);
+
+/// The lines around the field in a made-up window, from `docs/research/tab-window/windows.json`. The ones in `near` are right
+/// above it, the older ones above those, and the sidebar stands beside.
+fn lines(window: &serde_json::Value) -> Vec<Line> {
+    let part = |name: &str| window[name].as_array().unwrap().iter().map(|line| line.as_str().unwrap().to_owned());
+    let column: Vec<_> = part("old").chain(part("near")).collect();
+    let count = column.len();
+    let beside = part("side").map(|text| Line { text, distance: 100_100. });
+    let column = column.into_iter().enumerate().map(|(at, text)| Line { text, distance: 20. * (count - at) as f64 });
+    beside.chain(column).collect()
+}
+
+fn windows() -> Vec<serde_json::Value> {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/research/tab-window/windows.json");
+    let all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    all["windows"].as_array().unwrap().clone()
 }
 
 impl Real {
@@ -62,7 +84,7 @@ impl Real {
             desk.set(Action::Set(Switch::Mode(Mode::Tab), is_on));
         }
         assert_eq!(desk.tabs.passages.len(), 20);
-        Self { desk, inbox, began: Instant::now() }
+        Self { desk, inbox, began: Instant::now(), picture_at: None }
     }
 
     /// Lets everything happen for this long, or until the grey text shows. Says whether it does.
@@ -72,13 +94,22 @@ impl Real {
             self.desk.now = Duration::from_secs(1) + self.began.elapsed();
             self.desk.fake().time = 1_780_000_000. + self.began.elapsed().as_secs_f64();
             self.desk.settle();
+            if self.desk.fake().wants_window {
+                let at = *self.picture_at.get_or_insert_with(|| Instant::now() + PICTURE);
+                if at <= Instant::now() {
+                    self.picture_at = None;
+                    self.desk.fake().see_window();
+                    self.desk.settle();
+                }
+            }
             let left = until.saturating_duration_since(Instant::now());
             if until_shown && self.desk.fake().shown.is_some() || left.is_zero() {
                 return self.desk.fake().shown.is_some();
             }
             let wake_at = self.desk.tabs.wake_at().map_or(left, |at| at.saturating_sub(self.desk.now));
             // Only the model is real, so nothing else comes from there.
-            let input = match self.inbox.recv_timeout(wake_at.min(left)) {
+            let picture = self.picture_at.map_or(left, |at| at.saturating_duration_since(Instant::now()));
+            let input = match self.inbox.recv_timeout(wake_at.min(left).min(picture)) {
                 Ok(Input::Answer { ask, piece }) => Input::Answer { ask, piece },
                 _ => Input::Tick,
             };
@@ -179,4 +210,55 @@ fn suggestions_come_quickly() {
     real.wait(Duration::from_secs(2), false);
     let times = "After all of this, we decided to go home and".chars().map(|letter| real.types(&letter.to_string()));
     say("in a long text", times.collect());
+}
+
+/// The same with a window around the field, and without. It also says what the model makes of a message in the window.
+#[test]
+#[ignore = "needs the model"]
+fn the_window_costs_no_time_and_is_used() {
+    let mut real = Real::new();
+    real.opens("Warm", "");
+    let start = Instant::now();
+    while real.desk.fake().shown.is_none() && start.elapsed() < Duration::from_secs(20) {
+        TEXTS[0].1.chars().take(20).take_while(|letter| !real.steps(*letter)).count();
+    }
+    let windows = windows();
+    for (rests, thinks, has_window) in
+        [(1_000, 1_000, false), (1_000, 1_000, true), (0, 1_000, false), (0, 1_000, true), (0, 750, true)]
+    {
+        let (mut first, mut next, mut longest) = (Vec::new(), Vec::new(), Vec::new());
+        for (number, window) in windows.iter().enumerate().step_by(3) {
+            real.desk.screen().window = if has_window { lines(window) } else { Vec::new() };
+            real.opens(&format!("{number} {rests} {thinks} {has_window}"), "");
+            real.wait(Duration::from_millis(rests), false);
+            let text = window["text"].as_str().unwrap();
+            let start = text.char_indices().filter(|(_, letter)| *letter == ' ').nth(1).unwrap().0 + 2;
+            first.push(real.types(&text[..start]));
+            // They think for a moment, and that is when the model reads the window. The last round goes on just then.
+            real.wait(Duration::from_millis(thinks), false);
+            let times: Vec<_> = text[start..].chars().take(12).map(|letter| real.types(&letter.to_string())).collect();
+            longest.push(times.iter().flatten().copied().max_by(f64::total_cmp));
+            next.extend(times);
+        }
+        println!(
+            "\n{rests} ms after the cursor came, {thinks} ms of thought, {}",
+            if has_window { "with a window" } else { "without one" }
+        );
+        say("the first", first);
+        say("the next ones", next);
+        say("the slowest of each field", longest);
+    }
+
+    // A made-up window with a message in it leads to a suggestion that uses that message.
+    let mut suggests = |has_window: bool| {
+        real.desk.screen().window = if has_window { lines(&windows[0]) } else { Vec::new() };
+        real.opens(&format!("Message {has_window}"), "");
+        real.wait(Duration::from_millis(2_000), false);
+        real.types("The July invoices for");
+        real.wait(Duration::from_millis(1_000), false);
+        real.desk.tabs.tab.suggestion().unwrap_or_default().to_owned()
+    };
+    let (without, with) = (suggests(false), suggests(true));
+    println!("\n\"The July invoices for\" goes on with {without:?}, and in the window with {with:?}");
+    assert!(with.contains("Vandersteen") && !without.contains("Vandersteen"));
 }
