@@ -29,14 +29,15 @@ pub trait World {
     /// What the key to talk meant is clear now. Until then, the voice of the owner waits in front of a Call.
     fn key_is_known(&mut self);
 
-    fn load_speech(&mut self, models: &Path);
+    /// Gives [`Input::SpeechReady`] or [`Input::SpeechBroken`]. The one of before leaves memory.
+    fn load_speech(&mut self, model: &Path);
     fn unload_speech(&mut self);
-    fn listen(&mut self, id: Id, models: &Path, from: u64);
+    fn listen(&mut self, id: Id, model: &Path, from: u64);
     fn hear(&mut self, id: Id, samples: &[f32]);
     fn finish_live(&mut self, id: Id);
     fn stop_live(&mut self, id: Id);
     /// Gives [`Input::Heard`] with the same `id` and `piece`.
-    fn transcribe(&mut self, id: Id, piece: usize, models: &Path, terms: Vec<String>, samples: &[f32]);
+    fn transcribe(&mut self, id: Id, piece: usize, model: &Path, terms: Vec<String>, samples: &[f32]);
     /// Turns what the speech models tell into input for the Engine.
     fn speech(&mut self, event: steno_speech::Event) -> Vec<Input>;
 

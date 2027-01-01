@@ -260,6 +260,8 @@ impl Parts for Fake {
         self.servers = servers;
     }
 
+    fn use_speech(&mut self, _: PathBuf) {}
+
     fn pressure(&self) -> Pressure {
         self.pressure
     }

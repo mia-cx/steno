@@ -7,7 +7,8 @@
 //!
 //! A model that Steno can run has `files`, the best one first, in the same order as the memory in its jobs. Each has its
 //! address at one fixed version. `scripts/model-files` looks up its size and checksum. A row without files shows, and can't
-//! be used yet.
+//! be used yet. What a speech model needs for a job is in `steno_speech`, and only what was tried is here, see
+//! `docs/research/speech-on-the-mac.md`.
 //!
 //! The research also says which models can learn on which Mac (`learning`, `macs`). Those columns come here with the
 //! Adapter, when Tab gets one.
@@ -58,6 +59,9 @@ struct Fit {
     /// Memory in GB, best file first.
     gb: Vec<f32>,
     mark: Option<String>,
+    /// It can't write word by word, so the text of a Call comes a few seconds later.
+    #[serde(default)]
+    after_pauses: bool,
 }
 
 #[derive(Deserialize)]
@@ -178,6 +182,7 @@ pub struct Row {
     pub score: Option<f32>,
     pub gb: f32,
     pub fits: bool,
+    pub after_pauses: bool,
     pub recommended: bool,
     /// `None` when Steno can't run it yet, and for the model that is part of macOS.
     pub package: Option<Package>,
@@ -249,8 +254,12 @@ impl Model {
 
 /// Every model that can do a job: the recommended ones first, then by score, and what doesn't fit last.
 pub fn rows(job: Job, memory: u64) -> Vec<Row> {
-    let (macs, models) = &*CATALOG;
-    let mac = macs.iter().rev().find(|mac| mac.ram <= memory).unwrap_or(&macs[0]);
+    let macs = &CATALOG.0;
+    rows_on(job, macs.iter().rev().find(|mac| mac.ram <= memory).unwrap_or(&macs[0]))
+}
+
+fn rows_on(job: Job, mac: &Mac) -> Vec<Row> {
+    let models = &CATALOG.1;
     let mut rows: Vec<(&Option<String>, Row)> = models
         .iter()
         .filter_map(|model| {
@@ -262,8 +271,14 @@ pub fn rows(job: Job, memory: u64) -> Vec<Row> {
                 model,
                 score: model.score(job),
                 gb: fit.gb[file],
-                package: model.files.get(file).map(|file| Package { model, file }),
+                // Nothing hears a Call a second time yet.
+                package: model
+                    .files
+                    .get(file)
+                    .filter(|_| job != Job::CallSecondPass)
+                    .map(|file| Package { model, file }),
                 fits: best.is_some(),
+                after_pauses: fit.after_pauses,
                 recommended: false,
             };
             Some((&fit.mark, row))
@@ -273,8 +288,9 @@ pub fn rows(job: Job, memory: u64) -> Vec<Row> {
     let rank = |mark: &Option<String>| match mark.as_deref() {
         Some("Default") => 0,
         Some("Runner-up") => 1,
-        // "Limited machines" is for less memory than any Mac has.
-        _ => 2,
+        // For when those take too much, which happens on no Mac that Steno runs on.
+        Some("Limited machines") => 2,
+        _ => 3,
     };
     rows.sort_by(|(mark_a, a), (mark_b, b)| {
         let by_score = match (a.score, b.score) {
@@ -319,6 +335,15 @@ mod tests {
         assert_eq!(chosen[&Job::CallVoices], "Nemotron 3 Diarization");
         assert_eq!(chosen[&Job::Tab], "Qwen3 1.7B Base");
         assert_eq!(chosen.len(), Job::ALL.len());
+    }
+
+    #[test]
+    fn a_machine_that_is_too_small_for_the_default_gets_the_small_one() {
+        let first = |job, free| rows_on(job, &Mac { ram: 0, free }).remove(0).model.name.as_str();
+        for (job, enough, too_little) in [(Job::TalkSpeech, 0.8, 0.6), (Job::CallLive, 1.5, 1.2)] {
+            assert_eq!(first(job, enough), "Nemotron Labs Unified 0.6B");
+            assert_eq!(first(job, too_little), "Cohere Transcribe 2.0 Nano");
+        }
     }
 
     #[test]

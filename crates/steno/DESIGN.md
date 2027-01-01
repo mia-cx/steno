@@ -12,6 +12,8 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The pill for Talk
 - The model in use is on top when a list opens. Rows never move while the list is open.
 - A row has one button that says what a click does. Download gets a model and then uses it, and until it is there the job stays with the model that it has. Use switches at once. A model without a job has a small bin beside its button. It comes back with Download, so it needs no Undo.
 - The line under a name says how much a model takes, and why it didn't come: the download stopped, or how much room it needs and how much is free.
+- That line also says when the text of a Call comes after each pause, for a model that can't write word by word.
+- Talk and Calls each have their own speech model. A Call that runs stays with the one that it began with.
 - Whatever is deleted can be brought back with Undo, which floats over the page. Only Delete All and what Tab learned ask first, because those can't be undone.
 
 - A row for a key shows the key in use. A click waits for another one, and its second line says how to keep the old one, or why the last one can't be it. Whoever goes elsewhere keeps the old key.

@@ -29,7 +29,7 @@ use noticing::Noticing;
 use recovery::Recovery;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         mpsc::{Receiver, RecvTimeoutError},
@@ -207,6 +207,8 @@ pub struct Engine<W> {
     written_in: String,
     has_speech: bool,
     is_speech_loaded: bool,
+    /// The one that Talk has in memory, or that is on its way there.
+    loaded_speech: Option<PathBuf>,
     /// Dictations without text, from before a crash.
     unfinished: VecDeque<DictationId>,
     recovery: Option<Recovery>,
@@ -310,6 +312,7 @@ impl<W: World> Engine<W> {
             written_in: String::new(),
             has_speech: false,
             is_speech_loaded: false,
+            loaded_speech: None,
             unfinished: VecDeque::new(),
             recovery: None,
             incomplete: BTreeMap::new(),
@@ -598,6 +601,10 @@ impl<W: World> Engine<W> {
             self.save_what_is_late();
         }
         self.recover(now);
+        // The owner chose another one.
+        if self.loaded_speech.as_ref().is_some_and(|loaded| *loaded != self.speech_model(Job::TalkSpeech)) {
+            self.load_speech();
+        }
         let mode = match () {
             () if !self.has_speech => Now::NoModel,
             () if !self.is_speech_loaded => Now::Loading,
@@ -605,7 +612,7 @@ impl<W: World> Engine<W> {
             () => Now::Ready,
         };
         self.is_changed |= self.state.modes.insert(Mode::Talk, mode) != Some(mode);
-        let mode = if self.has_speech { Now::Ready } else { Now::NoModel };
+        let mode = if self.state.ready(Job::CallLive).is_some() { Now::Ready } else { Now::NoModel };
         self.is_changed |= self.state.modes.insert(Mode::Call, mode) != Some(mode);
         self.tell_settings();
         self.tell_tab_settings();
@@ -687,11 +694,14 @@ impl<W: World> Engine<W> {
     fn perform(&mut self, action: talk::Action, now: Duration) -> Option<Event<'static>> {
         use talk::Action::*;
         match action {
-            Load => self.world.load_speech(&self.folders.models),
-            Unload => self.world.unload_speech(),
+            Load => self.load_speech(),
+            Unload => {
+                self.loaded_speech = None;
+                self.world.unload_speech();
+            }
             Record { id } => return self.record(id, now),
             StopRecording => self.world.stop_recording(),
-            Listen { id, from } => self.world.listen(id, &self.folders.models, from),
+            Listen { id, from } => self.world.listen(id, &self.speech_model(Job::TalkSpeech), from),
             FinishLive { id } => self.world.finish_live(id),
             StopLive { id } => self.world.stop_live(id),
             Transcribe { id, piece, from, until } => self.transcribe(id, piece, from, until),
@@ -815,11 +825,12 @@ impl<W: World> Engine<W> {
     }
 
     fn transcribe(&mut self, id: Id, piece: usize, from: u64, until: u64) {
+        let model = self.speech_model(Job::TalkSpeech);
         let Some(sound) = self.sounds.get_mut(&id) else { return };
         let place = |moment: u64| (moment.saturating_sub(sound.kept_from) as usize).min(sound.kept.len());
         let (start, end) = (place(from), place(until));
         let terms = saved::terms(&self.state);
-        self.world.transcribe(id, piece, &self.folders.models, terms, &sound.kept[start..end]);
+        self.world.transcribe(id, piece, &model, terms, &sound.kept[start..end]);
         sound.kept.drain(..end);
         sound.kept_from = until;
     }
@@ -1194,9 +1205,10 @@ impl<W: World> Engine<W> {
         let notes = state.ready(Job::CallNotes);
         let notes = notes.map(|package| TextModel::Local(package.path(&self.folders.models)));
         // A Call that runs stays with the model that it began with.
-        let begun = self.call_settings.as_ref().and_then(|settings| settings.notes.clone());
-        let begun = begun.filter(|model| state.in_call() && matches!(model, TextModel::Local(_)));
-        let notes = begun.or(notes);
+        let begun = self.call_settings.as_ref().filter(|_| state.in_call());
+        let speech = begun.map_or_else(|| self.speech_model(Job::CallLive), |settings| settings.speech.clone());
+        let begun = begun.and_then(|settings| settings.notes.clone());
+        let notes = begun.filter(|model| matches!(model, TextModel::Local(_))).or(notes);
         let cloud = || Some(TextModel::Cloud(state.cloud.clone()?, self.cloud_key.clone()));
         // Only the owner sends the Notes there. Without it, they are made here again.
         let notes = if state.has_cloud_notes { cloud() } else { notes };
@@ -1217,6 +1229,7 @@ impl<W: World> Engine<W> {
             lists: saved::word_lists(state),
             cleans: state.model_trouble.is_none(),
             reminds: state.is_on(Switch::RemindInCall),
+            speech,
             notes,
             servers: calls::mac::servers(&state.server),
             drafts: state.drafts.and_then(|service| match service {
@@ -1474,6 +1487,18 @@ impl<W: World> Engine<W> {
             let result = Store::open(&folder, &*keys).and_then(|mut store| work(&mut store));
             Some(Input::Stored { bytes: size(&folder), trouble: result.err(), is_cleared: clears })
         }));
+    }
+
+    /// The file for this job, also when it isn't there yet.
+    fn speech_model(&self, job: Job) -> PathBuf {
+        self.state.package(job).map(|package| package.path(&self.folders.models)).unwrap_or_default()
+    }
+
+    fn load_speech(&mut self) {
+        let model = self.speech_model(Job::TalkSpeech);
+        self.is_speech_loaded = false;
+        self.world.load_speech(&model);
+        self.loaded_speech = Some(model);
     }
 
     fn look_for_speech(&mut self) {

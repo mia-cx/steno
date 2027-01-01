@@ -527,6 +527,10 @@ fn the_line_says_only_what_matters_most(cx: &mut TestAppContext) {
     ] {
         assert_eq!(now(scene, cx), text, "{scene}");
     }
+    let mut page = screen("call", cx).page(cx);
+    page.status.as_mut().unwrap().trouble.push(steno_core::call::Trouble::WordsMissing);
+    let text = super::shown(page.status.as_ref(), &page).text;
+    assert_eq!(text, "The speech model stopped. The sound is kept, and Steno tries again.");
 }
 
 /// How long the Mac works on one picture, while two hours of text grow and scroll. The screen gives 8 ms for it, or 16.

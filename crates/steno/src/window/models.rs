@@ -137,6 +137,9 @@ impl Main {
                 format!("{} languages", row.model.languages)
             });
         }
+        if row.after_pauses {
+            about.push("text comes after each pause".into());
+        }
         let state = self.state(cx);
         if let Some(package) = row.package.filter(|_| usable) {
             let is_there = state.downloaded.contains(&package);

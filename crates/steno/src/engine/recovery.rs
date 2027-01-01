@@ -1,6 +1,6 @@
 //! Makes text from dictations that were recorded before the app died. It goes to Home and nowhere else.
 use super::{Engine, count_words, entry_of, saved};
-use crate::{engine::World, state::Switch};
+use crate::{engine::World, models::Job, state::Switch};
 use std::{sync::Arc, time::Duration};
 use steno_core::talk::{Cutter, Draft, Event, Id};
 use steno_mac::microphone::{Chunk, Loudness};
@@ -75,7 +75,8 @@ impl<W: World> Engine<W> {
             if let Some(samples) = recovery.next() {
                 recovery.is_waiting = true;
                 let (id, terms) = (recovery.id, saved::terms(&self.state));
-                self.world.transcribe(id, 0, &self.folders.models, terms, &samples);
+                let model = self.speech_model(Job::TalkSpeech);
+                self.world.transcribe(id, 0, &model, terms, &samples);
                 // So the model leaves memory again when all of them are done.
                 return self.tell(Event::TurnedOn, now);
             }

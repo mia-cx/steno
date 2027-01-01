@@ -50,12 +50,14 @@ const AGAIN: u32 = u32::from_le_bytes(*b"PKBS");
 
 /// They take sound for one language, whatever it is. Without a name that is English.
 const NEED_LANGUAGE: [&str; 2] = ["canary", "cohere_asr"];
-/// They give nothing for silence and for noise.
-const HONEST: [&str; 5] = ["parakeet", "gigaam", "canary", "cohere_v2", "qwen3_asr"];
+/// The only one that gives nothing for silence and for noise of any length. Others can be quiet for three seconds of it, and
+/// write "Okay." for half a second.
+const HONEST: &str = "nemotron-labs-unified-asr-0.6b";
 /// It gives a word 0.02 seconds after it began, and Nemotron 0.30.
 const EXACT: (&str, i64) = ("cohere_v2", 280);
 /// Families that lose words in longer sound and don't say so, and how many seconds they do take.
-const SHORT: [(&str, i64); 3] = [("canary", 40), ("moonshine", 30), ("moonshine_streaming", 30)];
+const SHORT: [(&str, i64); 5] =
+    [("canary", 40), ("canary_qwen", 40), ("granite_speech", 30), ("moonshine", 30), ("moonshine_streaming", 30)];
 
 impl Abilities {
     pub fn of(model: &Model) -> Result<Self> {
@@ -67,7 +69,7 @@ impl Abilities {
             needs_language: NEED_LANGUAGE.contains(&&*family) && told.languages.len() > 1,
             languages: told.languages,
             takes_terms: model.supports(Feature::Vocabulary),
-            imagines_words: !HONEST.contains(&&*family),
+            imagines_words: model.variant() != HONEST,
             early: if family == EXACT.0 { samples(EXACT.1) } else { 0 },
             longest: longest.map(samples),
             listens: [(AGAIN, Listens::Again), (ONCE, Listens::Once)]

@@ -338,7 +338,7 @@ fn message(notice: Notice) -> (&'static str, &'static str) {
         Notice::NoMicrophonePermission => ("Steno may not use the microphone", "Allow it in Setup."),
         Notice::NoMicrophone => ("The microphone doesn't work", ""),
         Notice::ModelNotThere => ("The speech model isn't here yet", "Setup shows how far the download is."),
-        Notice::SpeechBroken => ("The speech model doesn't work", "Install Steno again."),
+        Notice::SpeechBroken => ("The speech model doesn't work", "Choose another one in Models."),
         Notice::DiskFull => ("The disk is full", "The sound of this dictation isn't kept."),
         Notice::NothingKept => ("This dictation isn't kept", "Steno can't open its data."),
     }

@@ -642,6 +642,9 @@ fn shown(status: Option<&Status>, page: &Page) -> Shown {
         let text = if has(Trouble::NotesUnfinished) { "The Notes aren't finished" } else { "Some words are missing" };
         return warning(text.into());
     }
+    if has(Trouble::WordsMissing) {
+        return warning("The speech model stopped. The sound is kept, and Steno tries again.".into());
+    }
     if status.phase != Phase::Recording {
         let text = match status.phase {
             Phase::Tidying => "Finishing the Notes…",

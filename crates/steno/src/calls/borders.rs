@@ -16,6 +16,7 @@ use core::prelude::v1::test;
 use std::{
     collections::{BTreeMap, VecDeque},
     ops::Range,
+    path::PathBuf,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
@@ -148,6 +149,7 @@ impl Parts for Numbers {
     fn stop(&mut self, _: u64) {}
 
     fn use_servers(&mut self, _: Vec<String>) {}
+    fn use_speech(&mut self, _: PathBuf) {}
 
     fn pressure(&self) -> Pressure {
         Pressure::None

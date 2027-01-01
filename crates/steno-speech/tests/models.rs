@@ -13,7 +13,7 @@ use steno_core::{
     transcript::{SourceId, Transcript},
     turns::Turns,
 };
-use steno_speech::{Beginning, Client, Company, Delay, Event, Helper, Listener, ModelFile, Settings};
+use steno_speech::{Beginning, Client, Company, Delay, Event, Helper, Listener, ModelFile, RecordingModel, Settings};
 
 const SOURCE: SourceId = SourceId(0);
 /// A model that can't listen live, from the table of the app. Tests use it when it lies beside the others.
@@ -28,11 +28,12 @@ fn killing_the_helper_loses_no_words_in_either_language() {
     sound.extend(speak("Samantha", "That means we have to move the deadline by two weeks."));
     let company = Company::Alone { voice: models.join(ModelFile::VOICE.name()) };
 
-    let undisturbed = listen(&models, company.clone(), &sound, None);
+    let words = models.join(ModelFile::WORDS.name());
+    let undisturbed = listen(words.clone(), company.clone(), &sound, None);
     for word in ["morning", "project", "hebben", "gisteren", "planning", "That means", "deadline"] {
         assert!(undisturbed.contains(word), "{word} is missing");
     }
-    assert_eq!(listen(&models, company, &sound, Some(sound.len() / 2)), undisturbed);
+    assert_eq!(listen(words, company, &sound, Some(sound.len() / 2)), undisturbed);
 }
 
 /// Ends on a whole step of 0.1 seconds, where nothing is left to hear.
@@ -42,9 +43,24 @@ fn several_people_are_heard_to_the_end() {
     let mut sound = speak("Samantha", "Shall we start with the garden?");
     sound.extend(speak("Daniel", "Yes, I looked at the budget yesterday."));
     sound.truncate(sound.len() / 1_600 * 1_600);
-    let company = Company::Several { speakers: models.join(ModelFile::SPEAKERS.name()) };
-    let text = listen(&models, company, &sound, None);
-    assert!(text.contains("garden") && text.contains("yesterday"));
+    for words in words_of(&models) {
+        let company = Company::Several { speakers: models.join(ModelFile::SPEAKERS.name()) };
+        let text = listen(words, company, &sound, None);
+        assert!(text.contains("garden") && text.contains("yesterday"), "{text}");
+    }
+}
+
+/// The client starts a helper again without a word, so only counting the starts shows that it crashed.
+#[test]
+fn the_pauses_of_one_person_never_crash_the_helper() {
+    let Some(models) = models(&[ModelFile::WORDS, ModelFile::VOICE]) else { return };
+    let sentences = ["Good morning.", "Shall we start?", "I looked at the budget.", "That is fine."];
+    let sound: Vec<f32> = sentences.into_iter().flat_map(|text| speak("Samantha", text)).collect();
+    for words in words_of(&models) {
+        let company = Company::Alone { voice: models.join(ModelFile::VOICE.name()) };
+        let text = listen(words, company, &sound, None);
+        assert!(text.contains("morning") && text.contains("fine"), "{text}");
+    }
 }
 
 /// Longer than what goes over at once, with the model that is ready already.
@@ -58,7 +74,7 @@ fn a_whole_recording_becomes_words() {
     let helper = Helper::new(env!("CARGO_BIN_EXE_steno-speech-helper").into());
     let client = Client::start(helper, |_, _, _| unreachable!(), move |event| drop(sender.send(event)));
     let words = models.join(ModelFile::WORDS.name());
-    client.load(words.clone());
+    let _ready = client.load(words.clone());
     let recording = client.transcribe(SOURCE, words, Vec::new(), Vec::new(), None, sound);
     let tokens = events.iter().find_map(|event| match event {
         Event::Transcribed { job, tokens, .. } => Some((job, tokens)),
@@ -71,18 +87,36 @@ fn a_whole_recording_becomes_words() {
     assert!(text.contains(" morning") && text.contains(" deadline"));
 }
 
+/// Talk also gives the silence after a sentence. Some models write "Okay." for it, and a word that nobody said is worse
+/// than none.
+#[test]
+fn silence_gives_no_words() {
+    let Some(models) = models(&[ModelFile::WORDS, ModelFile::VOICE]) else { return };
+    for words in words_of(&models) {
+        let mut model = RecordingModel::load(&words).unwrap();
+        for tenths in [3, 5, 10, 15] {
+            let heard =
+                model.transcribe(&vec![0.; tenths * 1_600], &[], &[], Some(&models.join(ModelFile::VOICE.name())));
+            assert_eq!(heard.unwrap(), [], "{} in {tenths} tenths of a second", words.display());
+        }
+    }
+}
+
 /// One person's pauses restart the models in the middle of a piece. The client sends pieces of half a second, and what
 /// comes after a pause has to keep its own moment in those too.
 #[test]
 fn moments_are_the_same_in_pieces_of_any_size() {
     let Some(models) = models(&[ModelFile::WORDS, ModelFile::VOICE]) else { return };
-    moments_are_the_same(&models, models.join(ModelFile::WORDS.name()));
-    let not_live = models.join(NOT_LIVE);
-    if not_live.exists() {
-        moments_are_the_same(&models, not_live);
-    } else {
+    words_of(&models).into_iter().for_each(|words| moments_are_the_same(&models, words));
+}
+
+/// The default model, and one that can't listen live when it is there.
+fn words_of(models: &Path) -> Vec<PathBuf> {
+    let (live, not_live) = (models.join(ModelFile::WORDS.name()), models.join(NOT_LIVE));
+    if !not_live.exists() {
         eprintln!("SKIP a model that can't listen live, because {NOT_LIVE} isn't there");
     }
+    [live, not_live].into_iter().filter(|model| model.exists()).collect()
 }
 
 fn moments_are_the_same(models: &Path, words: PathBuf) {
@@ -115,12 +149,17 @@ fn moments_are_the_same(models: &Path, words: PathBuf) {
     }
 }
 
-/// What is heard in this sound, with the helper killed once everything up to `kill_at` was heard.
-fn listen(models: &Path, company: Company, sound: &[f32], kill_at: Option<usize>) -> String {
+/// What is heard in this sound, with the helper killed once everything up to `kill_at` was heard. It may not stop otherwise.
+fn listen(words: PathBuf, company: Company, sound: &[f32], kill_at: Option<usize>) -> String {
     let (sender, events) = channel();
-    let helper = Helper::new(env!("CARGO_BIN_EXE_steno-speech-helper").into());
+    let folder = tempfile::tempdir().unwrap();
+    let starts = folder.path().join("starts");
+    let mut helper = Helper::new("/bin/sh".into());
+    // Every start leaves its process number.
+    let start = format!("echo $$ >> '{}'; exec '{}'", starts.display(), env!("CARGO_BIN_EXE_steno-speech-helper"));
+    helper.arguments = vec!["-c".into(), start];
+    let started = || std::fs::read_to_string(&starts).unwrap().lines().map(str::to_owned).collect::<Vec<_>>();
     let client = Client::start(helper, |_, _, _| unreachable!(), move |event| drop(sender.send(event)));
-    let words = models.join(ModelFile::WORDS.name());
     let settings = Settings { words, delay: Delay::Long, spoken: Vec::new(), terms: Vec::new(), company };
     let job = client.listen(SOURCE, settings, 0, 0);
     let (before, after) = sound.split_at(kill_at.unwrap_or(0));
@@ -129,14 +168,13 @@ fn listen(models: &Path, company: Company, sound: &[f32], kill_at: Option<usize>
     let mut transcript = Transcript::default();
     if kill_at.is_some() {
         while hear(&events, &mut turns, &mut transcript).is_some_and(|heard_until| heard_until < before.len() as u64) {}
-        // Only this test's own helpers.
-        let me = std::process::id().to_string();
-        let killed = Command::new("pkill").args(["-9", "-P", &me, "steno-speech"]).status().unwrap();
+        let killed = Command::new("kill").args(["-9", &started()[0]]).status().unwrap();
         assert!(killed.success(), "there was no helper to kill");
     }
     client.hear(job, after);
     client.finish(job);
     while hear(&events, &mut turns, &mut transcript).is_some() {}
+    assert_eq!(started().len(), 1 + usize::from(kill_at.is_some()), "the helper stopped by itself");
     transcript.apply(turns.finish());
     transcript.turns.into_iter().map(|turn| turn.text + "\n").collect()
 }

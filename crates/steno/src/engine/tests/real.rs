@@ -54,16 +54,16 @@ impl World for Real {
         self.recording.take().map(|id| self.inbox.send(Input::Stopped(id)));
     }
 
-    fn load_speech(&mut self, models: &Path) {
-        self.mac.load_speech(models);
+    fn load_speech(&mut self, model: &Path) {
+        self.mac.load_speech(model);
     }
 
     fn unload_speech(&mut self) {
         self.mac.unload_speech();
     }
 
-    fn listen(&mut self, id: Id, models: &Path, from: u64) {
-        self.mac.listen(id, models, from);
+    fn listen(&mut self, id: Id, model: &Path, from: u64) {
+        self.mac.listen(id, model, from);
     }
 
     fn hear(&mut self, id: Id, samples: &[f32]) {
@@ -78,9 +78,9 @@ impl World for Real {
         self.mac.stop_live(id);
     }
 
-    fn transcribe(&mut self, id: Id, piece: usize, models: &Path, terms: Vec<String>, samples: &[f32]) {
+    fn transcribe(&mut self, id: Id, piece: usize, model: &Path, terms: Vec<String>, samples: &[f32]) {
         self.step(&format!("{:.1} s of sound", samples.len() as f32 / SECOND as f32));
-        self.mac.transcribe(id, piece, models, terms, samples);
+        self.mac.transcribe(id, piece, model, terms, samples);
     }
 
     fn speech(&mut self, event: steno_speech::Event) -> Vec<Input> {
@@ -268,7 +268,8 @@ impl Studio {
 
 impl Drop for Studio {
     fn drop(&mut self) {
-        let _ = self.inbox.send(Input::Quit { loses: false });
+        // No Call here answers that it is finished.
+        let _ = self.inbox.send(Input::Quit { loses: true });
         let _ = self.engine.take().map(thread::JoinHandle::join);
     }
 }
@@ -305,11 +306,13 @@ fn memory(process: i32) -> u64 {
 #[ignore = "needs the models, and takes as long as the sound"]
 fn real_models_turn_a_dictation_into_text() {
     let mut studio = Studio::new();
+    let helper_of_now = helper();
     for (path, sound) in sounds() {
         let (text, took) = studio.dictate(&sound, true, || {});
         let seconds = sound.len() / SECOND;
         println!("{path}\t{seconds} s\t{} ms\t{text}", took.as_millis());
         assert!(!text.is_empty());
+        assert_eq!(helper(), helper_of_now, "the helper stopped and started again");
         thread::sleep(Duration::from_millis(500));
     }
 }

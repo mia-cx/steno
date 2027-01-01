@@ -22,7 +22,7 @@ use steno_mac::{
     apple_model::{self, Answering},
     call::{Recording, clear_again},
 };
-use steno_speech::{Client, Company, Delay, Event, JobId, ModelFile, Settings};
+use steno_speech::{Client, Company, Delay, Event, JobId, ModelFile, Ready, Settings};
 use steno_store::{Audio, CallId, Gap, Store};
 use steno_text::{ANTHROPIC, Harness, Message, Model, Prompt, RUNNING, Request, Role, Task};
 use tokio::task::AbortHandle;
@@ -42,8 +42,11 @@ pub struct Mac {
     window: UnboundedSender<engine::Update>,
     models: PathBuf,
     speech: Arc<Client>,
+    /// The model for words.
+    words: PathBuf,
     older: Older,
-    recording: Option<Recording>,
+    /// With its model for words, which is for the streams that begin meanwhile.
+    recording: Option<(Recording, Ready)>,
     streams: HashMap<u64, JobId>,
     /// What Apple's model answers now.
     cleaning: HashMap<u64, Answering>,
@@ -65,7 +68,7 @@ pub struct Links {
 }
 
 impl Mac {
-    pub fn new(links: Links, servers: Vec<String>) -> Self {
+    pub fn new(links: Links, words: PathBuf, servers: Vec<String>) -> Self {
         let Links { inbox, engine, window, models, speech, texts, older, log } = links;
         let thinker = Thinker::new(texts, servers, log, inbox.clone());
         let (streams, cleaning) = Default::default();
@@ -75,6 +78,7 @@ impl Mac {
             window,
             models,
             speech,
+            words,
             older,
             recording: None,
             streams,
@@ -132,18 +136,18 @@ impl Parts for Mac {
 
     fn record(&mut self, call: u64, app: Option<&str>) -> Result<u64, steno_mac::Error> {
         // Ready before the first word.
-        self.speech.load(self.file(&ModelFile::WORDS));
+        let ready = self.speech.load(self.words.clone());
         let ended = Ended(self.inbox.clone(), call);
         let hear = move |event| drop(ended.0.send(Input::Sound { call: ended.1, event }));
         let recording = Recording::start(None, app.map(str::to_owned), hear)?;
         let began = recording.began();
-        self.recording = Some(recording);
+        self.recording = Some((recording, ready));
         Ok(began)
     }
 
     fn stop_recording(&mut self, at: u64) {
         // It waits for the last sound.
-        if let Some(recording) = self.recording.take() {
+        if let Some((recording, _)) = self.recording.take() {
             thread::spawn(move || recording.stop(at));
         }
     }
@@ -169,8 +173,9 @@ impl Parts for Mac {
         } else {
             Company::Alone { voice: self.file(&ModelFile::VOICE) }
         };
-        let words = self.file(&ModelFile::WORDS);
-        let settings = Settings { words, delay: Delay::Long, spoken: Vec::new(), terms: Vec::new(), company };
+        let words = self.words.clone();
+        let settings =
+            Settings { words, delay: Delay::Long, spoken: engine::mac::languages(), terms: Vec::new(), company };
         self.streams.insert(stream, self.speech.listen(source, settings, from, 0));
     }
 
@@ -231,6 +236,10 @@ impl Parts for Mac {
     fn use_servers(&mut self, servers: Vec<String>) {
         self.thinker.local.leave();
         self.thinker.local = local(&self.thinker.texts, servers);
+    }
+
+    fn use_speech(&mut self, model: PathBuf) {
+        self.words = model;
     }
 
     fn pressure(&self) -> Pressure {

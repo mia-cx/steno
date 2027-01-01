@@ -4,9 +4,10 @@
 //! own `main`, because the usual one writes to the stdout that the helper talks over.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     io::Write,
     ops::Range,
+    path::PathBuf,
     sync::mpsc::{Receiver, channel},
     thread,
     time::{Duration, Instant},
@@ -47,7 +48,7 @@ fn run(name: &str, test: fn()) {
     println!("test {name} ... ok in {:.1?}", start.elapsed());
 }
 
-const TESTS: [(&str, fn()); 9] = [
+const TESTS: [(&str, fn()); 10] = [
     ("accidents_lose_no_words", accidents_lose_no_words),
     ("a_restarted_app_goes_on_where_it_stopped", a_restarted_app_goes_on_where_it_stopped),
     ("the_next_stream_of_a_source_waits_for_the_last_words", the_next_stream_of_a_source_waits_for_the_last_words),
@@ -56,6 +57,7 @@ const TESTS: [(&str, fn()); 9] = [
     ("a_hung_stream_fails_while_another_goes_on", a_hung_stream_fails_while_another_goes_on),
     ("recordings_arrive_whole_and_in_order", recordings_arrive_whole_and_in_order),
     ("a_recording_that_always_crashes_the_helper_fails", a_recording_that_always_crashes_the_helper_fails),
+    ("a_model_stays_until_nobody_wants_it", a_model_stays_until_nobody_wants_it),
     ("another_version_is_a_clear_error", another_version_is_a_clear_error),
 ];
 
@@ -218,6 +220,49 @@ fn a_recording_that_always_crashes_the_helper_fails() {
     assert!(matches!(next(&events), Event::Transcribed { job, .. } if job == harmless));
 }
 
+/// Talk and a Call each get their model ready, and it can be the same one.
+fn a_model_stays_until_nobody_wants_it() {
+    let (client, events) = client(0);
+    let transcribe = |model: &str| {
+        client.transcribe(SOURCES[1], model.into(), Vec::new(), Vec::new(), None, sound(SOURCES[1], 0..100));
+        loop {
+            match next(&events) {
+                Event::Transcribed { tokens, .. } => return tokens[0].text.clone(),
+                Event::Failed { .. } => return "failed".into(),
+                _ => {}
+            }
+        }
+    };
+    let ready = || transcribe(LISTS);
+
+    for talk_leaves_first in [true, false] {
+        let talk = client.load("same".into());
+        assert_eq!(ready(), "same");
+        let call = client.load("same".into());
+        assert_eq!(next(&events), Event::Loaded("same".into()), "it is ready already, and says so");
+        let (first, last) = if talk_leaves_first { (talk, call) } else { (call, talk) };
+        drop(first);
+        assert_eq!(ready(), "same");
+        drop(last);
+        assert_eq!(ready(), "");
+    }
+
+    let talk = client.load("talk".into());
+    let call = client.load("call".into());
+    assert_eq!(ready(), "call talk");
+    drop(call);
+    assert_eq!(ready(), "talk");
+    assert_eq!(transcribe("deadly"), "failed");
+    assert_eq!(ready(), "talk", "only this one comes back after a crash");
+    drop(talk);
+    assert_eq!(ready(), "");
+
+    // It is only there when nobody wants it any more, and the client hears that before the second answer.
+    drop(client.load(LATE.into()));
+    ready();
+    assert_eq!(ready(), "");
+}
+
 fn another_version_is_a_clear_error() {
     let (client, events) = client(WRONG_VERSION);
     let first =
@@ -331,6 +376,10 @@ fn talks(number: usize) -> usize {
 const WRONG_VERSION: u64 = u64::MAX;
 /// The words model of a stream that never answers.
 const HANGS: &str = "hangs";
+/// This model gives the names of those that are ready.
+const LISTS: &str = "lists";
+/// This one still loads when the client lets it go.
+const LATE: &str = "late";
 
 fn simulated_helper(seed: u64) {
     let (mut input, mut output) = (std::io::stdin().lock(), std::io::stdout().lock());
@@ -341,6 +390,7 @@ fn simulated_helper(seed: u64) {
     let mut chance = None;
     let mut models: HashMap<u64, Model> = HashMap::new();
     let mut recording = None;
+    let mut ready: BTreeSet<PathBuf> = BTreeSet::new();
     while let Ok(message) = message::read::<ToHelper>(&mut input) {
         if seed != 0 && chance.as_mut().is_some_and(|chance: &mut Chance| chance.below(300) == 0) {
             accident(chance.as_mut().unwrap(), &mut output, &models);
@@ -380,12 +430,19 @@ fn simulated_helper(seed: u64) {
                         std::process::exit(1);
                     }
                     assert_eq!(received, length);
-                    let tokens = vec![Token { text: " all".into(), start: 0, end: received }];
+                    let names: Vec<_> = ready.iter().map(|model| model.to_str().unwrap()).collect();
+                    let text = if model.ends_with(LISTS) { names.join(" ") } else { " all".into() };
+                    let tokens = vec![Token { text, start: 0, end: received }];
                     answer(FromHelper::Transcribed { run, tokens });
                 }
             }
             ToHelper::Cancel(run) => drop(models.remove(&run)),
-            ToHelper::Load(_) | ToHelper::Unload(_) => {}
+            ToHelper::Load(model) if model.ends_with(LATE) => {}
+            ToHelper::Unload(model) if ready.remove(&model) || !model.ends_with(LATE) => {}
+            ToHelper::Load(model) | ToHelper::Unload(model) => {
+                ready.insert(model.clone());
+                answer(FromHelper::Loaded(model));
+            }
         }
     }
 }
