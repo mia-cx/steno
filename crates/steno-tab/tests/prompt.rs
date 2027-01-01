@@ -8,6 +8,7 @@ fn safari() -> Place {
         app_name: Some("Safari".into()),
         website: Some("youtube.com".into()),
         kind: Kind::Comment,
+        is_private: false,
     }
 }
 

@@ -21,6 +21,7 @@ pub mod microphone;
 mod notices;
 pub mod pdf;
 pub mod permissions;
+mod private;
 mod record;
 mod screen;
 mod shortcuts;
@@ -42,6 +43,7 @@ pub use key::{HoldKey, Shortcut};
 #[doc(hidden)]
 pub use keys::{paste_events, printed};
 pub use notices::FieldWatch;
+pub use private::is_private;
 pub use record::{OnRecorded, Owner, Recorded, Recording, WrongKey};
 pub use screen::Line;
 pub use shortcuts::{Press, Shortcuts};

@@ -1,7 +1,7 @@
 //! The place where text goes: which app, which field, and where in it.
 use crate::{
     ax::{Element, Silence},
-    ghost, keys,
+    ghost, keys, private,
 };
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{NSPasteboard, NSRunningApplication, NSWorkspace};
@@ -287,11 +287,17 @@ impl Destination {
             role: role(field),
             is_web_page: outside.is_web_page,
             website: outside.website,
+            is_private: outside.is_private,
             hints: hints.into_iter().filter(|hint| !hint.is_empty()).collect(),
             caret,
             before,
             after,
         })
+    }
+
+    /// See [`Around::is_private`].
+    pub fn is_private(&self) -> bool {
+        self.outside().is_private
     }
 
     pub(crate) fn is_in_web_page(&self) -> bool {
@@ -322,6 +328,7 @@ impl Destination {
     fn outside(&self) -> Outside {
         let mut outside = Outside { visible: self.spot.field.frame(), ..Outside::default() };
         let mut is_in_page = false;
+        let mut title = None;
         for (role, element) in self.parents() {
             // These cut off what is inside them. A page itself is as long as its content, and what is around it isn't.
             if is_in_page || matches!(role.as_str(), "AXScrollArea" | "AXWindow") {
@@ -336,7 +343,11 @@ impl Destination {
                 // The outermost page is the one in the address bar.
                 outside.website = element.website().or(outside.website);
             }
+            if role == "AXWindow" {
+                title = element.text("AXTitle");
+            }
         }
+        outside.is_private = private::is_private(&self.app.id, title.as_deref());
         outside
     }
 }
@@ -346,6 +357,7 @@ impl Destination {
 struct Outside {
     is_web_page: bool,
     website: Option<String>,
+    is_private: bool,
     /// The part of the field that isn't scrolled away or behind an edge.
     visible: Option<CGRect>,
 }
@@ -429,6 +441,8 @@ pub struct Around {
     pub hints: Vec<String>,
     /// The website, such as "github.com".
     pub website: Option<String>,
+    /// Whether it is in a private browser window, or can be. Nothing from there may stay.
+    pub is_private: bool,
     /// `None` when text is selected, in an empty field, out of sight, and where the app doesn't say. In a browser,
     /// [`WebCursor`](crate::WebCursor) makes it say so.
     pub caret: Option<Caret>,
