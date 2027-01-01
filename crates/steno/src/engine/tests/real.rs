@@ -92,7 +92,11 @@ impl World for Real {
 
     fn start_calls(&mut self, _: Store, _: calls::Settings) {}
 
-    fn tell_calls(&mut self, _: calls::Input) {}
+    fn tell_calls(&mut self, input: calls::Input) {
+        if let calls::Input::Quit { .. } = input {
+            let _ = self.inbox.send(Input::CallsLeft);
+        }
+    }
 
     fn start_tabs(&mut self, _: Store, _: crate::tab::Settings) {}
 
@@ -153,11 +157,13 @@ impl World for Real {
 
     fn stop_watching(&mut self) {}
 
-    fn download(&mut self, _: u64, _: Package, _: PathBuf) {
-        panic!("this test needs the models in STENO_MODELS");
+    fn download(&mut self, number: u64, package: Package, models: PathBuf) {
+        self.mac.download(number, package, models);
     }
 
-    fn stop_download(&mut self) {}
+    fn stop_download(&mut self) {
+        self.mac.stop_download();
+    }
 
     fn ask_for(&mut self, _: Permission) {}
 
@@ -184,12 +190,23 @@ struct Studio {
 
 impl Studio {
     fn new() -> Self {
-        let folder = tempfile::tempdir().unwrap();
         let path = |name| PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("{name} is missing")));
+        let mut studio = Self::with(path("STENO_HELPER"), path("STENO_MODELS"));
+        let started = Instant::now();
+        while !studio.is_ready() {
+            assert!(started.elapsed() < Duration::from_secs(60), "the speech model doesn't load");
+            thread::sleep(Duration::from_millis(20));
+        }
+        println!("ready after {:.1} s", started.elapsed().as_secs_f32());
+        studio
+    }
+
+    fn with(helper: PathBuf, models: PathBuf) -> Self {
+        let folder = tempfile::tempdir().unwrap();
         let (inbox, input) = channel();
         let (window, updates) = unbounded();
         let (landed, written) = channel();
-        let (answers, helper, models) = (inbox.clone(), path("STENO_HELPER"), path("STENO_MODELS"));
+        let answers = inbox.clone();
         let store = folder.path().join("store");
         let folders = Folders { store, models: models.clone(), log: Log::to(folder.path().join("steno.log")) };
         let keys = Arc::new(Keys::new(folder.path().join("keys")));
@@ -213,14 +230,7 @@ impl Studio {
             };
             Engine::new(world, folders, keys, 16).run(&input);
         });
-        let mut studio = Self { inbox, updates, written, engine: Some(engine), count: 0, _folder: folder };
-        let started = Instant::now();
-        while !studio.is_ready() {
-            assert!(started.elapsed() < Duration::from_secs(60), "the speech model doesn't load");
-            thread::sleep(Duration::from_millis(20));
-        }
-        println!("ready after {:.1} s", started.elapsed().as_secs_f32());
-        studio
+        Self { inbox, updates, written, engine: Some(engine), count: 0, _folder: folder }
     }
 
     /// Reads what came for the window.
@@ -348,4 +358,44 @@ fn an_hour_of_dictating_leaves_memory_flat() {
     };
     let ((app, helper), (app_later, helper_later)) = (average(&seen[1..7]), average(&seen[7..]));
     assert!(app_later < app + 10 && helper_later < helper + 75, "{seen:?}");
+}
+
+/// From Hugging Face, through the same code as a click on the Models page: half of it, a stop, and then all of it.
+#[test]
+#[ignore = "downloads half a GB"]
+fn a_model_comes_from_its_address() {
+    let models = tempfile::tempdir().unwrap();
+    // A new Steno gets these first.
+    for file in [speech(), speakers()].into_iter().flat_map(Package::files) {
+        std::fs::write(models.path().join(file.name()), "").unwrap();
+    }
+    let mut studio = Studio::with("/nowhere".into(), models.path().into());
+    let package = package(Job::Tab, "Qwen3.5 0.8B Base");
+    let mut until = |act: Action, is_done: &dyn Fn(&State) -> bool| {
+        studio.inbox.send(Input::Action(act)).unwrap();
+        let started = Instant::now();
+        loop {
+            assert!(started.elapsed() < Duration::from_secs(600), "it takes too long");
+            thread::sleep(Duration::from_millis(20));
+            let mut states = std::iter::from_fn(|| studio.updates.try_recv().ok()).filter_map(|update| match update {
+                Update::State(state) => Some(state),
+                _ => None,
+            });
+            if states.any(|state| is_done(&state)) {
+                return started.elapsed().as_secs_f32();
+            }
+        }
+    };
+    let choose = || Action::UseModel(Job::Tab, package.model().into());
+    until(choose(), &|state| state.downloading.get(&package).is_some_and(|done| *done > 0.5));
+    until(Action::StopDownload(package), &|state| state.downloading.is_empty());
+    let left = || std::fs::read_dir(models.path()).unwrap().count();
+    let stopped = Instant::now();
+    while left() > 3 {
+        assert!(stopped.elapsed() < Duration::from_secs(5), "what the owner stopped is deleted");
+    }
+    let time = until(choose(), &|state| state.ready(Job::Tab) == Some(package));
+    println!("{} in {time:.0} s", package.size());
+    assert_eq!(package.path(models.path()).metadata().unwrap().len(), package.bytes());
+    assert_eq!(left(), 4);
 }

@@ -8381,6 +8381,7 @@ dependencies = [
  "objc2-vision",
  "rtrb",
  "sonora-aec3",
+ "steno-core",
  "steno-tab",
  "steno-text",
  "thiserror 2.0.27",

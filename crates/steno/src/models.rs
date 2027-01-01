@@ -2,11 +2,15 @@
 //!
 //! `models.jsonl` holds one model per line, cut from the research on `research/small-models`
 //! (`docs/research/small-models/models.json`). Its first line says how much memory each Mac has free for models.
-//! Models that first need an adapter for a job are left out of that job.
+//! A model that can't do a job in practice isn't in that job. For the text models, `docs/research/text-models.md` says how
+//! that was tried. It is why only Apple's model cleans up what somebody dictates.
 //!
 //! A model that Steno can run has `files`, the best one first, in the same order as the memory in its jobs. Each has its
 //! address at one fixed version. `scripts/model-files` looks up its size and checksum. A row without files shows, and can't
 //! be used yet.
+//!
+//! The research also says which models can learn on which Mac (`learning`, `macs`). Those columns come here with the
+//! Adapter, when Tab gets one.
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
@@ -44,8 +48,6 @@ pub struct Model {
     live: Option<f32>,
     voices: Option<f32>,
     multilingual: Option<f32>,
-    /// Memory in GB to learn the owner's style, for models that can.
-    training: Option<f32>,
     jobs: BTreeMap<Job, Fit>,
     #[serde(default)]
     files: Vec<ModelFile>,
@@ -62,7 +64,6 @@ struct Fit {
 struct Mac {
     ram: u64,
     free: f32,
-    training: f32,
 }
 
 #[derive(Deserialize)]
@@ -177,7 +178,6 @@ pub struct Row {
     pub score: Option<f32>,
     pub gb: f32,
     pub fits: bool,
-    pub learns: bool,
     pub recommended: bool,
     /// `None` when Steno can't run it yet, and for the model that is part of macOS.
     pub package: Option<Package>,
@@ -221,11 +221,13 @@ impl Job {
         matches!(self, Self::TalkSpeech | Self::CallLive | Self::CallSecondPass)
     }
 
-    pub fn score_name(self) -> &'static str {
+    /// `None` when nobody compared the models for it.
+    pub fn score_name(self) -> Option<&'static str> {
         match self {
-            Self::TalkSpeech | Self::CallSecondPass | Self::CallLive => "English Errors",
-            Self::CallVoices => "Speaker Errors",
-            Self::TalkCleanup | Self::CallNotes | Self::Tab => "Language Score",
+            Self::TalkSpeech | Self::CallSecondPass | Self::CallLive => Some("English Errors"),
+            Self::CallVoices => Some("Speaker Errors"),
+            Self::Tab => Some("Language Score"),
+            Self::TalkCleanup | Self::CallNotes => None,
         }
     }
 
@@ -260,10 +262,8 @@ pub fn rows(job: Job, memory: u64) -> Vec<Row> {
                 model,
                 score: model.score(job),
                 gb: fit.gb[file],
-                // Nothing else cleans up what somebody dictates yet.
-                package: model.files.get(file).filter(|_| job != Job::TalkCleanup).map(|file| Package { model, file }),
+                package: model.files.get(file).map(|file| Package { model, file }),
                 fits: best.is_some(),
-                learns: job == Job::Tab && model.training.is_some_and(|gb| gb <= mac.training),
                 recommended: false,
             };
             Some((&fit.mark, row))
@@ -330,12 +330,6 @@ mod tests {
         let big =
             |memory| rows(Job::Tab, memory).into_iter().find(|row| row.model.name == "Gemma 4 31B Base").unwrap().fits;
         assert!(!big(8) && !big(16) && big(32));
-    }
-
-    #[test]
-    fn learning_needs_more_memory_than_running() {
-        let learns = |memory| rows(Job::Tab, memory).into_iter().filter(|row| row.learns).count();
-        assert!(learns(8) > 0 && learns(8) < learns(16));
     }
 
     #[test]
