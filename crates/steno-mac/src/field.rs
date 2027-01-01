@@ -311,9 +311,11 @@ impl Destination {
             })
     }
 
-    /// Where the window of this field is on the screen, and the part of the field that shows.
+    /// Where the window of this field is on the screen, and the part of the field that shows. A sheet or a popover is a window
+    /// of its own on the screen, and covers the one that it belongs to.
     pub(crate) fn frames(&self) -> Option<(CGRect, CGRect)> {
-        let window = self.parents().find(|(role, _)| role == "AXWindow")?.1.frame()?;
+        let is_window = |role: &str| matches!(role, "AXSheet" | "AXPopover" | "AXWindow");
+        let window = self.parents().find(|(role, _)| is_window(role))?.1.frame()?;
         Some((window, self.outside().visible?))
     }
 

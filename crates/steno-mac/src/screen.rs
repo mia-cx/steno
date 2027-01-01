@@ -10,8 +10,8 @@
 use crate::{Destination, Refusal};
 use block2::RcBlock;
 use objc2::{AnyThread, rc::Retained};
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::CGImage;
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGImage, CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowNumber};
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSString};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow,
@@ -90,8 +90,8 @@ fn picture(pid: i32, frame: CGRect) -> Option<CFRetained<CGImage>> {
         unsafe { answer(&told)?.windows() }.iter().filter(of_app).collect()
     };
     // SAFETY: as above.
-    let frames: Vec<_> = windows.iter().map(|window| unsafe { window.frame() }).collect();
-    let window = &windows[same(&frames, frame)?];
+    let frames: Vec<_> = windows.iter().map(|window| unsafe { (window.windowID(), window.frame()) }).collect();
+    let window = &windows[own(&frames, &front_to_back(), frame)?];
 
     let (tell, told) = channel();
     let hear = RcBlock::new(move |image: *mut CGImage, _: *mut NSError| {
@@ -107,6 +107,8 @@ fn picture(pid: i32, frame: CGRect) -> Option<CFRetained<CGImage>> {
         settings.setWidth((frame.size.width * scale) as usize);
         settings.setHeight((frame.size.height * scale) as usize);
         settings.setScalesToFit(true);
+        // What floats above it is another window.
+        settings.setIncludeChildWindows(false);
         settings.setShowsCursor(false);
         settings.setIgnoreShadowsSingleWindow(true);
         SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, &settings, Some(&hear));
@@ -118,17 +120,39 @@ fn area(rect: CGRect) -> f64 {
     rect.size.width * rect.size.height
 }
 
-/// Which of these frames is the one of the field's own window. `None` when none of them is, because a picture of another
-/// window would show what Tab has no business with.
-fn same(frames: &[CGRect], window: CGRect) -> Option<usize> {
+/// The numbers of the windows on the screen, the one in front first.
+fn front_to_back() -> Vec<u32> {
+    let options = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let Some(windows) = CGWindowListCopyWindowInfo(options, 0) else { return Vec::new() };
+    // SAFETY: macOS gives a list of dictionaries with texts as keys.
+    let windows = unsafe { windows.cast_unchecked::<CFDictionary<CFString, CFType>>() };
+    // SAFETY: a constant of Core Graphics.
+    let number = |window: CFRetained<CFDictionary<CFString, CFType>>| window.get(unsafe { kCGWindowNumber });
+    let number = |window| number(window)?.downcast::<CFNumber>().ok()?.as_i64()?.try_into().ok();
+    windows.iter().filter_map(number).collect()
+}
+
+/// Which of these is the field's own window, by its number and its frame. An app can have more with the same frame, such as
+/// browser windows that fill the screen. The one with the cursor is in front of those. `None` when that isn't certain,
+/// because a picture of another window would show what Tab has no business with.
+fn own(windows: &[(u32, CGRect)], front_to_back: &[u32], window: CGRect) -> Option<usize> {
     /// Apps and macOS can differ by a border.
     const LEAST: f64 = 0.8;
+    /// Two that differ by less than this can both be it.
+    const EVEN: f64 = 0.02;
     let likeness = |frame: &CGRect| {
         let both = area(crate::field::overlap(*frame, window));
         both / (area(*frame) + area(window) - both).max(1.)
     };
-    let all = frames.iter().map(likeness).enumerate();
-    all.filter(|(_, likeness)| *likeness >= LEAST).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(index, _)| index)
+    let all: Vec<_> = windows.iter().map(|(_, frame)| likeness(frame)).collect();
+    let best = all.iter().copied().max_by(f64::total_cmp).filter(|best| *best >= LEAST)?;
+    let alike: Vec<_> = (0..all.len()).filter(|index| all[*index] >= best - EVEN).collect();
+    if let [only] = alike[..] {
+        return Some(only);
+    }
+    let place = |index: &usize| front_to_back.iter().position(|number| *number == windows[*index].0);
+    let places: Option<Vec<_>> = alike.iter().map(|index| Some((place(index)?, *index))).collect();
+    places?.into_iter().min().map(|(_, index)| index)
 }
 
 /// The text in a picture, and where it is as parts of its width and height, from the top left corner.
@@ -254,13 +278,33 @@ mod tests {
         assert!(far[3] == 0. && far[2] < far[0] && far[0] < far[1], "{far:?}");
     }
 
-    /// An app can have more windows, and one that lies on another can have almost its size.
     #[test]
-    fn only_the_window_of_the_field_is_the_same_one() {
+    fn only_the_own_window_of_a_field_is_read() {
         let window = rect(100., 100., 800., 600.);
-        let others = [rect(100., 100., 800., 300.), rect(300., 100., 800., 600.), rect(0., 0., 1_440., 900.)];
-        assert_eq!(same(&others, window), None);
-        assert_eq!(same(&[others[0], rect(99., 99., 802., 602.), others[2]], window), Some(1));
-        assert_eq!(same(&[], window), None);
+        let [low, aside, full] =
+            [rect(100., 100., 800., 300.), rect(300., 100., 800., 600.), rect(0., 0., 1_440., 900.)];
+        let with_border = rect(99., 99., 802., 602.);
+        assert_eq!(own(&[(1, low), (2, aside), (3, full)], &[1, 2, 3], window), None);
+        assert_eq!(own(&[(1, low), (2, with_border), (3, full)], &[3, 1, 2], window), Some(1));
+        assert_eq!(own(&[], &[], window), None);
+    }
+
+    /// Two browser windows that fill the screen. ScreenCaptureKit names them in any order.
+    #[test]
+    fn of_two_windows_with_one_frame_the_front_one_is_read_or_none() {
+        let window = rect(0., 25., 1_440., 875.);
+        let palette = (7, rect(600., 300., 240., 180.));
+        for windows in [[(5, window), (6, window), palette], [palette, (6, window), (5, window)]] {
+            let read = |order: &[u32]| own(&windows, order, window).map(|index| windows[index].0);
+            assert_eq!((read(&[5, 6]), read(&[6, 5])), (Some(5), Some(6)));
+            // A window of another app and a palette of this one are in front of both.
+            assert_eq!(read(&[9, 7, 6, 5]), Some(6));
+            assert_eq!(read(&[7, 5, 9, 6]), Some(5));
+            // Nobody knows where both are.
+            assert_eq!((read(&[5, 7]), read(&[])), (None, None));
+        }
+        // A cascade: the other one is in front, and is still not it.
+        let behind = [(5, rect(22., 47., 1_418., 853.)), (6, window)];
+        assert_eq!(own(&behind, &[5, 6], window), Some(1));
     }
 }
