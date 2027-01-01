@@ -1,20 +1,25 @@
 //! The keys that Steno sends, and the state of the keyboard.
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
-use objc2_core_foundation::{CFData, CFNumber, CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFArray, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGSessionCopyCurrentDictionary,
 };
-use std::ffi::c_void;
+use std::{
+    ffi::c_void,
+    ptr::{NonNull, null_mut},
+};
 
 const COMMAND: u16 = 55;
 /// Where V sits on most layouts, for a layout that macOS can't describe.
-const USUAL_V: u16 = 9;
+pub const USUAL_V: u16 = 9;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     static kTISPropertyUnicodeKeyLayoutData: *const c_void;
     fn TISCopyCurrentKeyboardLayoutInputSource() -> *mut c_void;
+    static kTISPropertyInputSourceID: *const CFString;
+    fn TISCreateInputSourceList(properties: &CFDictionary, all: u8) -> *mut CFArray;
     fn TISGetInputSourceProperty(source: *mut c_void, key: *const c_void) -> *const CFData;
     fn LMGetKbdType() -> u8;
     fn UCKeyTranslate(
@@ -35,33 +40,71 @@ unsafe extern "C" {
     fn GetProcessPID(process: *const [u32; 2], pid: *mut i32) -> i32;
 }
 
-/// The key that means V while Command is down, so that pasting also works on Dvorak. The lookup comes from Handy (MIT),
-/// github.com/cjpais/Handy, `src-tauri/src/input.rs`.
-fn v_key(_: MainThreadMarker) -> u16 {
+/// A layout that this Mac has, also when the owner doesn't use it. Whoever asks releases it.
+unsafe fn layout(name: &str) -> *mut c_void {
+    let name = CFString::from_str(name);
+    // SAFETY: macOS gives a list of sources, or nothing. The one that comes out is kept beyond its list.
+    unsafe {
+        let properties = CFDictionary::from_slices(&[&*kTISPropertyInputSourceID], &[&*name]);
+        let Some(all) = NonNull::new(TISCreateInputSourceList(properties.as_opaque(), 1)) else { return null_mut() };
+        let all = CFRetained::from_raw(all.cast::<CFArray<CFType>>());
+        all.get(0).map_or(null_mut(), |source| CFRetained::into_raw(source).as_ptr().cast())
+    }
+}
+
+/// Asks the keyboard layout that is in use, or the one with this name. `ask` gets a function that says what a key types,
+/// with or without Command.
+fn with_layout<T>(
+    name: Option<&str>,
+    ask: impl FnOnce(&dyn Fn(u16, bool) -> Option<String>) -> T,
+    _: MainThreadMarker,
+) -> Option<T> {
     const DISPLAY: u16 = 3;
     const COMMAND_DOWN: u32 = 1;
     const NO_DEAD_KEYS: u32 = 1;
     // SAFETY: we are on the main thread, which these calls need. The layout belongs to `source`, and `source` is
     // released only after the last look at it. `out` says how much room it has.
     unsafe {
-        let source = TISCopyCurrentKeyboardLayoutInputSource();
+        let source = match name {
+            None => TISCopyCurrentKeyboardLayoutInputSource(),
+            Some(name) => layout(name),
+        };
         if source.is_null() {
-            return USUAL_V;
+            return None;
         }
         let layout = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData).as_ref();
-        let types_v = |layout: &CFData, key| {
-            let (mut dead, mut length, mut out) = (0, 0, [0u16; 4]);
-            let (dead, length, room, start) = (&mut dead, &mut length, out.len(), out.as_mut_ptr());
-            let keyboard = LMGetKbdType().into();
-            let layout = layout.byte_ptr();
-            UCKeyTranslate(layout, key, DISPLAY, COMMAND_DOWN, keyboard, NO_DEAD_KEYS, dead, room, length, start) == 0
-                && *length == 1
-                && out[0] == u16::from(b'v')
-        };
-        let key = layout.and_then(|layout| (0..128).find(|key| types_v(layout, *key)));
+        let answer = layout.map(|layout| {
+            ask(&|key, with_command| {
+                let (mut dead, mut length, mut out) = (0, 0, [0u16; 4]);
+                let (dead, length, room, start) = (&mut dead, &mut length, out.len(), out.as_mut_ptr());
+                let (held, keyboard) = (if with_command { COMMAND_DOWN } else { 0 }, LMGetKbdType().into());
+                let layout = layout.byte_ptr();
+                let error =
+                    UCKeyTranslate(layout, key, DISPLAY, held, keyboard, NO_DEAD_KEYS, dead, room, length, start);
+                (error == 0).then(|| String::from_utf16_lossy(&out[..*length]))
+            })
+        });
         CFRelease(source);
-        key.unwrap_or(USUAL_V)
+        answer
     }
+}
+
+/// The key that means V while Command is down, so that pasting also works on Dvorak. The lookup comes from Handy (MIT),
+/// github.com/cjpais/Handy, `src-tauri/src/input.rs`.
+pub fn v_key(mtm: MainThreadMarker) -> u16 {
+    let find =
+        |types: &dyn Fn(u16, bool) -> Option<String>| (0..128).find(|key| types(*key, true).as_deref() == Some("v"));
+    with_layout(None, find, mtm).flatten().unwrap_or(USUAL_V)
+}
+
+/// What is printed on a key that types something, on the keyboard in use or on another one, such as
+/// `com.apple.keylayout.French`.
+pub fn printed(key: u16, layout: Option<&str>, mtm: MainThreadMarker) -> Option<String> {
+    let text = with_layout(layout, |types| types(key, false), mtm).flatten()?;
+    let large = text.to_uppercase();
+    // ß is printed as it is.
+    let text = if large.chars().count() == 1 { large } else { text };
+    text.chars().any(|letter| !letter.is_whitespace() && !letter.is_control()).then_some(text)
 }
 
 /// The four events of Command+V, in order.

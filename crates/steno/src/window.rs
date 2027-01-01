@@ -23,6 +23,7 @@ use std::{
 
 mod cloud;
 mod home;
+mod key_row;
 mod models;
 mod privacy;
 mod search;
@@ -105,6 +106,7 @@ pub struct Main {
     cloud: cloud::Form,
     about_me: Entity<TextareaState>,
     sentence: Entity<InputState>,
+    talk_key: Entity<key_row::KeyRow>,
     tabs: [FocusHandle; Page::ALL.len()],
     _changes: Vec<Subscription>,
 }
@@ -136,7 +138,12 @@ impl Main {
                 }
                 cx.notify();
             }),
-            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.talk_key.update(cx, |row, cx| row.stop(cx));
+                }
+                cx.notify();
+            }),
             cx.subscribe(&search, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.most = home::MOST;
@@ -189,6 +196,7 @@ impl Main {
                 }));
             }
         }
+        let talk_key = settings::talk_key(&steno, cx);
         let mut main = Self {
             steno,
             page,
@@ -210,6 +218,7 @@ impl Main {
             cloud,
             about_me,
             sentence,
+            talk_key: cx.new(|_| talk_key),
             tabs: Page::ALL.map(|_| cx.focus_handle().tab_stop(true)),
             _changes: changes,
         };
@@ -225,6 +234,7 @@ impl Main {
             search.set_value("", window, cx);
             search.set_placeholder(page.search_hint(), window, cx);
         });
+        self.talk_key.update(cx, |row, cx| row.stop(cx));
         self.steno.clone().send(Action::Forget, cx);
         self.open_job(self.job, cx);
     }

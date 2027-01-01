@@ -192,7 +192,7 @@ fn main() {
         llama.open(&Tools::read().await).await.unwrap_or_else(|error| panic!("{error}"))
     });
     let on_press = |shortcut, press| later(move |state| state.press(shortcut, press));
-    let shortcuts = Rc::new(Shortcuts::new(on_press, mtm).expect("shortcuts"));
+    let shortcuts = Rc::new(Shortcuts::new(on_press, mtm));
     let [all, word] = ["Tab", "alt+Tab"].map(|keys| keys.parse().expect("a shortcut"));
     let watch = FieldWatch::new(
         |_| true,

@@ -3,7 +3,7 @@ use super::{Input, log::Log};
 use crate::{
     agents, calls,
     models::Package,
-    state::{AppRule, Permission, State, TalkKey},
+    state::{AppRule, Permission, State},
     tab,
 };
 use std::{
@@ -11,6 +11,7 @@ use std::{
     time::SystemTime,
 };
 use steno_core::talk::{Bar, Id};
+use steno_mac::HoldKey;
 use steno_store::{CallId, Store};
 
 /// Work for a thread of its own. What it gives comes back as input.
@@ -109,7 +110,7 @@ pub enum Update {
     /// Everything is finished, so the app can go.
     Left,
     /// The key to talk, and `None` while Talk is off.
-    TalkKey(Option<TalkKey>),
+    TalkKey(Option<HoldKey>),
     /// Whether Escape belongs to Steno.
     Escape(bool),
 }

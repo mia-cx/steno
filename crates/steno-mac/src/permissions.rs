@@ -166,7 +166,7 @@ fn may_control_target(target: &CFString) -> Option<bool> {
     Some(unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) })
 }
 
-fn is_trusted() -> bool {
+pub(crate) fn is_trusted() -> bool {
     // SAFETY: a question without arguments.
     unsafe { AXIsProcessTrusted() }
 }
