@@ -257,7 +257,7 @@ impl Listener {
     fn words_afresh(&mut self, heard: &mut Found) -> Result<()> {
         let words = match &mut self.words {
             Ears::Live(words) => words.start_afresh()?,
-            Ears::Pieces(pieces) => pieces.end(self.heard)?,
+            Ears::Pieces(pieces) => pieces.end(pieces.heard())?,
         };
         self.add(words, heard);
         if let Models::Alone(voice, pauses) = &mut self.company {

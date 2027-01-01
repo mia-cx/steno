@@ -36,6 +36,11 @@ impl Pieces {
         self.began
     }
 
+    /// The end of the sound that it has. The listener can have more, which comes in the next steps.
+    pub fn heard(&self) -> u64 {
+        self.began + self.sound.len() as u64
+    }
+
     pub fn hear(&mut self, samples: &[f32]) {
         self.sound.extend_from_slice(samples);
     }

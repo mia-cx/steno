@@ -306,11 +306,13 @@ fn memory(process: i32) -> u64 {
 #[ignore = "needs the models, and takes as long as the sound"]
 fn real_models_turn_a_dictation_into_text() {
     let mut studio = Studio::new();
+    let helper_of_now = helper();
     for (path, sound) in sounds() {
         let (text, took) = studio.dictate(&sound, true, || {});
         let seconds = sound.len() / SECOND;
         println!("{path}\t{seconds} s\t{} ms\t{text}", took.as_millis());
         assert!(!text.is_empty());
+        assert_eq!(helper(), helper_of_now, "the helper stopped and started again");
         thread::sleep(Duration::from_millis(500));
     }
 }
