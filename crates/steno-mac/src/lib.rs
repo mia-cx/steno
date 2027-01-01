@@ -18,6 +18,7 @@ pub mod microphone;
 mod notices;
 pub mod pdf;
 pub mod permissions;
+mod screen;
 mod shortcuts;
 mod sound;
 mod suggestion;
@@ -35,6 +36,7 @@ pub use insert::{Insertion, Permit, Trace};
 #[doc(hidden)]
 pub use keys::paste_events;
 pub use notices::FieldWatch;
+pub use screen::Line;
 pub use shortcuts::{Press, Shortcut, Shortcuts};
 pub use suggestion::{Suggestion, Taken};
 

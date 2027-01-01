@@ -311,6 +311,12 @@ impl Destination {
             })
     }
 
+    /// Where the window of this field is on the screen, and the part of the field that shows.
+    pub(crate) fn frames(&self) -> Option<(CGRect, CGRect)> {
+        let window = self.parents().find(|(role, _)| role == "AXWindow")?.1.frame()?;
+        Some((window, self.outside().visible?))
+    }
+
     fn outside(&self) -> Outside {
         let mut outside = Outside { visible: self.spot.field.frame(), ..Outside::default() };
         let mut is_in_page = false;
@@ -342,7 +348,7 @@ struct Outside {
     visible: Option<CGRect>,
 }
 
-fn overlap(a: CGRect, b: CGRect) -> CGRect {
+pub(crate) fn overlap(a: CGRect, b: CGRect) -> CGRect {
     let (left, top) = (a.origin.x.max(b.origin.x), a.origin.y.max(b.origin.y));
     let right = (a.origin.x + a.size.width).min(b.origin.x + b.size.width);
     let bottom = (a.origin.y + a.size.height).min(b.origin.y + b.size.height);
