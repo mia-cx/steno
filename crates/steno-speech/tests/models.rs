@@ -16,6 +16,8 @@ use steno_core::{
 use steno_speech::{Beginning, Client, Company, Delay, Event, Helper, Listener, ModelFile, Settings};
 
 const SOURCE: SourceId = SourceId(0);
+/// A model that can't listen live, from the table of the app. Tests use it when it lies beside the others.
+const NOT_LIVE: &str = "cohere-transcribe-2.0-nano-Q4_K_M.gguf";
 
 /// Two languages with a pause between them, so that the words start afresh. The kill comes in the middle.
 #[test]
@@ -57,7 +59,7 @@ fn a_whole_recording_becomes_words() {
     let client = Client::start(helper, |_, _, _| unreachable!(), move |event| drop(sender.send(event)));
     let words = models.join(ModelFile::WORDS.name());
     client.load(words.clone());
-    let recording = client.transcribe(SOURCE, words, Some("en".into()), Vec::new(), sound);
+    let recording = client.transcribe(SOURCE, words, Vec::new(), Vec::new(), None, sound);
     let tokens = events.iter().find_map(|event| match event {
         Event::Transcribed { job, tokens, .. } => Some((job, tokens)),
         Event::Failed { reason, .. } => panic!("{reason}"),
@@ -74,12 +76,22 @@ fn a_whole_recording_becomes_words() {
 #[test]
 fn moments_are_the_same_in_pieces_of_any_size() {
     let Some(models) = models(&[ModelFile::WORDS, ModelFile::VOICE]) else { return };
+    moments_are_the_same(&models, models.join(ModelFile::WORDS.name()));
+    let not_live = models.join(NOT_LIVE);
+    if not_live.exists() {
+        moments_are_the_same(&models, not_live);
+    } else {
+        eprintln!("SKIP a model that can't listen live, because {NOT_LIVE} isn't there");
+    }
+}
+
+fn moments_are_the_same(models: &Path, words: PathBuf) {
     let sentences = ["Good morning.", "Shall we start?", "I looked at the budget.", "That is fine."];
     let sound: Vec<f32> = sentences.into_iter().flat_map(|text| speak("Samantha", text)).collect();
     let settings = Settings {
-        words: models.join(ModelFile::WORDS.name()),
+        words,
         delay: Delay::Long,
-        language: Some("en".into()),
+        spoken: Vec::new(),
         terms: Vec::new(),
         company: Company::Alone { voice: models.join(ModelFile::VOICE.name()) },
     };
@@ -97,6 +109,7 @@ fn moments_are_the_same_in_pieces_of_any_size() {
         (words, certain)
     };
     let expected = hear(1_600);
+    assert!(!expected.0.is_empty());
     for piece in [700, 8_000] {
         assert_eq!(hear(piece), expected, "in pieces of {piece}");
     }
@@ -108,7 +121,7 @@ fn listen(models: &Path, company: Company, sound: &[f32], kill_at: Option<usize>
     let helper = Helper::new(env!("CARGO_BIN_EXE_steno-speech-helper").into());
     let client = Client::start(helper, |_, _, _| unreachable!(), move |event| drop(sender.send(event)));
     let words = models.join(ModelFile::WORDS.name());
-    let settings = Settings { words, delay: Delay::Long, language: None, terms: Vec::new(), company };
+    let settings = Settings { words, delay: Delay::Long, spoken: Vec::new(), terms: Vec::new(), company };
     let job = client.listen(SOURCE, settings, 0, 0);
     let (before, after) = sound.split_at(kill_at.unwrap_or(0));
     client.hear(job, before);

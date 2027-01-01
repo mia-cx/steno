@@ -6,11 +6,13 @@ use std::{
 use self_cell::{MutBorrow, self_cell};
 use serde::{Deserialize, Serialize};
 use steno_core::{SAMPLE_RATE, transcript::Token};
-use transcribe_cpp::{
-    Backend, Model, ParakeetBufferedStreamOptions, RunOptions, Session, Stream, StreamExtension, StreamOptions,
-};
+use transcribe_cpp::{Backend, Model, RunOptions, Session, Stream, StreamOptions};
 
-use crate::{Result, load};
+use crate::{
+    Error, Result,
+    abilities::{Abilities, Pace},
+    load,
+};
 
 /// How much audio the model waits for before it writes a word. Longer is more accurate and less work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,16 +21,6 @@ pub enum Delay {
     Short,
     /// 1.12 seconds.
     Long,
-}
-
-impl Delay {
-    /// Milliseconds that the model writes down at a time, and that it wants to hear after those.
-    fn steps(self) -> (i32, i32) {
-        match self {
-            Self::Short => (160, 400),
-            Self::Long => (560, 560),
-        }
-    }
 }
 
 /// What the words model did, in order.
@@ -80,11 +72,11 @@ const CLEAR_VOICE: &[u8] = include_bytes!("clear_voice.pcm");
 /// The most sound to go back to when a stream is woken.
 const RECENT: u64 = 60 * SECOND;
 
-/// Turns live audio into words, with Nemotron Labs Unified.
+/// Turns live audio into words, with a model that can listen.
 pub struct LiveWords {
     path: PathBuf,
     options: RunOptions,
-    delay: Delay,
+    pace: Pace,
     warm_up: u64,
     run: Run,
     resume_from: u64,
@@ -98,9 +90,9 @@ pub struct LiveWords {
 }
 
 impl LiveWords {
-    /// A second stream loads the same file again, which shares the memory of the weights. Without a `language` the model
-    /// finds out by itself, also when it changes. `terms` are names and words to recognise, for models that take them
-    /// live.
+    /// A second stream loads the same file again, which shares the memory of the weights. The model finds the language by
+    /// itself, also when it changes. `spoken` are those of the owner, for one that can't. `terms` are names and words to
+    /// recognise, for models that take them live.
     ///
     /// The first audio is at `heard_from`, and the first words that it gives are at `words_from`. When it starts afresh by
     /// itself, it hears `warm_up` again: [`WARM_UP`] for people further away, and nothing for one person near the
@@ -108,19 +100,23 @@ impl LiveWords {
     pub fn load(
         model: &Path,
         delay: Delay,
-        language: Option<&str>,
+        spoken: &[String],
         terms: &[String],
         warm_up: u64,
         heard_from: u64,
         words_from: u64,
     ) -> Result<Self> {
+        let path = model.into();
+        let model = load(model, Backend::Auto)?;
+        let abilities = Abilities::of(&model)?;
+        let pace = abilities.pace(delay).ok_or(Error::CantListen)?;
         let options =
-            RunOptions { language: language.map(Into::into), vocabulary: terms.to_vec(), ..Default::default() };
+            RunOptions { language: abilities.language(spoken), vocabulary: terms.to_vec(), ..Default::default() };
         Ok(Self {
-            path: model.into(),
-            run: Run::start(load(model, Backend::Auto)?, &options, delay, heard_from)?,
+            path,
+            run: Run::start(model, &options, &pace, heard_from)?,
             options,
-            delay,
+            pace,
             warm_up,
             resume_from: words_from,
             refresh_at: words_from + REFRESH,
@@ -138,8 +134,7 @@ impl LiveWords {
 
     /// The moment before which no more words come. The model has worked through the audio up to here, in whole chunks.
     pub fn known_until(&self) -> u64 {
-        let (chunk, after) = self.delay.steps();
-        let (chunk, after) = (samples(chunk.into()), samples(after.into()));
+        let (chunk, after) = (samples(self.pace.chunk.into()), samples(self.pace.after.into()));
         let heard = self.heard - self.run.began + self.run.lead;
         self.run.began + (heard.saturating_sub(after) / chunk * chunk).saturating_sub(self.run.lead)
     }
@@ -171,7 +166,7 @@ impl LiveWords {
     pub fn start_afresh(&mut self) -> Result<Vec<Words>> {
         let tokens = self.run.finish()?;
         let words = self.give(tokens);
-        self.run.start_over(&self.options, self.delay, self.heard, 0)?;
+        self.run.start_over(&self.options, &self.pace, self.heard, 0)?;
         self.keep_from(self.heard);
         Ok(vec![words, self.started_afresh(self.heard)])
     }
@@ -184,7 +179,7 @@ impl LiveWords {
         let (voice, _) = CLEAR_VOICE.as_chunks();
         let voice = voice.iter().map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32768.0);
         let lead: Vec<f32> = voice.chain(sound.iter().copied().take(LEAD as usize)).collect();
-        self.run.start_over(&self.options, self.delay, moment, lead.len() as u64)?;
+        self.run.start_over(&self.options, &self.pace, moment, lead.len() as u64)?;
         self.run.hear(&lead)?;
         let tokens = self.run.hear(sound)?;
         Ok(vec![self.started_afresh(moment), self.give(tokens)])
@@ -201,7 +196,7 @@ impl LiveWords {
             return Ok(Vec::new());
         }
         // One loaded model hears one stream, and the old one goes on until the new one has proved itself.
-        let mut run = Run::start(load(&self.path, Backend::Auto)?, &self.options, self.delay, began)?;
+        let mut run = Run::start(load(&self.path, Backend::Auto)?, &self.options, &self.pace, began)?;
         let tokens = run.hear(&self.recent[(began - first) as usize..])?;
         let same = in_common(&expected, &spoken(&tokens, began..moment));
         if (same < PROOF || same * 10 < expected.len() * 7) && !is_urgent {
@@ -266,14 +261,14 @@ struct Run {
 }
 
 impl Run {
-    fn start(model: Model, options: &RunOptions, delay: Delay, began: u64) -> Result<Self> {
-        Ok(Self { listening: listen(&model, options, delay)?, model, began, lead: 0, taken: 0 })
+    fn start(model: Model, options: &RunOptions, pace: &Pace, began: u64) -> Result<Self> {
+        Ok(Self { listening: listen(&model, options, pace)?, model, began, lead: 0, taken: 0 })
     }
 
-    fn start_over(&mut self, options: &RunOptions, delay: Delay, began: u64, lead: u64) -> Result<()> {
+    fn start_over(&mut self, options: &RunOptions, pace: &Pace, began: u64, lead: u64) -> Result<()> {
         // One model hears one stream, so the old one has to end first.
         self.listening.with_dependent_mut(|_, stream| stream.reset());
-        self.listening = listen(&self.model, options, delay)?;
+        self.listening = listen(&self.model, options, pace)?;
         (self.began, self.lead, self.taken) = (began, lead, 0);
         Ok(())
     }
@@ -307,14 +302,8 @@ pub(crate) fn samples(ms: i64) -> u64 {
     ms.max(0) as u64 * SECOND / 1000
 }
 
-fn listen(model: &Model, run: &RunOptions, delay: Delay) -> Result<Listening> {
-    let (chunk, after) = delay.steps();
-    let family = StreamExtension::ParakeetBuffered(ParakeetBufferedStreamOptions {
-        left_ms: Some(5600),
-        chunk_ms: Some(chunk),
-        right_ms: Some(after),
-    });
-    let options = StreamOptions { family: Some(family), ..Default::default() };
+fn listen(model: &Model, run: &RunOptions, pace: &Pace) -> Result<Listening> {
+    let options = StreamOptions { family: Some(pace.options.clone()), ..Default::default() };
     Ok(Listening::try_new(MutBorrow::new(model.session()?), |session| session.borrow_mut().stream(run, &options))?)
 }
 
