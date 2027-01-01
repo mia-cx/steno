@@ -8,7 +8,10 @@ use steno_core::{
     turns::Turns,
 };
 
-use crate::{Delay, Error, LiveSpeakers, LiveVoice, LiveWords, Result, Words, attention::Attention, pieces::Pieces, words::WARM_UP};
+use crate::{
+    Delay, Error, LiveSpeakers, LiveVoice, LiveWords, Result, Words, attention::Attention, pieces::Pieces,
+    words::WARM_UP,
+};
 
 /// How to listen to one Source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,28 +198,24 @@ impl Listener {
         };
         self.add(words, heard);
         let now = at + samples.len() as u64;
-        let mut is_pause = false;
+        let (mut voices, mut is_pause) = (Vec::new(), false);
         match &mut self.company {
             Models::Several(speakers) => {
-                let voices = speakers.hear(samples)?;
-                for voice in &voices {
-                    self.attention.hear_voice(voice.start, voice.end);
-                    if let Ears::Pieces(pieces) = &mut self.words {
-                        pieces.hear_voice(voice.start, voice.end);
-                    }
-                }
-                heard.activity.extend(voices);
+                let new = speakers.hear(samples)?;
+                voices.extend(new.iter().map(|voice| (voice.start, voice.end)));
+                heard.activity.extend(new);
             }
             Models::Alone(voice, pauses) => {
                 for (start, chance) in voice.hear(samples)? {
-                    if chance >= VOICE {
-                        self.attention.hear_voice(start, start + LiveVoice::STEP);
-                        if let Ears::Pieces(pieces) = &mut self.words {
-                            pieces.hear_voice(start, start + LiveVoice::STEP);
-                        }
-                    }
+                    voices.extend((chance >= VOICE).then_some((start, start + LiveVoice::STEP)));
                     is_pause |= pauses.hear(chance, LiveVoice::STEP);
                 }
+            }
+        }
+        for (start, end) in voices {
+            match &mut self.words {
+                Ears::Live(_) => self.attention.hear_voice(start, end),
+                Ears::Pieces(pieces) => pieces.hear_voice(start, end),
             }
         }
         let words = match &mut self.words {
