@@ -250,11 +250,12 @@ impl Listener {
         let words = match &mut self.words {
             Ears::Live(words) => words.start_afresh()?,
             Ears::Pieces(pieces) => {
+                let now = pieces.heard();
                 if matches!(self.company, Models::Several(_)) {
                     // The last second has no voices yet.
-                    pieces.hear_voice(pieces.began(), self.heard);
+                    pieces.hear_voice(pieces.began(), now);
                 }
-                pieces.end(self.heard)?
+                pieces.end(now)?
             }
         };
         self.add(words, heard);

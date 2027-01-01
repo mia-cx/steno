@@ -16,6 +16,8 @@ use steno_core::{
 use steno_speech::{Beginning, Client, Company, Delay, Event, Helper, Listener, ModelFile, Settings};
 
 const SOURCE: SourceId = SourceId(0);
+/// A model that can't listen live, from the table of the app. Tests use it when it lies beside the others.
+const NOT_LIVE: &str = "cohere-transcribe-2.0-nano-Q4_K_M.gguf";
 
 /// Two languages with a pause between them, so that the words start afresh. The kill comes in the middle.
 #[test]
@@ -74,10 +76,20 @@ fn a_whole_recording_becomes_words() {
 #[test]
 fn moments_are_the_same_in_pieces_of_any_size() {
     let Some(models) = models(&[ModelFile::WORDS, ModelFile::VOICE]) else { return };
+    moments_are_the_same(&models, models.join(ModelFile::WORDS.name()));
+    let not_live = models.join(NOT_LIVE);
+    if not_live.exists() {
+        moments_are_the_same(&models, not_live);
+    } else {
+        eprintln!("SKIP a model that can't listen live, because {NOT_LIVE} isn't there");
+    }
+}
+
+fn moments_are_the_same(models: &Path, words: PathBuf) {
     let sentences = ["Good morning.", "Shall we start?", "I looked at the budget.", "That is fine."];
     let sound: Vec<f32> = sentences.into_iter().flat_map(|text| speak("Samantha", text)).collect();
     let settings = Settings {
-        words: models.join(ModelFile::WORDS.name()),
+        words,
         delay: Delay::Long,
         spoken: Vec::new(),
         terms: Vec::new(),
@@ -97,6 +109,7 @@ fn moments_are_the_same_in_pieces_of_any_size() {
         (words, certain)
     };
     let expected = hear(1_600);
+    assert!(!expected.0.is_empty());
     for piece in [700, 8_000] {
         assert_eq!(hear(piece), expected, "in pieces of {piece}");
     }
