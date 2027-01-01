@@ -97,3 +97,24 @@ Apple's text recognition has a fast and an accurate way. Tab uses the fast one.
 - The fast way knows English, German, French, Spanish, Italian and Portuguese, and reads Dutch well. When all of them are asked for, accents come out right in two of three words, instead of one of three. It can't read other alphabets, such as Greek, Russian or Japanese.
 - Small, grey and white-on-dark text is read as well as black on white. On a screen without Retina it reads 82% at 13 points, and 97% when the picture is made twice as large, so Tab asks for that. At 11 points it is 69% there.
 - Taking the picture itself wasn't measured, because no test takes one of a real window.
+
+## Private browser windows
+
+Read on 1 January 2027, for [issue 134](https://github.com/mia-cx/steno/issues/134), in the source of the browsers and in the files of the ones installed on this Mac. No browser was opened for it. **No browser has an attribute that says a window is private. Each one says it in the title that the window has for VoiceOver (`AXTitle`).** That title comes from the browser, after or around the title of the page, so a page can add words to it and can't take any away.
+
+| Browser | What the title of a private window has | Where that is from |
+| --- | --- | --- |
+| Safari 27.3 | The page, then ", Private Browsing", in the language of Safari. In Thai it stands in front. | `-[BrowserWindow accessibilityTitle]` in Safari's own framework, and its texts in every language |
+| Firefox, Zen | The page, the profile, then "— Private Browsing". Without a page: "Mozilla Firefox — Private Browsing". | `getWindowTitleForBrowser` in `Tabbrowser.sys.mjs`, the same in Zen 1.24, and `browser-main-private-*` in `firefox-l10n` |
+| Chrome, Chromium, Helium | "The page - Google Chrome (Incognito)". An ordinary one: "The page - Google Chrome", and " - Mia" with more than one profile. | `AnnotateAccessibleWindowTitleForProfile` in `profile_view_utils.cc`, and all 81 translations |
+| Brave | The same with "(Private)" | `generated_resources_override.grd` in `brave-core`, and all 81 translations |
+| Edge | The same with "(InPrivate)", in every language | The texts of Edge 158. Its code isn't public. |
+| Arc, Vivaldi | Not known. Arc isn't public, and Vivaldi writes its title in an interface of its own. | |
+
+- **In doubt, Tab counts the window as a private one.** So it learns nothing and takes no picture in Arc and Vivaldi, and in a browser window without a title.
+- In a browser made from Chromium a window only counts as ordinary with the name of the browser in the title. While a page asks something, such as a name or a password, the whole window has the title of that question, and "(Incognito)" is gone.
+- A page that writes "Private Browsing" in its own title makes Tab careful in Safari and Firefox. Nothing else happens.
+- Chrome in Russian writes the profile in brackets too. So with more than one profile Tab never learns there.
+- Firefox that always browses privately, a choice in its settings, says so nowhere. Tab can't tell, and learns there. The same goes for browsers that aren't in the table, such as Opera, Orion and DuckDuckGo.
+- A guest window of Chrome counts as private where the title says it in brackets after the name, which is every language except Mongolian.
+- Whether each browser really gives these titles to another app was not seen in a real window.

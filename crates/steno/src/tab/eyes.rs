@@ -25,6 +25,8 @@ pub trait Fields: Send + Sync + 'static {
     fn app_of(&self, field: &Self::Field) -> App;
     /// The text at the cursor. An error when it is a password field, right before its text is read and right after.
     fn read(&self, field: &mut Self::Field) -> Result<Around, Refusal>;
+    /// Whether it is in a private browser window, as in [`Around::is_private`].
+    fn is_private(&self, field: &Self::Field) -> bool;
     /// Tells this field from every other one, as in [`Around::field`].
     fn name(&self, field: &Self::Field) -> String;
     /// The text in the window around it, from a picture.
@@ -84,8 +86,9 @@ impl<F: Fields> Eyes<F> {
         self.is_current(number).then_some(Seen { number, app, what })
     }
 
-    /// The text in the window around the field with the cursor, and the name of that field. A password field, an app where Tab
-    /// is off and Steno itself get no picture. That is asked again after the picture, because it can all change meanwhile.
+    /// The text in the window around the field with the cursor, and the name of that field. A password field, a private
+    /// browser window, an app where Tab is off and Steno itself get no picture. That is asked again after the picture, because
+    /// it can all change meanwhile.
     pub fn look_around(&self) -> Option<(String, Vec<Line>)> {
         let number = self.count.load(Ordering::SeqCst);
         let may_read =
@@ -94,6 +97,7 @@ impl<F: Fields> Eyes<F> {
             let app = self.fields.front().filter(|app| may_read(&app.id))?;
             let field = self.fields.find().ok()?;
             let is_allowed = self.fields.app_of(&field).id == app.id && self.is_current(number) && may_read(&app.id);
+            let is_allowed = is_allowed && !self.fields.is_private(&field);
             is_allowed.then(|| ((app.id, self.fields.name(&field)), field))
         };
         let (place, before) = field()?;
@@ -145,7 +149,7 @@ fn focus(app: &App, name: &str, around: &Around) -> Option<Focus> {
     let hints: Vec<&str> = around.hints.iter().map(String::as_str).collect();
     let kind = field_kind(role, around.is_web_page, &hints)?;
     let (app, app_name) = (Some(app.id.clone()), Some(name.to_owned()));
-    let place = Place { app, app_name, website: around.website.clone(), kind };
+    let place = Place { app, app_name, website: around.website.clone(), kind, is_private: around.is_private };
     let (before, selected, after) = (around.before.clone(), around.selected.clone(), around.after.clone());
     let composing = around.is_composing == Some(true);
     Some(Focus { id: around.field.clone(), place, field: Field { before, selected, after }, composing })

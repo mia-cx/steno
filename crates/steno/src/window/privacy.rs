@@ -101,7 +101,7 @@ impl Main {
                     "Tab Learns From",
                     [
                         self.switch("Suggestions I accept", "", Switch::LearnSuggestions, cx),
-                        self.switch("Everything I type", "", Switch::LearnTyping, cx),
+                        self.switch("Everything I type", "Except in private browser windows", Switch::LearnTyping, cx),
                         self.learned(cx),
                     ]
                     .into_iter()

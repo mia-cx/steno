@@ -27,7 +27,7 @@ const APART: f64 = 600.0;
 const LEAST_LETTERS: usize = 3;
 
 fn place() -> Place {
-    Place { app: Some("com.example.writer".into()), app_name: Some("Writer".into()), website: None, kind: Kind::Text }
+    Place { app: Some("com.example.writer".into()), app_name: Some("Writer".into()), ..Place::default() }
 }
 
 fn bare() -> PromptSettings {

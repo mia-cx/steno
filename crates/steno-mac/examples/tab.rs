@@ -68,7 +68,8 @@ fn focus(app: &App, around: &Around) -> Option<Focus> {
     };
     let hints: Vec<&str> = around.hints.iter().map(String::as_str).collect();
     let kind = field_kind(role, around.is_web_page, &hints)?;
-    let place = Place { app: Some(app.id.clone()), app_name: app.name(), website: around.website.clone(), kind };
+    let (app, app_name, website) = (Some(app.id.clone()), app.name(), around.website.clone());
+    let place = Place { app, app_name, website, kind, is_private: around.is_private };
     let (before, selected, after) = (around.before.clone(), around.selected.clone(), around.after.clone());
     let composing = around.is_composing == Some(true);
     Some(Focus { id: around.field.clone(), place, field: Field { before, selected, after }, composing })

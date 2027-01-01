@@ -146,6 +146,10 @@ impl Fields for Apps {
         field.field()
     }
 
+    fn is_private(&self, field: &Destination) -> bool {
+        field.is_private()
+    }
+
     fn read_window(&self, field: &Destination) -> Result<Vec<Line>, Refusal> {
         field.read_window()
     }
