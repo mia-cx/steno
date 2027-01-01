@@ -703,10 +703,12 @@ impl<P: Parts> Tabs<P> {
         }
     }
 
-    /// What there is to learn, unless the owner keeps Tab out of the app that it is from.
+    /// What there is to learn, unless it is from a private browser window or the owner keeps Tab out of the app.
     fn allowed(&self, learned: &Learned) -> Vec<Passage> {
         let mut passages = learned.passages();
-        passages.retain(|passage| passage.place.app.as_ref().is_some_and(|app| self.settings.rules.allow(app)));
+        passages.retain(|Passage { place, .. }| {
+            !place.is_private && place.app.as_ref().is_some_and(|app| self.settings.rules.allow(app))
+        });
         passages
     }
 
@@ -750,7 +752,7 @@ impl<P: Parts> Tabs<P> {
         let learned = texts.into_iter().filter_map(|text| {
             let at = text.parts.last()?.at;
             let kind = kind_in_stenotab(text.kind.as_deref());
-            let place = Place { app: text.app, app_name: None, website: text.website, kind };
+            let place = Place { app: text.app, app_name: None, website: text.website, kind, is_private: false };
             let parts = text.parts.into_iter().map(|part| (part.before, part.text, seconds(part.at))).collect();
             let learned = Learned::from_before(text.is_typed, parts, place)?;
             (!self.allowed(&learned).is_empty()).then_some((at, learned))
