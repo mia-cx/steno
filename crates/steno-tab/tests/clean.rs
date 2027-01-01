@@ -24,6 +24,8 @@ fn keeps_one_short_line_with_the_right_space_before_it() {
         (Style::Base, "see you", " soon<|im_end|>", " soon"),
         (Style::Base, "I am", " writing to you", " writing to you"),
         (Style::Chat, "so", "I am writing to you", " I am writing to you"),
+        (Style::Base, "or shall w", "I'm not sure yet.", ""),
+        (Style::Base, "the USB", "C cable", "C cable"),
     ];
     for (style, before, raw, expected) in cases {
         assert_eq!(clean(raw, true, before, &[], style), expected, "{before:?} + {raw:?}");
