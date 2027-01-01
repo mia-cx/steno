@@ -68,7 +68,7 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 - A job uses the model that the owner chose, once it is there. Until then it goes on with one that is there. So a download, a deleted file or a later version of the table never leaves a job without a model.
 - A Call that runs keeps the model for its Notes, and nothing is deleted while a Call runs.
 - A download needs room for the whole file and 1 GB more. What broke off goes on later from where it was. What the owner stopped is deleted.
-- Giving a model `files` is all it takes to offer it. The code that runs a job asks `State::ready` which model does it now.
+- Giving a model `files` is all it takes to offer it. It only gets a job after a real run of its kind showed that it can do it ([text models](research/text-models.md)). The code that runs a job asks `State::ready` which model does it now.
 
 ## Cloud models
 

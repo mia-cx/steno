@@ -43,6 +43,10 @@ pub fn clean(raw: &str, finished: bool, before: &str, words: &[String], style: S
         }
     }
     let text = first_words(text);
+    // A small model that doesn't know how to finish the word begins a new sentence right in it.
+    if style == Style::Base && before.ends_with(char::is_lowercase) && text.starts_with(char::is_uppercase) {
+        return String::new();
+    }
     if before.ends_with(char::is_whitespace) {
         return text.trim_start().to_string();
     }

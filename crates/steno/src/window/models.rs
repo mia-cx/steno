@@ -43,11 +43,13 @@ impl Main {
         rows.retain(|row| models::matches(&row.model.name, &search));
         rows.sort_by_key(|row| Some(&row.model.name) != self.first_model.as_ref());
         let heads = [
-            div().flex_1().child("Model"),
-            div().w(px(SCORE)).text_right().child(job.score_name()),
-            div().w(px(MEMORY)).text_right().child("Memory"),
-            div().w(px(CONTROL)),
+            Some(div().flex_1().child("Model")),
+            job.score_name().map(|name| div().w(px(SCORE)).text_right().child(name)),
+            Some(div().w(px(MEMORY)).text_right().child("Memory")),
+            Some(div().w(px(CONTROL))),
         ];
+        let heads: Vec<_> = heads.into_iter().flatten().collect();
+        let columns = heads.len();
         let header = TableHeader::new("head").child(
             TableRow::new("titles", 1)
                 .flex()
@@ -110,7 +112,7 @@ impl Main {
                 Table::new("table")
                     .accessibility_label("Models")
                     .row_count(count + 1)
-                    .column_count(4)
+                    .column_count(columns)
                     .child(header)
                     .child(body)
                     .into_any_element()
@@ -135,9 +137,6 @@ impl Main {
                 format!("{} languages", row.model.languages)
             });
         }
-        if row.learns {
-            about.push("learns your style".into());
-        }
         if row.after_pauses {
             about.push("text comes after each pause".into());
         }
@@ -160,6 +159,7 @@ impl Main {
         let score = row.score.map_or("–".into(), |score| {
             if self.job.counts_errors() { format!("{score:.1}%") } else { format!("{score:.0}") }
         });
+        let has_score = self.job.score_name().is_some();
         let memory = if row.gb > 0. { format!("{:.1} GB", row.gb) } else { "–".into() };
         let cell = |column: usize| TableCell::new(("cell", index * 4 + column), column + 1).flex_none();
         TableRow::new(("model", index), index + 2)
@@ -188,9 +188,15 @@ impl Main {
                         .when(!about.is_empty(), |text| text.child(look.caption(sentence(about)))),
                 ),
             )
-            .child(cell(1).w(px(SCORE)).text_right().child(score))
-            .child(cell(2).w(px(MEMORY)).text_right().child(memory))
-            .child(cell(3).w(px(CONTROL)).flex().justify_end().child(self.model_control(&row, usable, state)))
+            .children(has_score.then(|| cell(1).w(px(SCORE)).text_right().child(score)))
+            .child(cell(1 + usize::from(has_score)).w(px(MEMORY)).text_right().child(memory))
+            .child(
+                cell(2 + usize::from(has_score))
+                    .w(px(CONTROL))
+                    .flex()
+                    .justify_end()
+                    .child(self.model_control(&row, usable, state)),
+            )
     }
 
     /// One button that says what a click does, and beside it a way to give the room back.

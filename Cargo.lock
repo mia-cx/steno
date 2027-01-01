@@ -8352,6 +8352,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "rtrb",
  "sonora-aec3",
+ "steno-core",
  "steno-tab",
  "steno-text",
  "thiserror 2.0.27",

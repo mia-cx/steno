@@ -11,6 +11,8 @@
 //!   still be true, so read those lines yourself.
 //! - `STENO_TEST_KEEP=folder` keeps the Notes from before the last pass there, and starts with them the next time.
 //! - `STENO_TEST_DRAFT="a mail to the team"` also writes this document, and prints it before and after the last pass.
+//! - `STENO_TEST_SERVER=http://127.0.0.1:9941` takes a llama server that already runs with this model, here or behind a
+//!   tunnel. Then only the name of `STENO_TEST_MODEL` counts.
 //! - `STENO_TEST_SHOW=1` prints every request and answer.
 //!
 //! Tokens are counted as bytes divided by four. That is close enough to compare two versions.
@@ -75,7 +77,9 @@ async fn measure() {
     let file = env::var("STENO_TEST_MODEL").expect("STENO_TEST_MODEL");
     let folder = env::var("STENO_TEST_FOLDER").expect("STENO_TEST_FOLDER").into();
     let only = env::var("STENO_TEST_CALLS").unwrap_or_default();
-    let llama = Llama { model: file.into(), adapter: None, context: 8192, running: Vec::new(), start: true, folder };
+    let running: Vec<_> = env::var("STENO_TEST_SERVER").into_iter().collect();
+    let start = running.is_empty();
+    let llama = Llama { model: file.into(), adapter: None, context: 8192, running, start, folder };
     let model = llama.open(&Tools::new(env::var_os("PATH").unwrap_or_default())).await.unwrap();
 
     let folders = [Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/calls").into()];

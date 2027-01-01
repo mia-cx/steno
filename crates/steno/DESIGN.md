@@ -8,7 +8,7 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The pill for Talk
 - A page is a list of sections, each with rows and a thin line between them. No cards.
 - Home is one list per day, with dictated texts and Calls together.
 - The search on Home shows what was found in the same list: each text, turn or line of the Notes with the words around the match, and the words in bold. A result in a Call opens it at that moment. The arrow keys go from the field through the results.
-- Models shows one table for one job. A model that can't do the job is left out. A model that doesn't fit this Mac stays, in grey and at the end.
+- Models shows one table for one job. A model that can't do the job is left out. The score is only there for jobs where models have one. A model that doesn't fit this Mac stays, in grey and at the end.
 - The model in use is on top when a list opens. Rows never move while the list is open.
 - A row has one button that says what a click does. Download gets a model and then uses it, and until it is there the job stays with the model that it has. Use switches at once. A model without a job has a small bin beside its button. It comes back with Download, so it needs no Undo.
 - The line under a name says how much a model takes, and why it didn't come: the download stopped, or how much room it needs and how much is free.
