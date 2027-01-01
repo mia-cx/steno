@@ -77,6 +77,7 @@ The drawing board is in the Call window, and the owner's agents can read Calls, 
 ### Learning
 
 - Tab picks up the owner's words and way of writing without any training, as StenoTab did and as the keyboard of an iPhone does. It learns from what the owner types from the first day, and a switch turns that off. Privacy shows the learned words, and each can be deleted. A description of the owner's style and examples about the same subject didn't help enough in a test, so they are left out ([study](docs/research/training-on-the-mac.md)). Training an Adapter comes on top of that.
+- Tab reads the text in the window the owner types in, as StenoTab did, so that a suggestion fits the message being answered. It takes a picture of that one window, reads it on the Mac and throws it away. The text stays in memory for the current field, and only the model on the Mac gets it ([issue 127](https://github.com/mia-cx/steno/issues/127)).
 - Tab learns the owner's style by training a small Adapter on the same Mac. Its model has to be small enough to do that on 8 GB.
 - Training runs only when the Mac is plugged in and idle, between 01:00 and 05:00 unless the owner changes the schedule. Tab pauses meanwhile and returns when the owner starts typing. Settings show the last training and have a "Train now" button.
 - The owner can let Steno wake the Mac for training and put it back to sleep, with clear steps for the permission. Steno never replaces the Mac's own repeating wake and sleep schedule, because macOS keeps only one.
@@ -105,7 +106,7 @@ The drawing board is in the Call window, and the owner's agents can read Calls, 
 ### Talk
 
 - One person speaks, and Steno inserts cleaned text in whichever app has the cursor.
-- Holding 🌐 (Fn) starts it, and letting go inserts the text. Option+Space is the other choice, for keyboards whose Fn never reaches the Mac ([issue 108](https://github.com/mia-cx/steno/issues/108)).
+- Holding 🌐 (Fn) starts it, and letting go inserts the text. 🌐 is the default, and the owner can choose any other key, combination or extra mouse button ([issue 128](https://github.com/mia-cx/steno/issues/128)).
 - While the owner talks, a small pill follows their voice, as in Wispr Flow. It grows to show the words live, and each finished piece turns into its cleaned text there ([issue 110](https://github.com/mia-cx/steno/issues/110)).
 - Talk has a dictionary, corrections and text replacements, like Wispr Flow and Hex. The dictionary holds names and terms to recognise. Corrections fix words that Steno keeps getting wrong. Text replacements turn a short phrase into a longer text.
 - Call and Tab also use the dictionary and corrections. Steno asks before it saves a correction it noticed.
