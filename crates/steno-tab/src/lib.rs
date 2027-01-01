@@ -21,6 +21,7 @@ mod clean;
 mod field;
 mod history;
 mod prompt;
+mod screen;
 mod tab;
 mod text;
 mod words;
@@ -30,6 +31,7 @@ pub use clean::{MAX_TOKENS, MAX_WORDS, Style, clean};
 pub use field::{Field, Kind, Place, Role, field_kind};
 pub use history::{By, Edit, Ending, Episode, How, Learned, Passage, recent};
 pub use prompt::{Context, PromptSettings, SYSTEM, prompt};
+pub use screen::{around, names};
 pub use tab::{Focus, Key, PAUSE, Question, Step, Tab, Taken};
 pub use words::{KnownWord, WordModel};
 

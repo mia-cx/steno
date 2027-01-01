@@ -6,7 +6,7 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorks
 use objc2_application_services::{AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt};
 use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAudio};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CFType};
-use objc2_core_graphics::CGRequestPostEventAccess;
+use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestPostEventAccess, CGRequestScreenCaptureAccess};
 use objc2_foundation::{NSNumber, NSProcessInfo, NSString, NSURL, NSUserDefaults};
 use std::{
     ffi::CStr,
@@ -47,6 +47,8 @@ pub enum AppSound {
 pub struct Permissions {
     pub microphone: Microphone,
     pub app_sound: AppSound,
+    /// Pictures of other windows. macOS only tells a program that starts after the owner allowed it.
+    pub screen: bool,
     pub control: Control,
     /// macOS writes no grey text of its own behind the cursor, where Tab wants to write.
     pub is_quiet: bool,
@@ -54,7 +56,13 @@ pub struct Permissions {
 
 impl Permissions {
     pub fn now() -> Self {
-        Self { microphone: microphone(), app_sound: app_sound(), control: control(), is_quiet: is_quiet() }
+        Self {
+            microphone: microphone(),
+            app_sound: app_sound(),
+            screen: CGPreflightScreenCaptureAccess(),
+            control: control(),
+            is_quiet: is_quiet(),
+        }
     }
 
     /// Calls back with the state now and after every change, from a thread of its own.
@@ -114,23 +122,37 @@ pub fn ask_for_microphone() {
     }
 }
 
-/// Asks the part of macOS that keeps the permissions, without showing anything. Apple doesn't document it, so it is
-/// looked up by name.
+/// Lets macOS ask the owner whether Steno may see other windows, the first time. After that, macOS shows nothing, and only
+/// the settings can change the answer. Then this gives false.
+pub fn ask_for_screen() -> bool {
+    let is_new = tcc(c"kTCCServiceScreenCapture") == Some(2);
+    if is_new {
+        CGRequestScreenCaptureAccess();
+    }
+    is_new
+}
+
+/// The right for the whole screen doesn't count here. macOS 27.3 still says "not asked" for the sound of an app that has it.
 fn app_sound() -> AppSound {
-    type Ask = unsafe extern "C" fn(*const CFString, *const CFDictionary) -> i32;
-    static LIBRARY: &CStr = c"/System/Library/PrivateFrameworks/TCC.framework/TCC";
-    // SAFETY: AudioCap (github.com/insidegui/AudioCap) declares it with this type. The second argument may be null.
-    let answer = unsafe {
-        let library = libc::dlopen(LIBRARY.as_ptr(), libc::RTLD_LAZY);
-        let ask = if library.is_null() { library } else { libc::dlsym(library, c"TCCAccessPreflight".as_ptr()) };
-        std::mem::transmute::<*mut libc::c_void, Option<Ask>>(ask)
-            .map(|ask| ask(&*CFString::from_static_str("kTCCServiceAudioCapture"), std::ptr::null()))
-    };
-    match answer {
+    match tcc(c"kTCCServiceAudioCapture") {
         Some(0) => AppSound::Allowed,
         Some(1) => AppSound::Denied,
         Some(2) => AppSound::NotAsked,
         _ => AppSound::Unknown,
+    }
+}
+
+/// Asks the part of macOS that keeps the permissions, without showing anything: 0 is allowed, 1 is denied and 2 is never
+/// asked. Apple doesn't document it, so it is looked up by name.
+fn tcc(service: &CStr) -> Option<i32> {
+    type Ask = unsafe extern "C" fn(*const CFString, *const CFDictionary) -> i32;
+    static LIBRARY: &CStr = c"/System/Library/PrivateFrameworks/TCC.framework/TCC";
+    // SAFETY: AudioCap (github.com/insidegui/AudioCap) declares it with this type. The second argument may be null.
+    unsafe {
+        let library = libc::dlopen(LIBRARY.as_ptr(), libc::RTLD_LAZY);
+        let ask = if library.is_null() { library } else { libc::dlsym(library, c"TCCAccessPreflight".as_ptr()) };
+        std::mem::transmute::<*mut libc::c_void, Option<Ask>>(ask)
+            .map(|ask| ask(&*CFString::from_str(&service.to_string_lossy()), std::ptr::null()))
     }
 }
 
@@ -203,6 +225,7 @@ fn may_control_an_open_app() -> bool {
 pub enum Pane {
     Microphone,
     AppSound,
+    Screen,
     Control,
 }
 
@@ -216,7 +239,7 @@ impl Pane {
     fn name_on(self, major: isize, minor: isize) -> &'static str {
         match (self, major, minor) {
             (Self::Microphone, ..) => "Microphone",
-            (Self::AppSound, ..) => "Screen & System Audio Recording",
+            (Self::AppSound | Self::Screen, ..) => "Screen & System Audio Recording",
             (Self::Control, ..27, _) => "Accessibility",
             (Self::Control, 27, ..3) => "Device Control and Data Access",
             (Self::Control, ..) => "System & App Protection Override",
@@ -229,7 +252,7 @@ impl Pane {
         let page = match self {
             Self::Microphone => "Privacy_Microphone",
             // It has a list for sound alone below the one for the screen.
-            Self::AppSound => "Privacy_ScreenCapture",
+            Self::AppSound | Self::Screen => "Privacy_ScreenCapture",
             // The link kept its old name. On 27.3 `Privacy_AccessibilityApps` is the page for assistive tools.
             Self::Control => "Privacy_Accessibility",
         };

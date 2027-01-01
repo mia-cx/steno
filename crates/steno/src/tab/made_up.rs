@@ -16,7 +16,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
 };
-use steno_mac::{App, Caret, Refusal, Role, Take, Writing};
+use steno_mac::{App, Caret, Line, Refusal, Role, Take, Writing};
 use steno_tab::Time;
 
 /// One text field, with the cursor behind `before`, or with a selection there.
@@ -38,9 +38,16 @@ pub struct Screen {
     pub app: Option<AppRule>,
     pub paper: Option<Paper>,
     pub website: Option<String>,
+    /// The title of the window, as the app gives it for VoiceOver.
+    pub title: Option<String>,
     /// How often somebody looked for a field, and how often text was read.
     pub searches: usize,
     pub reads: usize,
+    /// The text in the window with the field, and how often somebody took a picture of it.
+    pub window: Vec<Line>,
+    pub pictures: usize,
+    /// Happens while a picture is made.
+    pub during: Option<Act>,
     /// Happens while somebody looks for the field.
     pub first: Option<Act>,
     /// Happens after its text was read, and before anybody has it.
@@ -80,7 +87,25 @@ impl Fields for Played {
         field.0.clone()
     }
 
-    fn read(&self, (_, paper): &mut (App, Paper)) -> Result<Around, Refusal> {
+    fn name(&self, (_, paper): &(App, Paper)) -> String {
+        paper.id.clone()
+    }
+
+    fn is_private(&self, (app, _): &(App, Paper)) -> bool {
+        steno_mac::is_private(&app.id, self.screen().title.as_deref())
+    }
+
+    fn read_window(&self, _: &(App, Paper)) -> Result<Vec<Line>, Refusal> {
+        let mut screen = self.screen();
+        screen.pictures += 1;
+        let lines = screen.window.clone();
+        if let Some(mut act) = screen.during.take() {
+            act(&mut screen);
+        }
+        Ok(lines)
+    }
+
+    fn read(&self, (app, paper): &mut (App, Paper)) -> Result<Around, Refusal> {
         let mut screen = self.screen();
         let is_secret =
             |screen: &Screen| screen.paper.as_ref().is_some_and(|now| now.id == paper.id && now.is_password);
@@ -106,6 +131,7 @@ impl Fields for Played {
             is_web_page: screen.website.is_some(),
             hints: Vec::new(),
             website: screen.website.clone(),
+            is_private: steno_mac::is_private(&app.id, screen.title.as_deref()),
             caret: Some(Caret { x: 10., y: 10., height: 16. }),
             writing: Some(writing),
         })
@@ -141,6 +167,8 @@ pub struct Fake {
     /// Looks and writes wait until the test lets them go on.
     pub is_slow: bool,
     pub wants_look: bool,
+    /// A picture was asked for, and the test lets it come.
+    pub wants_window: bool,
     /// What the model says next. It has a pace of its own.
     pub words: VecDeque<Input<(App, Paper)>>,
     pub on_its_way: Option<(String, (App, Paper), KeyPress)>,
@@ -162,6 +190,13 @@ impl Fake {
     pub fn see(&mut self) {
         if std::mem::take(&mut self.wants_look) {
             self.answers.extend(self.eyes.look().map(Input::Seen));
+        }
+    }
+
+    /// The picture comes, which takes longer than anything else.
+    pub fn see_window(&mut self) {
+        if std::mem::take(&mut self.wants_window) {
+            self.answers.extend(self.eyes.look_around().map(|(field, lines)| Input::Window { field, lines }));
         }
     }
 
@@ -214,6 +249,10 @@ impl Parts for Fake {
             self.see();
         }
         number
+    }
+
+    fn look_around(&mut self) {
+        self.wants_window = true;
     }
 
     fn show(&mut self, text: Option<(String, Box<Around>)>, number: u64) {
@@ -320,7 +359,7 @@ impl Desk {
         let mut state = engine::new_installation(16);
         state.apply(Action::Set(Switch::Mode(Mode::Tab), true));
         state.downloaded = state.package(Job::Tab).into_iter().collect();
-        state.granted = [Permission::Apps].into();
+        state.granted = [Permission::Apps, Permission::Screen].into();
         state.apps = vec![app("com.apple.Notes", "Notes"), app("com.apple.mail", "Mail")];
         Self::with(state)
     }
@@ -346,6 +385,7 @@ impl Desk {
             result: Insertion::Confirmed,
             is_slow: false,
             wants_look: false,
+            wants_window: false,
             words: VecDeque::new(),
             on_its_way: None,
             is_off: false,

@@ -7,6 +7,8 @@
 //! model, and `-` nothing but the text itself. It takes more than one way, with commas in between, and prints one line of
 //! JSON for each.
 //!
+//! evaluate windows <gguf> <windows.json>: the same for the answers in made-up windows, first without the text around the field
+//! and then with it, as Tab has it.
 //! evaluate header: what stands before the text when Tab uses nothing else. Training needs the same.
 //! evaluate say <gguf> <adapter or -> <file with one prompt a line>: what the server writes after each of them.
 
@@ -14,7 +16,8 @@ use std::{collections::HashMap, time::Instant};
 
 use serde_json::{Value, json};
 use steno_tab::{
-    Context, How, Kind, MAX_TOKENS, Passage, Place, PromptSettings, Style, WordModel, clean, prompt, recent,
+    Context, How, Kind, MAX_TOKENS, Passage, Place, PromptSettings, Style, WordModel, around, clean, names, prompt,
+    recent,
 };
 use steno_text::{Event, Llama, Model, Prompt, Request, Tools};
 
@@ -24,7 +27,7 @@ const APART: f64 = 600.0;
 const LEAST_LETTERS: usize = 3;
 
 fn place() -> Place {
-    Place { app: Some("com.example.writer".into()), app_name: Some("Writer".into()), website: None, kind: Kind::Text }
+    Place { app: Some("com.example.writer".into()), app_name: Some("Writer".into()), ..Place::default() }
 }
 
 fn bare() -> PromptSettings {
@@ -71,6 +74,8 @@ struct Known {
     passages: Vec<Passage>,
     words: WordModel,
     now: f64,
+    /// What stands around the field.
+    window: String,
 }
 
 impl Known {
@@ -87,14 +92,21 @@ impl Known {
         if uses.contains('w') {
             passages.iter().for_each(|passage| words.learn(passage));
         }
-        Self { uses: uses.into(), passages, words, now: texts.len() as f64 * APART }
+        Self { uses: uses.into(), passages, words, now: texts.len() as f64 * APART, window: String::new() }
     }
 
     fn prompt(&self, before: &str) -> String {
         let place = place();
         let settings = if self.uses.contains(['s', 'e']) { PromptSettings::default() } else { bare() };
         let recent = if self.uses.contains('e') { recent(&self.passages, &place, self.now) } else { Vec::new() };
-        prompt(&settings, &Context { recent, place, ..Context::default() }, before, "")
+        let settings = PromptSettings { screen: true, ..settings };
+        prompt(&settings, &Context { recent, place, screen: &self.window, ..Context::default() }, before, "")
+    }
+
+    /// What comes without the model.
+    fn finish(&self, before: &str) -> Option<String> {
+        let own = self.words.complete(before, &place(), self.now);
+        own.or_else(|| self.words.finish_name(before, names(&self.window).iter().map(String::as_str)))
     }
 }
 
@@ -112,6 +124,7 @@ async fn main() {
     let [model, adapter, file, count, uses, tests] = arguments[..] else {
         match arguments[..] {
             ["header"] => print!("{}", prompt(&bare(), &Context { place: place(), ..Context::default() }, "", "")),
+            ["windows", model, file] => windows(&open(model, "-").await, file).await,
             ["say", model, adapter, file] => say(&open(model, adapter).await, file).await,
             _ => panic!("see the top of main.rs"),
         }
@@ -156,7 +169,7 @@ async fn write(
             let is_start = rest.starts_with(' ');
             let can_ask = before.chars().filter(|c| c.is_alphanumeric()).count() >= LEAST_LETTERS;
             if can_ask && suggestion.is_empty() {
-                let own = known.words.complete(before, &place(), known.now);
+                let own = known.finish(before);
                 suggestion = if let Some(own) = own {
                     from_words += 1;
                     own
@@ -208,6 +221,29 @@ async fn write(
         "each": results,
     });
     println!("{report}");
+}
+
+async fn windows(model: &Model, file: &str) {
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(file).expect("windows")).expect("JSON");
+    let texts = |from: &Value| -> Vec<String> { serde_json::from_value(from.clone()).expect("texts") };
+    let learn = texts(&all["learn"]);
+    let learn: Vec<&str> = learn.iter().map(String::as_str).collect();
+    for has_window in [false, true] {
+        for window in all["windows"].as_array().expect("a list") {
+            let mut known = Known::new(&learn, "ew");
+            if has_window {
+                // The sidebar stands beside, and the last line right above the field.
+                let column = [texts(&window["old"]), texts(&window["near"])].concat();
+                let count = column.len();
+                let beside = texts(&window["side"]).into_iter().map(|line| (line, 1e6));
+                let above = column.into_iter().enumerate().map(|(at, line)| (line, (count - at) as f64));
+                known.window = around(&beside.chain(above).collect::<Vec<_>>(), "");
+            }
+            known.uses = if has_window { "ew, and the window" } else { "ew" }.into();
+            let text = window["text"].as_str().expect("a text");
+            write(model, &known, &[text], "1", &mut HashMap::new(), [file, "-"]).await;
+        }
+    }
 }
 
 async fn say(model: &Model, file: &str) {

@@ -401,6 +401,13 @@ fn ask_to_leave(cx: &mut App) {
     ask_about(call, ("End the call and quit Steno?", None), ["End and Quit", "Cancel"], 0, leave, cx);
 }
 
+/// Quits, and opens Steno again after that.
+fn open_again(cx: &mut App) {
+    if !is_driven() && guard::open_after_this().is_ok() {
+        ask_to_leave(cx);
+    }
+}
+
 /// The owner quit, and the disk doesn't take the last of this Call. Steno waits, unless they give that up.
 fn ask_to_lose(call: CallId, cx: &mut App) {
     let detail = "Steno can't write it to the disk. It quits by itself as soon as it can.";

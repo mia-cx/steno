@@ -1219,3 +1219,264 @@ fn a_word_that_the_owner_removes_is_used_nowhere_until_undo() {
     desk.set(Action::Set(Switch::Mode(Mode::Tab), false));
     assert!(words(&mut desk).contains(&"greenhouse".into()));
 }
+
+/// The lines above a field, the last one the nearest.
+fn window(texts: &[&str]) -> Vec<steno_mac::Line> {
+    let line = |(index, text): (usize, &&str)| steno_mac::Line { text: (*text).into(), distance: (9 - index) as f64 };
+    texts.iter().enumerate().map(line).collect()
+}
+
+const MESSAGE: &str = "Priya: Are the invoices for Vandersteen ready?";
+
+/// Somebody who opens a window with a message in it, and whose picture is there.
+fn answering(message: &str) -> Desk {
+    let mut desk = Desk::new();
+    desk.screen().window = window(&[message]);
+    desk.goes_to(Paper { id: "answer".into(), ..Paper::default() });
+    desk
+}
+
+#[test]
+fn the_first_suggestion_waits_for_no_picture_and_the_next_one_knows_the_message() {
+    let mut desk = answering(MESSAGE);
+    desk.types("They are");
+    assert!(desk.fake().shown.is_some() && desk.fake().wants_window, "the picture isn't there yet");
+    assert!(!desk.prompt().contains(MESSAGE));
+    // It comes while they type, and the model doesn't read it before a pause.
+    desk.fake().see_window();
+    desk.settle();
+    let readies = |desk: &mut Desk| desk.fake().asked.iter().filter(|(ask, ..)| *ask == READY).count();
+    let before = readies(&mut desk);
+    desk.types(" all");
+    assert!(readies(&mut desk) == before && !desk.prompt().contains(MESSAGE));
+    desk.wait(1_000);
+    let (ask, prompt, most) = desk.fake().asked.last().unwrap().clone();
+    assert!((ask, most) == (READY, 1) && prompt.contains(MESSAGE), "{prompt}");
+    desk.types(" re");
+    assert!(desk.prompt().contains(MESSAGE) && desk.prompt().ends_with("They are all re"));
+    // It is right before the text, so nothing in front of it has to be read again.
+    assert!(desk.prompt().split(MESSAGE).next().unwrap().contains("I am writing"));
+    assert_eq!(desk.screen().pictures, 1);
+}
+
+#[test]
+fn a_name_in_the_window_finishes_a_half_typed_one_and_is_not_learned() {
+    let mut desk = answering(MESSAGE);
+    desk.fake().see_window();
+    desk.settle();
+    desk.types("Hello Vand");
+    assert_eq!(desk.fake().shown.as_deref(), Some("ersteen"));
+    desk.goes_to(away());
+    desk.types("Hello Vand");
+    assert_ne!(desk.fake().shown.as_deref(), Some("ersteen"), "it goes with the field");
+    assert!(!format!("{:?}", desk.learned()).contains("Vandersteen"));
+    assert!(desk.tabs.tab.words.vocabulary().iter().all(|word| word.text != "Vandersteen"));
+}
+
+/// The title of a private window of every kind of browser, and of an ordinary one.
+const BROWSERS: [(&str, &str, &str); 6] = [
+    ("com.apple.Safari", "Tulips, navigation privée", "Tulips"),
+    ("org.mozilla.firefox", "Tulips — Private Browsing", "Tulips"),
+    ("app.zen-browser.zen", "Tulips — Privater Modus", "Tulips"),
+    ("com.google.Chrome", "Tulips - Google Chrome (Incognito)", "Tulips - Google Chrome"),
+    ("net.imput.helium", "Tulips - Helium (Incognito)", "Tulips - Helium"),
+    ("com.microsoft.edgemac", "Tulips - Microsoft\u{200B} Edge (InPrivate)", "Tulips - Microsoft\u{200B} Edge"),
+];
+
+#[test]
+fn nothing_from_a_private_browser_window_stays_and_tab_still_helps_there() {
+    for (id, private, ordinary) in BROWSERS {
+        for (title, is_private) in [(private, true), (ordinary, false)] {
+            let mut desk = Desk::new();
+            after_writing(&mut desk);
+            desk.goes_to(Paper::default());
+            desk.screen().pictures = 0;
+            let before = desk.learned().len();
+            (desk.screen().title, desk.screen().website) = (Some(title.into()), Some("example.com".into()));
+            desk.screen().window = window(&[MESSAGE]);
+            desk.opens(app(id, "Browser"), "comment");
+            desk.fake().see_window();
+            desk.settle();
+            desk.types("They walk to the gree");
+            assert!(desk.fake().shown.as_ref().is_some_and(|text| text.starts_with("nhouse")), "{title}");
+            desk.types("nhouse. This is a");
+            assert_eq!(desk.fake().shown.as_deref(), Some(" good answer to all of this"), "{title}");
+            desk.press(Take::Word);
+            desk.wait(9_000);
+            desk.types(" and more");
+            desk.goes_to(away());
+            desk.screen().title = None;
+            desk.opens(app("com.apple.Notes", "Notes"), "note");
+            assert_eq!(desk.screen().pictures == 0, is_private, "{title}");
+            let learned = desk.learned();
+            assert_eq!(learned.len() == before, is_private, "{title}: {learned:?}");
+            let known = format!("{learned:?}{:?}{:?}", desk.tabs.passages, desk.tabs.taken);
+            assert_eq!(!known.contains("They walk") && !known.contains("example.com"), is_private, "{title}");
+        }
+    }
+}
+
+/// A page can open a question of its own while the picture is made, and then nobody knows the window any more.
+#[test]
+fn a_picture_is_thrown_away_when_the_window_turns_out_to_be_private() {
+    let mut desk = Desk::new();
+    desk.screen().title = Some("Tulips - Helium".into());
+    desk.screen().window = window(&[MESSAGE]);
+    desk.screen().during = Some(Box::new(|screen| screen.title = Some("example.com says".into())));
+    desk.opens(app("net.imput.helium", "Helium"), "comment");
+    desk.fake().see_window();
+    desk.settle();
+    desk.types("They are");
+    assert!(desk.screen().pictures == 1 && !desk.prompt().contains(MESSAGE));
+}
+
+#[test]
+fn nobody_takes_a_picture_where_tab_may_not_look() {
+    let notes = || Some(app("com.apple.Notes", "Notes"));
+    let password = Paper { id: "answer".into(), is_password: true, ..Paper::default() };
+    let field = Paper { id: "answer".into(), ..Paper::default() };
+    // Steno itself is never the app in front here, and stands as nobody.
+    for (front, paper, is_off, is_app_off) in [
+        (notes(), password, false, false),
+        (None, field.clone(), false, false),
+        (notes(), field.clone(), true, false),
+        (notes(), field.clone(), false, true),
+        (Some(app("com.apple.loginwindow", "Login")), field, false, false),
+    ] {
+        let mut desk = Desk::new();
+        desk.fake().wants_window = false;
+        desk.set(Action::Set(Switch::Read(Read::Screen), !is_off));
+        if is_app_off {
+            desk.set(Action::SetApp("com.apple.Notes".into(), AppSwitch::Suggest, false));
+        }
+        (desk.screen().app, desk.screen().pictures) = (front, 0);
+        desk.goes_to(paper);
+        desk.fake().see_window();
+        // Also when somebody asks for it by mistake.
+        desk.fake().wants_window = true;
+        desk.fake().see_window();
+        desk.settle();
+        assert_eq!(desk.screen().pictures, 0);
+        // Nobody asks the app for its field either.
+        let searches = desk.screen().searches;
+        let is_password = desk.screen().paper.as_ref().unwrap().is_password;
+        assert!(desk.fake().eyes.look_around().is_none());
+        assert_eq!(desk.screen().searches, searches + usize::from(is_password));
+        assert!(desk.tabs.window.text.is_empty() && desk.tabs.window.new.is_none());
+    }
+
+    let mut state = Desk::new().state;
+    state.granted.remove(&crate::state::Permission::Screen);
+    let mut desk = Desk::with(state);
+    desk.types("They are");
+    assert!(!desk.fake().wants_window && desk.fake().shown.is_some(), "it works as before without the permission");
+}
+
+/// The owner changes something while the field is looked for, or while the picture is made.
+#[test]
+fn a_picture_under_older_rules_is_thrown_away() {
+    let eyes = Arc::new(Eyes::new(Played::default()));
+    let rules = |reads_windows| Some(Rules { others: true, reads_windows, ..Rules::default() });
+    eyes.fields.screen().app = Some(app("com.apple.Notes", "Notes"));
+    for is_early in [true, false] {
+        for (change, is_there) in
+            [(None, true), (Some(None), false), (Some(rules(false)), false), (Some(rules(true)), false)]
+        {
+            eyes.allow(rules(true));
+            let later = eyes.clone();
+            let act = Box::new(move |_: &mut Screen| {
+                if let Some(rules) = &change {
+                    later.allow(rules.clone());
+                }
+            });
+            let mut screen = eyes.fields.screen();
+            (screen.paper, screen.pictures) = (Some(Paper::default()), 0);
+            *(if is_early { &mut screen.first } else { &mut screen.during }) = Some(act);
+            drop(screen);
+            assert_eq!(eyes.look_around().is_some(), is_there);
+            assert_eq!(eyes.fields.screen().pictures, usize::from(is_there || !is_early));
+        }
+    }
+}
+
+#[test]
+fn a_picture_that_comes_too_late_is_thrown_away() {
+    let acts: [Act; 3] = [
+        Box::new(|screen| screen.paper.as_mut().unwrap().id = "another".into()),
+        Box::new(|screen| screen.paper.as_mut().unwrap().is_password = true),
+        Box::new(|screen| screen.app = Some(app("com.apple.mail", "Mail"))),
+    ];
+    for act in acts {
+        let mut desk = answering(MESSAGE);
+        desk.screen().during = Some(act);
+        desk.fake().see_window();
+        assert!(desk.fake().answers.is_empty() && desk.screen().pictures == 1);
+    }
+    // It was on its way to the Engine already.
+    let mut desk = answering(MESSAGE);
+    desk.goes_to(away());
+    desk.send(Input::Window { field: "answer".into(), lines: window(&[MESSAGE]) });
+    assert!(desk.tabs.window.new.is_none() && desk.tabs.tab.names.is_empty());
+}
+
+#[test]
+fn turning_it_off_empties_the_memory_at_once() {
+    let mut desk = answering(MESSAGE);
+    desk.fake().see_window();
+    desk.settle();
+    desk.wait(1_000);
+    assert!(desk.tabs.window.text.contains(MESSAGE));
+    let unloads = desk.fake().unloads;
+    desk.set(Action::Set(Switch::Read(Read::Screen), false));
+    assert!(desk.tabs.window.text.is_empty() && desk.tabs.tab.names.is_empty());
+    assert_eq!(desk.fake().unloads, unloads + 1, "the model remembers what it read");
+    desk.send(Input::Window { field: "answer".into(), lines: window(&[MESSAGE]) });
+    desk.types("They are");
+    assert!(!desk.prompt().contains(MESSAGE));
+}
+
+#[test]
+fn it_looks_again_only_after_a_rest_and_when_the_last_look_is_old() {
+    let mut desk = answering(MESSAGE);
+    let looks = |desk: &mut Desk| {
+        desk.fake().see_window();
+        desk.settle();
+        desk.screen().pictures
+    };
+    assert_eq!(looks(&mut desk), 1);
+    desk.types("They are all there now, and I sent them to the others as well");
+    assert_eq!(looks(&mut desk), 1, "never for a letter");
+    desk.wait(10_000);
+    desk.types(".");
+    assert_eq!(looks(&mut desk), 1, "that was a moment ago");
+    desk.wait(30_000);
+    assert_eq!(looks(&mut desk), 1, "nobody writes");
+    desk.types(" More");
+    assert_eq!(looks(&mut desk), 2);
+    // The message is sent, and somebody answers it.
+    desk.screen().paper.as_mut().unwrap().before.clear();
+    desk.notice();
+    assert_eq!(looks(&mut desk), 2);
+    desk.screen().window = window(&[MESSAGE, "Priya: Great, thank you!"]);
+    desk.wait(5_000);
+    desk.types("You");
+    assert_eq!(looks(&mut desk), 3);
+    desk.wait(1_000);
+    desk.types("'re");
+    assert!(desk.prompt().contains("Great, thank you!"));
+}
+
+/// The text of a window is somebody else's.
+#[test]
+fn the_text_of_a_window_never_reaches_the_disk() {
+    let mut desk = answering(MESSAGE);
+    desk.fake().see_window();
+    desk.settle();
+    desk.wait(1_000);
+    desk.types("They are ready");
+    desk.goes_to(away());
+    assert!(!desk.learned().is_empty());
+    assert!(!format!("{:?}", desk.learned()).contains("invoices"));
+    let log = std::fs::read_to_string(desk.folder.path().join("steno.log")).unwrap_or_default();
+    assert_eq!(log, "");
+}

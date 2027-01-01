@@ -21,11 +21,11 @@ use std::{
     sync::mpsc::{Receiver, RecvTimeoutError},
     time::{Duration, Instant, SystemTime},
 };
-use steno_mac::{Around, Destination, Insertion, Take};
+use steno_mac::{Around, Destination, Insertion, Line, Take};
 use steno_store::{Error, Store, Written};
 use steno_tab::{
     Context, Field, How, Kind, Learned, MAX_TOKENS, PAUSE, Passage, Place, Question, Step, Style, Tab, WordModel,
-    clean, prompt, recent,
+    around, clean, names, prompt, recent,
 };
 
 /// The question that only gets the model ready. Its answer goes nowhere.
@@ -41,6 +41,14 @@ const LOOK: Duration = Duration::from_secs(2);
 /// Tab only comes back when nobody needed its memory for this long. Its own model leaving can be what made room.
 const CALM: Duration = Duration::from_secs(30);
 
+/// Without a letter for this long, the owner pauses. The model reads new text from the window then, because that takes it half a
+/// second, and the next suggestion would wait for it.
+const PAUSES: Duration = Duration::from_millis(700);
+/// The first letter after so long begins something new.
+const RESTS: Duration = Duration::from_secs(3);
+/// What was read from the window so long ago can be old by then. The model reads for half a second after every look.
+const OLD: Duration = Duration::from_secs(30);
+
 /// Everything that the Engine of Tab hears about. `P` is a place with the cursor, which only the Mac knows how to use.
 pub enum Input<P = Destination> {
     Settings(Box<Settings>),
@@ -48,6 +56,11 @@ pub enum Input<P = Destination> {
     CallNeedsMemory(bool),
     Seen(Seen<P>),
     Pressed(Pressed),
+    /// The text in the window around the field with this name.
+    Window {
+        field: String,
+        lines: Vec<Line>,
+    },
     Written {
         result: Insertion,
         key: KeyPress,
@@ -110,6 +123,7 @@ pub struct Tabs<P: Parts> {
     /// What the model gets to know before the text in this field. It stays the same for as long as the cursor is there,
     /// because the model only has to read again what comes after the first difference.
     preface: Option<Preface>,
+    window: Window,
     asking: Vec<Asking>,
     /// Whether the grey text shows now.
     is_shown: bool,
@@ -128,6 +142,18 @@ pub struct Tabs<P: Parts> {
 #[derive(Default)]
 struct Preface {
     recent: Vec<Passage>,
+}
+
+/// What stands around the field with the cursor. It is only ever in memory, and goes when the cursor does.
+#[derive(Default)]
+struct Window {
+    /// What the model has.
+    text: String,
+    /// What it gets at the next pause.
+    new: Option<String>,
+    /// When it was looked at last. `None` when what was there is gone by now.
+    looked_at: Option<Duration>,
+    typed_at: Option<Duration>,
 }
 
 /// A text on its way into a field.
@@ -181,6 +207,7 @@ impl<P: Parts> Tabs<P> {
             is_hidden: false,
             place: None,
             preface: None,
+            window: Window::default(),
             asking: Vec::new(),
             is_shown: false,
             call_needs_memory: false,
@@ -222,7 +249,11 @@ impl<P: Parts> Tabs<P> {
             Asked::Waits(until) => Some(until),
             _ => None,
         });
-        waits.chain(self.waits_until).chain(self.is_wanted().then_some(self.looks_at)).min()
+        waits
+            .chain(self.waits_until)
+            .chain(self.window.pauses_at())
+            .chain(self.is_wanted().then_some(self.looks_at))
+            .min()
     }
 
     /// Whether the owner turned Tab on, and it has what it needs.
@@ -278,6 +309,7 @@ impl<P: Parts> Tabs<P> {
         self.taken.clear();
         self.text.clear();
         (self.around, self.spot, self.place, self.preface) = (None, None, None, None);
+        (self.window, self.tab.names) = (Window::default(), Vec::new());
         self.turn += 1;
         self.parts.call_off();
         for asking in self.asking.drain(..).filter(|asking| asking.step == Asked::Runs) {
@@ -294,6 +326,7 @@ impl<P: Parts> Tabs<P> {
             }
             Input::Seen(seen) if seen.number < self.since || !self.is_working() => {}
             Input::Seen(seen) => self.see(seen, now),
+            Input::Window { field, lines } => self.see_window(&field, &lines),
             Input::Pressed(pressed) => self.pressed.extend(pressed.take()),
             Input::Written { result, key } => self.written(result, key),
             Input::Answer { ask, piece } => self.answer(ask, piece, now),
@@ -319,6 +352,7 @@ impl<P: Parts> Tabs<P> {
         }
         self.write(now);
         self.go_on(now);
+        self.read_window(now);
         self.show();
         self.tell();
     }
@@ -392,9 +426,14 @@ impl<P: Parts> Tabs<P> {
         if is_new {
             self.leave();
         }
-        if self.tab.focus().is_none_or(|old| old.field != focus.field) {
+        let old = self.tab.focus().map(|old| &old.field);
+        // A field that is emptied all at once was sent, and the answer to that isn't in what was read.
+        let is_over = old.is_some_and(|old| !old.text().trim().is_empty()) && focus.field.text().trim().is_empty();
+        if old.is_none_or(|old| *old != focus.field) {
             self.turn += 1;
         }
+        let is_typed = old.is_some_and(|old| *old != focus.field);
+        self.look_around_at(now, is_new, is_typed, is_over);
         (self.around, self.spot) = (Some(around), Some(place));
         (self.waits_until, self.is_hidden) = (None, false);
         self.place = Some((focus.id.clone(), focus.place.clone()));
@@ -467,6 +506,44 @@ impl<P: Parts> Tabs<P> {
         self.parts.ask(READY, model, prompt, 1);
     }
 
+    /// Looks at the window when the cursor comes to a field, and when the owner begins to type again after a while.
+    fn look_around_at(&mut self, now: Duration, is_new: bool, is_typed: bool, is_sent: bool) {
+        let window = &mut self.window;
+        let rested = is_typed && window.typed_at.is_none_or(|at| at + RESTS <= now);
+        let is_old = window.looked_at.is_none_or(|at| at + OLD <= now);
+        if is_typed {
+            window.typed_at = Some(now);
+        }
+        if is_sent {
+            window.looked_at = None;
+        } else if self.settings.prompt.screen && (is_new || rested && is_old) {
+            window.looked_at = Some(now);
+            self.parts.look_around();
+        }
+    }
+
+    fn see_window(&mut self, field: &str, lines: &[Line]) {
+        if !self.settings.prompt.screen || self.place.as_ref().is_none_or(|(id, _)| id != field) {
+            return;
+        }
+        let lines: Vec<_> = lines.iter().map(|line| (line.text.clone(), line.distance)).collect();
+        let text = around(&lines, &self.tab.focus().map(|focus| focus.field.text()).unwrap_or_default());
+        self.tab.names = names(&text);
+        self.window.new = Some(text).filter(|text| *text != self.window.text);
+    }
+
+    /// Lets the model read it while the owner pauses.
+    fn read_window(&mut self, now: Duration) {
+        if self.window.pauses_at().is_some_and(|at| at <= now)
+            && let Some(text) = self.window.new.take()
+        {
+            self.window.text = text;
+            // It still reads the text without this, right after the cursor came.
+            self.parts.stop(READY);
+            self.get_ready();
+        }
+    }
+
     fn ask(&mut self, index: usize) {
         let Some(model) = self.settings.model.clone() else { return };
         let Asking { question, place, .. } = &self.asking[index];
@@ -489,9 +566,9 @@ impl<P: Parts> Tabs<P> {
         });
         let context = Context {
             place: place.clone(),
+            screen: &self.window.text,
             clipboard: &clipboard,
             recent: preface.recent.iter().collect(),
-            ..Context::default()
         };
         prompt(&settings, &context, before, after)
     }
@@ -626,10 +703,12 @@ impl<P: Parts> Tabs<P> {
         }
     }
 
-    /// What there is to learn, unless the owner keeps Tab out of the app that it is from.
+    /// What there is to learn, unless it is from a private browser window or the owner keeps Tab out of the app.
     fn allowed(&self, learned: &Learned) -> Vec<Passage> {
         let mut passages = learned.passages();
-        passages.retain(|passage| passage.place.app.as_ref().is_some_and(|app| self.settings.rules.allow(app)));
+        passages.retain(|Passage { place, .. }| {
+            !place.is_private && place.app.as_ref().is_some_and(|app| self.settings.rules.allow(app))
+        });
         passages
     }
 
@@ -673,7 +752,7 @@ impl<P: Parts> Tabs<P> {
         let learned = texts.into_iter().filter_map(|text| {
             let at = text.parts.last()?.at;
             let kind = kind_in_stenotab(text.kind.as_deref());
-            let place = Place { app: text.app, app_name: None, website: text.website, kind };
+            let place = Place { app: text.app, app_name: None, website: text.website, kind, is_private: false };
             let parts = text.parts.into_iter().map(|part| (part.before, part.text, seconds(part.at))).collect();
             let learned = Learned::from_before(text.is_typed, parts, place)?;
             (!self.allowed(&learned).is_empty()).then_some((at, learned))
@@ -702,6 +781,13 @@ impl<P: Parts> Tabs<P> {
             Err(error) => self.parts.tell(Update::NotDeleted(error)),
         }
         self.start_over();
+    }
+}
+
+impl Window {
+    /// The end of the pause that the new text waits for.
+    fn pauses_at(&self) -> Option<Duration> {
+        self.new.as_ref().map(|_| self.typed_at.map_or(Duration::ZERO, |at| at + PAUSES))
     }
 }
 

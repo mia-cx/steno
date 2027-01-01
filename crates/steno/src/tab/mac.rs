@@ -32,7 +32,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use steno_mac::{
-    App, Around, Destination, FieldWatch, Permit, Press, Refusal, Shortcut, Shortcuts, Suggestion, WebCursor,
+    App, Around, Destination, FieldWatch, Line, Permit, Press, Refusal, Shortcut, Shortcuts, Suggestion, WebCursor,
 };
 use steno_text::{Event, Prompt, Request};
 use tokio::task::AbortHandle;
@@ -141,6 +141,18 @@ impl Fields for Apps {
         field.only_beside(&around);
         Ok(around)
     }
+
+    fn name(&self, field: &Destination) -> String {
+        field.field()
+    }
+
+    fn is_private(&self, field: &Destination) -> bool {
+        field.is_private()
+    }
+
+    fn read_window(&self, field: &Destination) -> Result<Vec<Line>, Refusal> {
+        field.read_window()
+    }
 }
 
 /// What the real Tab needs from the rest of the app.
@@ -157,6 +169,8 @@ pub struct Mac {
     eyes: Arc<Eyes<Apps>>,
     /// Wakes the one thread that reads fields. It holds one wish, because a look sees everything that came before it.
     reader: SyncSender<()>,
+    /// The same for the one that reads the window around a field. Never two at a time, also while macOS asks the owner.
+    window_reader: SyncSender<()>,
     /// Shared with the main thread, which knows whether the suggestion really shows.
     watch: Arc<Mutex<Option<FieldWatch>>>,
     /// Set once the write that is out was called off.
@@ -177,8 +191,17 @@ impl Mac {
                 }
             }
         });
+        let (window_reader, wishes) = sync_channel(1);
+        let (for_windows, inbox) = (eyes.clone(), links.inbox.clone());
+        thread::spawn(move || {
+            for () in wishes {
+                if let Some((field, lines)) = for_windows.look_around() {
+                    let _ = inbox.send(Input::Window { field, lines });
+                }
+            }
+        });
         let thinker = Thinker::new(links.texts.clone(), servers, log, links.inbox.clone());
-        Self { links, eyes, reader, watch: Arc::default(), is_off: Arc::default(), thinker }
+        Self { links, eyes, reader, window_reader, watch: Arc::default(), is_off: Arc::default(), thinker }
     }
 }
 
@@ -240,6 +263,11 @@ impl Parts for Mac {
         // When one waits already, that one begins after this too.
         let _ = self.reader.try_send(());
         number
+    }
+
+    fn look_around(&mut self) {
+        // When one waits already, that one looks at the field of then.
+        let _ = self.window_reader.try_send(());
     }
 
     fn show(&mut self, text: Option<(String, Box<Around>)>, number: u64) {
