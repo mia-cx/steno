@@ -61,7 +61,8 @@ impl Pieces {
         if let Some((first, last)) = self.voices.take().filter(|_| end - began > EDGE) {
             let from = first.saturating_sub(EDGE).max(began);
             let new = self.model.transcribe(&sound[(from - began) as usize..], &self.spoken, &self.terms, None)?;
-            let moved = |word: Token| Token { start: from + word.start, end: from + word.end, ..word };
+            let later = from + self.model.abilities.early;
+            let moved = |word: Token| Token { start: later + word.start, end: later + word.end, ..word };
             words.push(Words::Heard(new.into_iter().map(moved).collect()));
             self.voices = (last > end).then_some((end, last));
         }

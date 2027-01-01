@@ -15,7 +15,7 @@ const STEP: usize = SAMPLE_RATE as usize / 10;
 /// Turns a whole recording into words, with any model that transcribe.cpp runs.
 pub struct RecordingModel {
     session: Session,
-    abilities: Abilities,
+    pub(crate) abilities: Abilities,
 }
 
 impl RecordingModel {
