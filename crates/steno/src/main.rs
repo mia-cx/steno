@@ -249,7 +249,11 @@ fn demo(scene: &str, cx: &mut App) -> Steno {
     let (answers, bar) = (state.clone(), shown.clone());
     let steno = Steno::new(state, shown, move |action, cx| demo::answer(&answers, &bar, action, cx));
     let steno = steno.with(calls::Images::default(), Search::made_up(demo::calls::find));
-    if scene == "key-taken" { steno.recording(demo::taken()) } else { steno }
+    if scene != "key-taken" {
+        return steno;
+    }
+    steno.send(Action::SetTalkKey("right-meta".parse().expect("a key")), cx);
+    steno.recording(demo::taken())
 }
 
 /// Joins the window with the Engine, which runs on a thread of its own until Steno quits.

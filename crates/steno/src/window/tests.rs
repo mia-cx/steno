@@ -183,7 +183,7 @@ fn any_key_to_talk_is_chosen_with_the_keyboard_alone(cx: &mut TestAppContext) {
     assert_eq!(shown.detail(cx), USUAL);
     shown.press("space", cx);
     assert_eq!(focused(&shown, cx), "Hold to talk: Press a Key…");
-    assert_eq!(shown.detail(cx), "Or keys together, or an extra mouse button. Escape keeps 🌐.");
+    assert_eq!(shown.detail(cx), "Any key, keys together or an extra mouse button. Escape keeps 🌐.");
     let right_command: HoldKey = "right-meta".parse().unwrap();
     shown.choose(Some(Ok(right_command)), cx);
     assert_eq!(shown.state(cx).talk_key, right_command);

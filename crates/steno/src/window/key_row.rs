@@ -43,7 +43,7 @@ impl KeyRow {
         match self.wrong {
             _ if self.waits.is_some() => {
                 let now = (self.now)(&self.steno, cx).name();
-                format!("Or keys together, or an extra mouse button. Escape keeps {now}.")
+                format!("Any key, keys together or an extra mouse button. Escape keeps {now}.")
             }
             Some(wrong) => why(wrong),
             None => self.detail.into(),
