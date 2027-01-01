@@ -595,13 +595,17 @@ fn start(arguments: &[String], cx: &mut App) {
     cx.set_global(Running { steno: steno.clone(), window: None, calls: HashMap::new() });
 
     let (send, mut chosen) = mpsc::unbounded();
-    // It appears once it is known what this version has.
-    let menu = Rc::new(RefCell::new(is_demo.then(|| menu::StenoMenu::new(state.read(cx), send.clone()))));
+    // It appears once it is known what this version has. A script puts nothing in the menu bar of who works on this Mac.
+    let menu = Rc::new(RefCell::new(menu::StenoMenu::new(send)));
+    if is_demo && !is_driven() {
+        menu.borrow_mut().refresh(state.read(cx));
+    }
     let mut is_first = !is_demo;
     let for_time = (menu.clone(), state.clone());
     cx.observe(&state, move |state, cx| {
-        let mut menu = menu.borrow_mut();
-        menu.get_or_insert_with(|| menu::StenoMenu::new(state.read(cx), send.clone())).refresh(state.read(cx));
+        if !is_driven() {
+            menu.borrow_mut().refresh(state.read(cx));
+        }
         // The first state from the Engine says whether the owner still has something to do.
         if std::mem::take(&mut is_first) && state.read(cx).needs_setup() {
             open(Page::Setup, cx);
@@ -613,8 +617,8 @@ fn start(arguments: &[String], cx: &mut App) {
         loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             cx.update(|cx| {
-                if let (Some(menu), true) = (&*menu.borrow(), state.read(cx).in_call()) {
-                    menu.show_time(state.read(cx));
+                if state.read(cx).in_call() {
+                    menu.borrow().show_time(state.read(cx));
                 }
             });
         }

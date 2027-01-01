@@ -26,6 +26,14 @@ The window and the menu are StenoTab's, rebuilt with GPUI Kit. The pill for Talk
 - Icons are Apple's own symbols, as in StenoTab. Controls that GPUI Kit draws itself keep its icons.
 - Buttons and text fields are 24 points high. Corners are 6 points on controls, 8 on sidebar rows and 18 on the pill.
 
+## The menu bar
+
+- One icon stands for everything: three lines of text. Settings has a switch for an icon for each Mode that is on instead.
+- Those are a voice for Talk, a phone for Call and the sign of the Tab key for Tab. They are Apple's symbols, as heavy as the three lines.
+- The icon of a Mode is pale while that Mode can't work, as macOS does it. The time of a Call stands beside the one for Call. VoiceOver and the tooltip say the rest: "Tab: Paused During the Call".
+- Its menu has only what belongs to that Mode, then Open Steno and Quit Steno.
+- A Mode that is turned off has no icon. When all are off, the icon for everything is back, because somebody has to be able to reach Steno. A Call that still runs keeps its icon until it ends.
+
 ## Motion
 
 - Nothing moves for decoration. The lines of the pill follow the voice, and it grows when it has something to show. With reduced motion, the lines keep their height and change in strength, and the pill changes its size at once.

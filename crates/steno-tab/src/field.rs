@@ -93,6 +93,9 @@ pub struct Place {
     pub app_name: Option<String>,
     pub website: Option<String>,
     pub kind: Kind,
+    /// Whether nothing from here may stay, as in a private browser window. So nothing that is stored comes from such a place.
+    #[serde(skip)]
+    pub is_private: bool,
 }
 
 /// What somebody writes in a field.

@@ -115,6 +115,7 @@ What the code looks like, and which part does what. [DIRECTION.md](../DIRECTION.
 
 - Everything that goes to a cloud model or a Harness passes `steno-redact` first: transcript, dictionary, examples, attachments and earlier messages. A Harness never gets a path to the original text.
 - Tab reads nothing in a password field or in an app that the owner turned off, and asks that again after reading.
+- In a private browser window Tab takes no picture, learns nothing and stores nothing. It still suggests, from the field and from what it knew before. Only the title of the window says that it is private, so a browser window that doesn't clearly say it is an ordinary one counts as private. [How each browser shows it](research/tab.md#private-browser-windows).
 - For the text around a field, Tab takes a picture of that one window, reads it with Apple's own text recognition on this Mac, and throws it away. The same rules decide about it before the picture and again after it. The text is only in memory, for as long as the cursor is in the field. It is never stored, logged, learned or sent to another machine: Tab's model only runs on this Mac.
 - What stands in a window comes from strangers. It only goes into the prompt for a suggestion, and nothing is written before the owner presses a key.
 - With "Suggestions I accept", Tab keeps an accepted text once it is certainly in the field and still there five seconds later, or when the owner leaves the field before that. With it go at most 200 characters before it from the same line.

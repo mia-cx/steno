@@ -1273,6 +1273,63 @@ fn a_name_in_the_window_finishes_a_half_typed_one_and_is_not_learned() {
     assert!(desk.tabs.tab.words.vocabulary().iter().all(|word| word.text != "Vandersteen"));
 }
 
+/// The title of a private window of every kind of browser, and of an ordinary one.
+const BROWSERS: [(&str, &str, &str); 6] = [
+    ("com.apple.Safari", "Tulips, navigation privée", "Tulips"),
+    ("org.mozilla.firefox", "Tulips — Private Browsing", "Tulips"),
+    ("app.zen-browser.zen", "Tulips — Privater Modus", "Tulips"),
+    ("com.google.Chrome", "Tulips - Google Chrome (Incognito)", "Tulips - Google Chrome"),
+    ("net.imput.helium", "Tulips - Helium (Incognito)", "Tulips - Helium"),
+    ("com.microsoft.edgemac", "Tulips - Microsoft\u{200B} Edge (InPrivate)", "Tulips - Microsoft\u{200B} Edge"),
+];
+
+#[test]
+fn nothing_from_a_private_browser_window_stays_and_tab_still_helps_there() {
+    for (id, private, ordinary) in BROWSERS {
+        for (title, is_private) in [(private, true), (ordinary, false)] {
+            let mut desk = Desk::new();
+            after_writing(&mut desk);
+            desk.goes_to(Paper::default());
+            desk.screen().pictures = 0;
+            let before = desk.learned().len();
+            (desk.screen().title, desk.screen().website) = (Some(title.into()), Some("example.com".into()));
+            desk.screen().window = window(&[MESSAGE]);
+            desk.opens(app(id, "Browser"), "comment");
+            desk.fake().see_window();
+            desk.settle();
+            desk.types("They walk to the gree");
+            assert!(desk.fake().shown.as_ref().is_some_and(|text| text.starts_with("nhouse")), "{title}");
+            desk.types("nhouse. This is a");
+            assert_eq!(desk.fake().shown.as_deref(), Some(" good answer to all of this"), "{title}");
+            desk.press(Take::Word);
+            desk.wait(9_000);
+            desk.types(" and more");
+            desk.goes_to(away());
+            desk.screen().title = None;
+            desk.opens(app("com.apple.Notes", "Notes"), "note");
+            assert_eq!(desk.screen().pictures == 0, is_private, "{title}");
+            let learned = desk.learned();
+            assert_eq!(learned.len() == before, is_private, "{title}: {learned:?}");
+            let known = format!("{learned:?}{:?}{:?}", desk.tabs.passages, desk.tabs.taken);
+            assert_eq!(!known.contains("They walk") && !known.contains("example.com"), is_private, "{title}");
+        }
+    }
+}
+
+/// A page can open a question of its own while the picture is made, and then nobody knows the window any more.
+#[test]
+fn a_picture_is_thrown_away_when_the_window_turns_out_to_be_private() {
+    let mut desk = Desk::new();
+    desk.screen().title = Some("Tulips - Helium".into());
+    desk.screen().window = window(&[MESSAGE]);
+    desk.screen().during = Some(Box::new(|screen| screen.title = Some("example.com says".into())));
+    desk.opens(app("net.imput.helium", "Helium"), "comment");
+    desk.fake().see_window();
+    desk.settle();
+    desk.types("They are");
+    assert!(desk.screen().pictures == 1 && !desk.prompt().contains(MESSAGE));
+}
+
 #[test]
 fn nobody_takes_a_picture_where_tab_may_not_look() {
     let notes = || Some(app("com.apple.Notes", "Notes"));

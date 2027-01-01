@@ -38,6 +38,8 @@ pub struct Screen {
     pub app: Option<AppRule>,
     pub paper: Option<Paper>,
     pub website: Option<String>,
+    /// The title of the window, as the app gives it for VoiceOver.
+    pub title: Option<String>,
     /// How often somebody looked for a field, and how often text was read.
     pub searches: usize,
     pub reads: usize,
@@ -89,6 +91,10 @@ impl Fields for Played {
         paper.id.clone()
     }
 
+    fn is_private(&self, (app, _): &(App, Paper)) -> bool {
+        steno_mac::is_private(&app.id, self.screen().title.as_deref())
+    }
+
     fn read_window(&self, _: &(App, Paper)) -> Result<Vec<Line>, Refusal> {
         let mut screen = self.screen();
         screen.pictures += 1;
@@ -99,7 +105,7 @@ impl Fields for Played {
         Ok(lines)
     }
 
-    fn read(&self, (_, paper): &mut (App, Paper)) -> Result<Around, Refusal> {
+    fn read(&self, (app, paper): &mut (App, Paper)) -> Result<Around, Refusal> {
         let mut screen = self.screen();
         let is_secret =
             |screen: &Screen| screen.paper.as_ref().is_some_and(|now| now.id == paper.id && now.is_password);
@@ -125,6 +131,7 @@ impl Fields for Played {
             is_web_page: screen.website.is_some(),
             hints: Vec::new(),
             website: screen.website.clone(),
+            is_private: steno_mac::is_private(&app.id, screen.title.as_deref()),
             caret: Some(Caret { x: 10., y: 10., height: 16. }),
             writing: Some(writing),
         })
