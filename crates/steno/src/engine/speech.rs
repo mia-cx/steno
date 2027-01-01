@@ -102,7 +102,9 @@ impl Speech {
     pub fn input(&mut self, event: Event) -> Vec<Input> {
         match event {
             // Calls load theirs, and the one of before can still come.
-            Event::Loaded(model) | Event::LoadFailed { model, .. } if self.loaded.as_ref() != Some(&model) => Vec::new(),
+            Event::Loaded(model) | Event::LoadFailed { model, .. } if self.loaded.as_ref() != Some(&model) => {
+                Vec::new()
+            }
             Event::Loading(_) => Vec::new(),
             Event::Loaded(_) => vec![Input::SpeechReady],
             Event::LoadFailed { reason, .. } => vec![Input::SpeechBroken(reason)],

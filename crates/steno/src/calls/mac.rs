@@ -173,7 +173,8 @@ impl Parts for Mac {
             Company::Alone { voice: self.file(&ModelFile::VOICE) }
         };
         let words = self.words.clone();
-        let settings = Settings { words, delay: Delay::Long, spoken: engine::mac::languages(), terms: Vec::new(), company };
+        let settings =
+            Settings { words, delay: Delay::Long, spoken: engine::mac::languages(), terms: Vec::new(), company };
         self.streams.insert(stream, self.speech.listen(source, settings, from, 0));
     }
 

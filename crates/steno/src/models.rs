@@ -56,6 +56,9 @@ struct Fit {
     /// Memory in GB, best file first.
     gb: Vec<f32>,
     mark: Option<String>,
+    /// It can't write word by word, so the text of a Call comes a few seconds later.
+    #[serde(default)]
+    after_pauses: bool,
 }
 
 #[derive(Deserialize)]
@@ -178,6 +181,7 @@ pub struct Row {
     pub gb: f32,
     pub fits: bool,
     pub learns: bool,
+    pub after_pauses: bool,
     pub recommended: bool,
     /// `None` when Steno can't run it yet, and for the model that is part of macOS.
     pub package: Option<Package>,
@@ -270,6 +274,7 @@ fn rows_on(job: Job, mac: &Mac) -> Vec<Row> {
                     .flatten(),
                 fits: best.is_some(),
                 learns: job == Job::Tab && model.training.is_some_and(|gb| gb <= mac.training),
+                after_pauses: fit.after_pauses,
                 recommended: false,
             };
             Some((&fit.mark, row))

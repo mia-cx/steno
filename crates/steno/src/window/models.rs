@@ -138,6 +138,9 @@ impl Main {
         if row.learns {
             about.push("learns your style".into());
         }
+        if row.after_pauses {
+            about.push("text after each pause".into());
+        }
         let state = self.state(cx);
         if let Some(package) = row.package.filter(|_| usable) {
             let is_there = state.downloaded.contains(&package);
