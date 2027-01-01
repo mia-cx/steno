@@ -163,7 +163,7 @@ What differs, and what Steno does about it:
 
 | | Families | Steno |
 | --- | --- | --- |
-| Writes words for silence or noise, such as "Thank you." | Every family but Parakeet and Nemotron. Many are quiet for 3 seconds of silence, and then write "Okay." for half a second of it | Asks the small voice detector first, and gives nothing when nobody talks |
+| Writes words for silence or noise, such as "Thank you." | Every model but the default, Nemotron Labs Unified. Many are quiet for 3 seconds of silence, and then write "Okay." for half a second of it | Asks the small voice detector first, and gives nothing when nobody talks |
 | Drops or repeats words in longer sound, without an error | Moonshine and Granite 4.1 from 30 s, Canary and Canary Qwen from 40 s | Cuts it at the quietest moment |
 | Fails on a longer sound | Several, each at its own length | Tries the two halves |
 | Gives no times for words | Most | Spreads the words over the time of their piece |
@@ -171,7 +171,7 @@ What differs, and what Steno does about it:
 | Streams with times | Nemotron and Parakeet Unified, Nemotron Streaming, Multitalker | Can write down a Call word by word |
 | Doesn't stream, or streams without times | All others | Gets a finished piece after each pause, see [below](#a-call-in-finished-pieces) |
 
-The voice detector may not hold back a sentence. With a limit of 0.5 it let all of 157 clips through, but held back 6 of them at a tenth of their loudness. So the limit is 0.2.
+The voice detector may not hold back a sentence. With a limit of 0.5 it let all of 157 clips through, but held back 6 of them at a tenth of their loudness. So the limit is 0.2, which held back 2 of those. Talk makes quiet sound louder before this.
 
 **Not run, because the library treats them like a model that was:** the larger and the English Whisper models, Breeze, Moonshine Streaming medium, the other Parakeet models with Orukeet and Primeline, the other GigaAM v3 models, Canary 1B Flash, Cohere Transcribe 2.0 and Arabic, Granite 4.0 1B, and Qwen3 ASR 1.7B.
 
@@ -215,6 +215,7 @@ A model that can't write word by word gets a piece whenever nobody talked for 0.
 - **So a machine that can't run the default uses Cohere Nano in Calls too, in pieces of at most 8 seconds.** It makes fewer mistakes than the default. What changes is that the text of a Call comes after each pause, 4 to 8 seconds after the words, and not word by word.
 - It finds as many Speakers in each meeting. 2.1 points of its errors are words at the wrong Speaker, and 1.3 of the default's. It was 2.9 before its words were shifted by 0.28 seconds. The column for 15 seconds is without that, so it would come out a little better too.
 - While nothing else ran there, a piece kept the 6 cores without a graphics chip busy for 1.3 seconds at most. The client gives a stream 10.
+- A whole Call in the app, 70 seconds with one person at the microphone and a meeting in the app: half of the words were there within 5.2 seconds, and 95 of 100 within 7.8. The helper held 302 MB.
 - On this Mac, with pieces of at most 15 seconds, one minute of a meeting with Speakers took 7% of the graphics chip and 1% of a processor core. The default took 18% of both.
 - 0.7 seconds and 8 seconds are the only numbers that were tried beside 15.
 

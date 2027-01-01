@@ -194,6 +194,7 @@ fn a_real_call_from_two_recordings() {
     let keys = Keys::new(folder.join("keys"));
     let store = Store::open(&folder.join("store"), &keys).unwrap();
     let models = PathBuf::from(from("STENO_MODELS"));
+    let words = env::var("STENO_WORDS").unwrap_or(ModelFile::WORDS.name().into());
 
     let (inbox, input) = channel();
     let (engine, _now) = channel();
@@ -218,7 +219,7 @@ fn a_real_call_from_two_recordings() {
         log: Log::to(log.clone()),
     };
     // A server of its own, so nothing of somebody else's is touched.
-    let mac = Mac::new(links, models.join(ModelFile::WORDS.name()), Vec::new());
+    let mac = Mac::new(links, models.join(words), Vec::new());
     let real = Real { mac, inbox: inbox.clone(), sounds, stops: Arc::default() };
     let settings = Settings {
         memory: 16,
